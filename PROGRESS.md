@@ -70,3 +70,18 @@ Not done / not verified:
 - [ ] Light theme, high contrast and a narrow window: built but only spot-checked.
 - [ ] Voice levels in the home window with a real voice over a long session (state mirroring was seen working during real use).
 - [ ] In-app API key entry, usage, other AI providers, per-app permissions, workflow rename, changing the wake phrase: shown disabled.
+
+## 2026-12-05 — Local-first models and automatic startup (Phase 1)
+
+Done (details in docs/validation.md#local-models-and-automatic-startup-2026-12-05):
+- [x] Ollama provider and a `Brain` that routes each job to the local model or (Hybrid, per job) Gemini, with no cloud fallback.
+- [x] Per-transfer consent before any screenshot or page text goes to Gemini (card or spoken yes/no, 60 s, Stop denies).
+- [x] Screen finding: DOM, then Windows OCR, then the local vision model.
+- [x] Startup supervisor in the desktop app: Docker Desktop, the agent and speech containers, Ollama, the model, with visible stages; stops only what it started.
+- [x] Settings → AI: mode, Ollama and GPU status, model choice per job, downloads you start, unload and remove.
+- [x] Fixed: quitting Yuna took ~27 s.
+
+Next:
+- [ ] Download a model (Settings → AI) and measure load time, VRAM, planning latency and JSON compliance; then set defaults.
+- [ ] Try the consent card and *Launch on startup* by hand.
+- [ ] Phases 2–9 of the local-first brief, each with its own design.

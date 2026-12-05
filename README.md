@@ -192,7 +192,7 @@ Design and decisions: [PLAN.md](PLAN.md) · [docs/architecture.md](docs/architec
 
 ## Run it
 
-Needs **Windows 11**, **Docker Desktop**, **Node 22+** and **Google Chrome** (or Edge).
+Needs **Windows 11**, **Docker Desktop**, **[Ollama](https://ollama.com)** (`winget install Ollama.Ollama`), **Node 22+** and **Google Chrome** (or Edge). An NVIDIA GPU is used if present (tested on an RTX 4060, 8 GB).
 
 ```powershell
 # once: generate the local token and the profile encryption key into .env (never committed)
@@ -210,6 +210,10 @@ npm install
 npx install-electron        # npm 11 blocks install scripts, so fetch Electron's binary explicitly
 npm start
 ```
+
+After the first `deploy.ps1`, **you only start Yuna.** On launch she checks, in order, Docker Desktop (started quietly if it's closed), her agent and speech containers (`docker compose up` without rebuilding), Ollama (started hidden if it isn't running), and the local model (loaded onto the GPU). The home window shows each step and what to do if one fails. Nothing she didn't start is stopped when you quit. *Launch on startup* in Settings → General starts her with Windows.
+
+**Choose a model once:** Settings → AI lists the suggested models with their download sizes, next to how much of your GPU's memory is free. Yuna never downloads a model by herself; press **Download**, then pick it for *Main reasoning*. Mode **Local only** (the default) sends nothing to Google. **Hybrid** lets Gemini do only the jobs you switch on, and still asks before any screenshot or page text leaves the PC.
 
 **Tap <kbd>Ctrl</kbd> + <kbd>Space</kbd>** to show or hide Yuna. **Hold <kbd>Ctrl</kbd> + <kbd>Space</kbd>**, speak, and let go for push-to-talk: with a text box focused, your words are typed there (fillers removed, never sent); otherwise they're a command. If another app owns Ctrl+Space, Yuna falls back to Ctrl+Alt+Space, then Ctrl+Shift+Space, and Settings shows which one is active.
 

@@ -4,6 +4,14 @@ Start with `powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1`. The sh
 
 | Symptom | Cause and fix |
 |---|---|
+| Home window: **Docker Desktop didn't start within 180 s** | Docker is updating or waiting for a sign-in. Open Docker Desktop once, finish what it asks, then press Retry. |
+| Home window: **Yuna's services haven't been built** | `docker compose up --no-build` found no images. Run `scripts/deploy.ps1` once, then Retry. |
+| Home window: **Ollama isn't installed** | Press Install (runs `winget install Ollama.Ollama`) or install from ollama.com, then Retry. |
+| Home window: **Choose a local model** / **… isn't downloaded** | Settings → AI: press Download on a model, then select it for Main reasoning. Yuna never downloads weights on her own. |
+| Agent says it can't reach Ollama, but `http://127.0.0.1:11434/api/version` answers on Windows | The agent container reaches Ollama at `http://host.docker.internal:11434` (`OLLAMA_URL`). Check from the container: `docker compose exec agent python -c "import urllib.request;print(urllib.request.urlopen('http://host.docker.internal:11434/api/version').read())"`. If Ollama is bound to another port, set `OLLAMA_URL` in `.env` and redeploy. |
+| A model is slow or runs out of memory | Settings → AI shows GPU memory and loaded models; press Unload, or pick a smaller model (qwen3:4b). An Ollama started by Yuna keeps one model loaded at a time. One you started yourself uses your own Ollama settings. |
+| Ollama's tray app runs but its server never comes up (`app.log`: "ollama server not ready") | Seen 12-05 after the server was force-stopped and the tray app was relaunched from a script. Quit the tray app and start Ollama from the Start menu, or just start Yuna: she starts a hidden `ollama serve` herself. |
+| Ollama starts at sign-in even with Yuna's *Launch on startup* off | Ollama's installer adds `Ollama.lnk` to your Startup folder. Remove it (Task Manager → Startup apps) if you want Yuna alone to start it. |
 | Capsule says **Offline** | The stack isn't running. Run `scripts/deploy.ps1`; `docker compose ps` should show agent, stt and fixtures as healthy. |
 | **Unauthorized** in the capsule | `.env` is missing `YUNA_LOCAL_TOKEN`, or the shell started before setup. Run `scripts/setup.ps1`, then `scripts/deploy.ps1`, and restart the shell. |
 | doctor: `browser: not running` | Run `scripts/start-browser.ps1` (Yuna's own profile at `%APPDATA%\Yuna\Yuna Managed Browser`, CDP on 127.0.0.1:9333). Yuna never attaches to your personal Chrome. |

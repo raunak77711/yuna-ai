@@ -51,6 +51,15 @@ Yuna's own code is in `apps/`, `services/`, `scripts/` and `tests/`. The compone
 | Motion (motion/react), animation in the home window | 15.0.1 | MIT |
 | lucide-react, icons in the home window | 1.88.0 | ISC |
 
+## Local models
+
+| Component | Version | Licence | How it's used |
+|---|---|---|---|
+| Ollama | 0.40.21 (installed with winget, not bundled) | MIT | Runs local models on Windows; Yuna talks to its HTTP API on 127.0.0.1:11434. |
+| Qwen3, Qwen3-VL (suggested in Settings → AI) | — | Apache-2.0 | Downloaded only when you press Download; not shipped with Yuna. |
+| nomic-embed-text (suggested) | — | Apache-2.0 | Same. |
+| Windows.Media.Ocr | Windows 11 | Windows component | On-device text recognition in `yuna-winhost`. |
+
 ## Services and fonts
 
 - **Google Chrome** is launched, not bundled, under Google's terms.

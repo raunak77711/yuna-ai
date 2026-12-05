@@ -1,6 +1,6 @@
 # Yuna AI: plan and decisions
 
-Target: Windows 11 desktop, one user, local-first. Production means the Docker Compose stack on this machine, redeployed with `scripts/deploy.ps1` after every change. Gemini is the primary intelligence once a key exists. Until then, Yuna runs a complete local mode and says plainly what needs Gemini.
+Target: Windows 11 desktop, one user, local-first. Production means the Docker Compose stack on this machine, redeployed with `scripts/deploy.ps1` after every change. Since 2026-12-05 Yuna is **local-first**: a local model in Ollama (on the Windows GPU) is the default reasoning engine, and Gemini is optional, off by default and never a silent fallback. The design is in [docs/superpowers/specs/2026-12-05-local-models-and-startup-design.md](docs/superpowers/specs/2026-12-05-local-models-and-startup-design.md).
 
 ## What I found in the reference code
 
@@ -21,6 +21,11 @@ Why not run everything in Electron? Separating a trusted agent from an untrusted
 
 ## Decisions worth knowing
 
+- **Local only by default; Hybrid is per job** (12-05). A `Brain` routes each job (main reasoning, fast corrections, vision, embedding, and the cloud-only voice) to Ollama or Gemini. In **Local only** nothing goes to Google, including the key check at startup. In **Hybrid**, Gemini does only the jobs you switched on. If the local model fails, Yuna says so; it never quietly retries in the cloud.
+- **Every screenshot or page text sent to Gemini needs your yes, once.** Even in Hybrid, Yuna asks "Send this … to Gemini?" (a card with *Keep it local* / *Send once*, or a spoken yes/no). The question expires after 60 s; no answer, any other reply or Stop means no.
+- **Screen understanding is local first:** the browser DOM, then Windows OCR (`ocr.read` in the helper, gated by Screen access), then the local vision model if one is set.
+- **Ollama runs on Windows, the agent stays in Docker** and reaches it at `http://host.docker.internal:11434`. Yuna's desktop app starts everything in order (Docker Desktop, the agent and speech containers, Ollama, the model), reuses whatever is already running, opens no windows, and on quit stops only what it started. Model weights are never downloaded without you pressing Download.
+- **One model on the GPU at a time.** An Ollama started by Yuna gets `OLLAMA_MAX_LOADED_MODELS=1`, flash attention and a q8 KV cache, so the reasoning and vision models swap instead of overflowing the 8 GB card.
 - **Models are configured, never hardcoded.** `GEMINI_*_MODEL` in `.env` wins. Otherwise Yuna takes the first model from a preference list (`GEMINI_*_PREFERENCES`, measured on 12-05) that the key can see; the reasoning model must also pass a smoke test. All calls are bounded (`GEMINI_TIMEOUT_SECONDS`), use minimal thinking where the model accepts it, and rotate across `GEMINI_API_KEY_1.._9` on quota or auth errors.
 - **In Live mode Gemini is Yuna's voice, not its hands.** Live calls the controller's tools, and the controller's own questions, approvals and results are relayed to Live to be spoken. They're marked as app messages, and an approval relayed by Live only counts if your own transcribed words say yes.
 - **Partial transcripts never cause side effects.** Only finalized utterances reach the controller. One exception is safe by design: an input transcript that matches "stop" cancels immediately, because stopping only removes actions.
@@ -40,6 +45,7 @@ Why not run everything in Electron? Separating a trusted agent from an untrusted
 | Local STT, wake phrase | Verified with synthesized speech; **not yet with a real microphone** |
 | Desktop shell | Verified: starts, connects, registers Ctrl+Y, maps highlights correctly at 125 % scale on one display. **Capsule interaction with real voice not yet tried by a person.** |
 | Gemini Live / reasoning / vision | Verified 12-05 with the real API: Live voice end to end (synthesized speech), corrections, open answers, screen location. **Not yet with a real microphone.** |
+| Local models (Ollama), automatic startup, cloud consent | Verified 12-05: 125 agent tests, 28 desktop tests; live: startup reuse path ~1.1 s, cold start of a hidden Ollama ~4 s, quit ≤3 s with Yuna's own Ollama gone, Windows OCR read the screen. **No model downloaded yet, so model speed, VRAM and JSON quality are not measured.** |
 | Packaging (`npm run package`) | Not run; would be unsigned |
 | Multi-monitor and mixed DPI, Nepali/Hindi | Not tested |
 

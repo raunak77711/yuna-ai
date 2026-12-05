@@ -203,3 +203,22 @@ Run on this laptop (Windows 11, one 1536×864 display at 125 %, Intel Smart Soun
 - A real person holding Ctrl+Space (keys were injected), VS Code/terminal/chat apps as dictation targets, Spotify/WhatsApp/Word control by voice, files.find on a large profile (it caps at 4 s).
 - The new night UI was checked in headless Chrome screenshots and the live dashboard; not on other DPIs, high contrast or with a screen reader.
 - Packaging with the helper (`extraResources`), multiple monitors.
+
+## Local models and automatic startup (2026-12-05)
+
+Same laptop: Windows 11, RTX 4060 Laptop 8 GB, 32 GB RAM, Docker Desktop, Ollama 0.40.21 installed with winget.
+
+**Tests:** 125 agent tests, both in a host venv (Python 3.13) and in the Docker `agent-tests` image (Python 3.12); 28 desktop tests (`npm test`: geometry, the desktop allowlist and Screen permission, the startup supervisor, the agent connection); typecheck and build clean.
+
+| What | Result |
+|---|---|
+| Agent container → Ollama on Windows (`host.docker.internal:11434`) | reachable, with Ollama bound to loopback only |
+| Startup with everything already running | all stages reused, nothing spawned, ~1.1 s to the model stage |
+| Startup with Ollama stopped | Yuna started a hidden `ollama serve` (no window) and it answered in ~4 s; on quit, its process tree was gone |
+| Quit | ≤3 s (was ~27 s before: the WebSocket close handshake waited on the agent) |
+| No model chosen | the model stage stops at "Choose a local model in Settings → AI"; nothing downloaded |
+| Settings → AI | shows Ollama v0.40.21, RTX 4060 with 1.3 / 8.0 GB used, the model list with sizes |
+| Windows OCR (`ocr.read`) on the real screen | 10 lines with positions; refused when Screen access is off |
+| doctor.ps1 | `mode: local`, Gemini "not used (Local only: nothing is sent to Google)" |
+
+**Not measured yet:** no model has been downloaded, so load time, VRAM use, planning latency and JSON compliance of the local models are open. The consent card and *Launch on startup* with the new startup flow were not exercised by a person.
