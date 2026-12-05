@@ -1,0 +1,75 @@
+# Builds the public website (Yuna's home page as a web demo, plus the component gallery) and deploys it to GitHub Pages:
+# https://raunak77711.github.io/yuna-ai/
+#
+# Only the React renderer is built here (`vite build --mode pages`). The Electron app, the Python agent and every
+# secret stay out of it: the job needs no secrets, and it uses `npm ci --ignore-scripts`, so Electron's binary is
+# never downloaded. The site has no backend; every live control shows as unavailable.
+name: Deploy website to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/src/renderer/**
+      - apps/desktop/src/shared/**
+      - apps/desktop/vite.config.ts
+      - apps/desktop/tsconfig.json
+      - apps/desktop/package.json
+      - apps/desktop/package-lock.json
+      - assets/brand/**
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; don't cancel one that is already publishing.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install dependencies (no Electron download)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build the website
+        env:
+          YUNA_PAGES_BASE: /${{ github.event.repository.name }}/
+        run: npm run build:pages
+
+      - name: Check the build holds no secrets
+        run: |
+          if grep -rIlE 'AIza[0-9A-Za-z_-]{35}|GEMINI_API_KEY=|-----BEGIN [A-Z ]*PRIVATE KEY' dist/pages; then
+            echo "::error::Possible credential in the website build"; exit 1
+          fi
+          test -f dist/pages/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/desktop/dist/pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

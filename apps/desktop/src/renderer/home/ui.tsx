@@ -47,7 +47,7 @@ export function SectionHead({ label, title, lede, align = 'left' }: { label: str
 }
 
 export function Mark({ size = 28 }: { size?: number }) {
-	return <img className="h-mark" src="./yuna-mark-128.png" width={size} height={size} alt="" draggable={false} />;
+	return <img className="h-mark" src={`${import.meta.env.BASE_URL}yuna-mark-128.png`} width={size} height={size} alt="" draggable={false} />;
 }
 
 export function Kbd({ children, wide = false, lit = false }: { children: ReactNode; wide?: boolean; lit?: boolean }) {

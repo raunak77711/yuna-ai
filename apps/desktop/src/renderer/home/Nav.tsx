@@ -1,7 +1,7 @@
 import { Settings2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
-import { yuna } from './service';
+import { webDemo, yuna } from './service';
 import { useYuna } from './store';
 import { Mark, scrollToId, spring } from './ui';
 
@@ -29,7 +29,7 @@ export function Nav({ onSettings }: { onSettings: (tab?: string) => void }) {
 	}, []);
 
 	const connected = status.connection === 'connected';
-	const live = connected ? (status.mode === 'gemini' ? 'Live · Gemini' : 'Live · Local mode') : status.connection === 'connecting' ? 'Connecting…' : status.connection === 'unauthorized' ? 'Needs setup' : 'Offline';
+	const live = connected ? (status.mode === 'gemini' ? 'Live · Gemini' : 'Live · Local mode') : status.connection === 'connecting' ? 'Connecting…' : status.connection === 'unauthorized' ? 'Needs setup' : webDemo ? 'Web demo · not live' : 'Offline';
 	return (
 		<header className="h-nav">
 			<button className="h-nav-brand" onClick={() => scrollToId('overview')} aria-label="Yuna, back to the top">
@@ -52,7 +52,7 @@ export function Nav({ onSettings }: { onSettings: (tab?: string) => void }) {
 				<button className="h-icon-btn" onClick={() => onSettings()} aria-label="Settings" title="Settings">
 					<Settings2 size={17} strokeWidth={1.6} />
 				</button>
-				<motion.button className="h-btn is-primary is-small" whileTap={{ scale: 0.96 }} transition={spring} onClick={() => yuna.talk()} disabled={!yuna.connected}>
+				<motion.button className="h-btn is-primary is-small" whileTap={{ scale: 0.96 }} transition={spring} onClick={() => yuna.talk()} disabled={!yuna.connected} title={yuna.connected ? undefined : 'Available in the Yuna desktop app'}>
 					Talk to Yuna
 				</motion.button>
 			</div>

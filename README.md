@@ -58,6 +58,10 @@ Settings are a sheet inside the home window (the gear in the top bar, or Ctrl+F 
 
 **Deploy after every change:** `scripts/deploy.ps1` rebuilds only what changed. A redeploy takes about 6–25 s. `scripts/doctor.ps1` re-runs diagnostics on its own.
 
+### The website (web demo)
+
+<https://raunak77711.github.io/yuna-ai/> is the home window built as a static site (`npm run build:pages` in `apps/desktop`, output `dist/pages`). `.github/workflows/deploy.yml` builds and deploys it on every push to `main` that touches the renderer or brand assets. It has no backend: no agent, Gemini, microphone, memory or computer control. The page says so in a "Web demo" banner, and every live control is disabled. The component gallery is at `/yuna-ai/preview.html`. The desktop build (`npm run build`) is unchanged and still uses relative paths for `file://`.
+
 ### Gemini
 
 Put a key in `.env` as `GEMINI_API_KEY=…`, or several as `GEMINI_API_KEY_1`, `_2` and so on; the next key takes over on quota or auth errors. Then run `scripts/deploy.ps1`. At startup the agent lists the models each key can use, picks from a measured preference list (or the models you set in `.env`), and smoke-tests the reasoning model. Doctor shows which key variable and which models are in use. The key stays in the agent container: the desktop shell and renderers never see it.

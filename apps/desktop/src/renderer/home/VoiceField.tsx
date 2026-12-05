@@ -150,7 +150,7 @@ export function VoiceField({ phase, levels, reduced, theme, label, compact = fal
 			<canvas ref={canvas} />
 			<span className="h-voicefield-face">
 				<span ref={ring} className="h-voicefield-ring" />
-				<img src="./yuna-mark-256.png" alt="" draggable={false} />
+				<img src={`${import.meta.env.BASE_URL}yuna-mark-256.png`} alt="" draggable={false} />
 			</span>
 		</div>
 	);

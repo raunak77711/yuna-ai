@@ -1,6 +1,6 @@
 // Yuna's face: the supplied character logo (assets/brand/yuna-logo-source.jpg), on a soft cream coin. Never redrawn.
 export function Mark({ size = 26, label }: { size?: number; label?: string }) {
-	return <img className="mark" src="./yuna-mark-128.png" width={size} height={size} alt={label ?? ''} aria-hidden={label ? undefined : true} draggable={false} />;
+	return <img className="mark" src={`${import.meta.env.BASE_URL}yuna-mark-128.png`} width={size} height={size} alt={label ?? ''} aria-hidden={label ? undefined : true} draggable={false} />;
 }
 
 // The logo's own four-point sparkle, as a vector so it can twinkle.
@@ -17,7 +17,7 @@ export function Sparkle({ size = 10, className = '' }: { size?: number; classNam
 export function Wings({ size = 26, label = 'Working' }: { size?: number; label?: string }) {
 	return (
 		<span className="twinkle" style={{ width: size, height: size }} role="img" aria-label={label}>
-			<img className="mark" src="./yuna-mark-128.png" width={size} height={size} alt="" draggable={false} />
+			<img className="mark" src={`${import.meta.env.BASE_URL}yuna-mark-128.png`} width={size} height={size} alt="" draggable={false} />
 			<Sparkle size={Math.max(7, Math.round(size * 0.32))} className="twinkle-a" />
 			<Sparkle size={Math.max(5, Math.round(size * 0.2))} className="twinkle-b" />
 		</span>

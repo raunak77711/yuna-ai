@@ -53,7 +53,7 @@ export function Hero({ theme }: { theme: 'dark' | 'light' }) {
 				Meet Yuna, your voice-first AI companion that understands your screen, controls your computer and turns everyday requests into real actions.
 			</motion.p>
 			<motion.div className="h-hero-actions" initial={{ opacity: 0, y: reduce ? 0 : 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: dur.slow, ease, delay: 0.72 }}>
-				<motion.button className="h-btn is-primary" whileHover={reduce ? undefined : { y: -1 }} whileTap={{ scale: 0.97 }} transition={spring} onClick={() => yuna.talk()} disabled={!yuna.connected}>
+				<motion.button className="h-btn is-primary" whileHover={reduce ? undefined : { y: -1 }} whileTap={{ scale: 0.97 }} transition={spring} onClick={() => yuna.talk()} disabled={!yuna.connected} title={yuna.connected ? undefined : 'Available in the Yuna desktop app'}>
 					<Mic size={16} strokeWidth={1.8} aria-hidden="true" />
 					Talk to Yuna
 				</motion.button>

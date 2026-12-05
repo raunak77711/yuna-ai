@@ -16,7 +16,7 @@ import { LiveControl } from './sections/LiveControl';
 import { Privacy } from './sections/Privacy';
 import { ShortcutSection } from './sections/Shortcut';
 import { TAB_ALIASES, TABS, type TabId } from './settings/index';
-import { yuna } from './service';
+import { REPO_URL, webDemo, yuna } from './service';
 import { useYuna, YunaProvider } from './store';
 import { Mark, scrollToId } from './ui';
 
@@ -76,6 +76,7 @@ function Home() {
 				Skip to live activity
 			</a>
 			<div className="h-app" inert={sheet !== null}>
+				{webDemo && <WebDemoBanner />}
 				<Nav onSettings={openSettings} />
 				<main>
 					<Hero theme={theme} />
@@ -108,6 +109,21 @@ function Home() {
 				)}
 			</AnimatePresence>
 		</MotionConfig>
+	);
+}
+
+/** Shown only on the public website (no desktop shell): what this page is, and what it is not. */
+function WebDemoBanner() {
+	return (
+		<aside className="h-demo-banner" role="note" aria-label="About this page">
+			<span className="h-demo-banner-tag">Web demo</span>
+			<span>
+				You’re looking at Yuna’s interface in a browser. Nothing here listens, connects to an AI service or touches your computer. Talking to Yuna, live activity, memory and computer control run only in the Yuna desktop app for Windows.
+			</span>
+			<a className="h-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+				Get the desktop app
+			</a>
+		</aside>
 	);
 }
 

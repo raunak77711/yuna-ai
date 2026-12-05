@@ -817,7 +817,7 @@ export function About() {
 		<>
 			<Group title="Yuna">
 				<div id="set-version" className="s-about">
-					<img src="./yuna-mark-256.png" alt="" width={64} height={64} />
+					<img src={`${import.meta.env.BASE_URL}yuna-mark-256.png`} alt="" width={64} height={64} />
 					<div>
 						<p className="s-about-name">Yuna AI</p>
 						<p className="s-muted">Your computer. Just ask.</p>

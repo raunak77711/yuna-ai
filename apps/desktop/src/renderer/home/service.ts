@@ -33,12 +33,21 @@ export const offlineStatus: Status = {
 	mode: 'local',
 	browser: 'unknown',
 	hotkey: { accelerator: '', registered: false, detail: '' },
-	agentDetail: 'Open this page from the Yuna desktop app to connect.',
+	agentDetail: 'This is a web demo. Live features run only in the Yuna desktop app for Windows.',
 	windows: 'unavailable',
 	micMuted: false,
 };
 
 const noop = () => () => undefined;
+
+/**
+ * True when the page is the public website (GitHub Pages build) or otherwise runs without the desktop shell. There is
+ * no agent, microphone, memory or computer control behind such a page: it says so, and every live control stays off.
+ */
+export const webDemo = import.meta.env.MODE === 'pages' || !bridge;
+
+/** Where the website sends people who want the real thing. */
+export const REPO_URL = 'https://github.com/raunak77711/yuna-ai';
 
 export const yuna = {
 	/** False when the page runs outside the desktop shell (e.g. the static UI preview). */
