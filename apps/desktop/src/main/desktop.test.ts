@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { acceleratorKeys, validateDesktopRequest } from './desktop.ts';
+
+const id = 'dsk_0123456789ab';
+
+test('allowed commands pass with typed arguments', () => {
+	const ok = validateDesktopRequest({ request_id: id, cmd: 'volume.set', args: { level: 30 } });
+	assert.deepEqual(ok, { ok: true, id, cmd: 'volume.set', args: { level: 30 } });
+});
+
+test('anything not on the list is refused, whatever the agent says', () => {
+	for (const cmd of ['shell.run', 'process.start', 'files.delete', 'registry.set']) {
+		const result = validateDesktopRequest({ request_id: id, cmd, args: {} });
+		assert.equal(result.ok, false);
+	}
+});
+
+test('arguments are checked per command', () => {
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'volume.set', args: { level: 900 } }).ok, false);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'keys.press', args: { key: 'delete' } }).ok, false);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'open.uri', args: { uri: 'file:///C:/Windows/System32/cmd.exe' } }).ok, false);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'open.uri', args: { uri: 'vscode://file/C:/Users/me/project' } }).ok, true);
+	assert.equal(validateDesktopRequest({ request_id: 'bogus', cmd: 'volume.get', args: {} }).ok, false);
+});
+
+test('unknown extra arguments are dropped, not passed to the helper', () => {
+	const result = validateDesktopRequest({ request_id: id, cmd: 'volume.get', args: { sneaky: 'x' } });
+	assert.ok(result.ok);
+	assert.deepEqual(result.ok && result.args, {});
+});
+
+test('the shortcut maps to the keys the helper polls', () => {
+	assert.deepEqual(acceleratorKeys('Control+Space'), [0x11, 0x20]);
+	assert.deepEqual(acceleratorKeys('Control+Alt+Y'), [0x11, 0x12, 0x59]);
+	assert.equal(acceleratorKeys('Control+F13'), null);
+});
