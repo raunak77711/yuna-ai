@@ -1,0 +1,9 @@
+.env
+node_modules/
+dist/
+out/
+release/
+__pycache__/
+*.pyc
+.pytest_cache/
+apps/desktop/.vite/
