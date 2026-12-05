@@ -47,7 +47,8 @@ export const approvalCard: CardModel = {
 		['Programme', 'Computer Science'],
 		['Intake', 'Spring 2028'],
 	],
-	expiresAt: Number.MAX_SAFE_INTEGER,
+	// Never expires, and the card shows no countdown for it (an illustration has no real deadline).
+	expiresAt: Number.POSITIVE_INFINITY,
 };
 
 /** A smooth, speech-like envelope for illustrations only (the preview demo is labelled as such). */

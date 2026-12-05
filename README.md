@@ -1,12 +1,186 @@
+<div align="center">
+
+<img src="assets/brand/yuna-mark-256.png" width="104" alt="Yuna" />
+
 # Yuna AI
 
-**Your intention is the interface.** Yuna is a voice-first, multilingual (English, नेपाली and both mixed) assistant for Windows 11. She opens and switches apps, plays music on YouTube, changes the volume, finds and opens your files, types or tidies text into whatever app you're in, answers weather, currency and encyclopedia questions, and fills web forms. You say what you want ("fill this form using my profile"), Yuna does it in a browser you can watch, asks only what it can't know, takes spoken corrections mid-task ("Computer Science. Actually, choose the spring intake."), shows you exactly what will be sent, submits only after you approve, and confirms the result from the page itself.
+### Your computer. Just ask.
 
-> **Status (2026-12-05, assistant layer):** Ctrl+Space (tap: show/hide, hold: push-to-talk), the native Windows helper, YouTube music, Nepali and mixed commands, dictation and the new night UI are working and were tested end to end on this machine, including a real speaker-to-microphone loop. What is and isn't verified: [docs/validation.md](docs/validation.md#assistant-layer-2026-12-05).
+A voice-first, multilingual assistant for Windows 11 that hears what you want,<br/>
+does it on your computer and shows you every step.
+
+<p>
+  <a href="https://raunak77711.github.io/yuna-ai/"><img alt="Web demo" src="https://img.shields.io/badge/web_demo-open-d9c7a3?style=for-the-badge&labelColor=0b0b0b" /></a>
+  <a href="https://github.com/raunak77711/yuna-ai/actions/workflows/deploy.yml"><img alt="Deploy" src="https://img.shields.io/github/actions/workflow/status/raunak77711/yuna-ai/deploy.yml?branch=main&style=for-the-badge&label=pages&labelColor=0b0b0b" /></a>
+</p>
+<p>
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows_11-0b0b0b?style=flat-square&logo=windows11&logoColor=white" />
+  <img alt="Electron" src="https://img.shields.io/badge/Electron_45-0b0b0b?style=flat-square&logo=electron&logoColor=9FEAF9" />
+  <img alt="React" src="https://img.shields.io/badge/React_19-0b0b0b?style=flat-square&logo=react&logoColor=61DAFB" />
+  <img alt="Python" src="https://img.shields.io/badge/Python_·_FastAPI-0b0b0b?style=flat-square&logo=python&logoColor=FFD43B" />
+  <img alt="Gemini Live" src="https://img.shields.io/badge/Gemini_Live-0b0b0b?style=flat-square&logo=googlegemini&logoColor=8E75FF" />
+  <img alt="Whisper" src="https://img.shields.io/badge/faster--whisper-0b0b0b?style=flat-square&logo=openai&logoColor=white" />
+  <img alt="Docker" src="https://img.shields.io/badge/Docker_Compose-0b0b0b?style=flat-square&logo=docker&logoColor=2496ED" />
+</p>
+
+**[Web demo](https://raunak77711.github.io/yuna-ai/)** · **[How it works](#from-words-to-actions)** · **[Run it](#run-it)** · **[Architecture](#architecture)** · **[Safety](#safety)**
+
+<br/>
+
+<img src="docs/media/hero.gif" width="100%" alt="Yuna's home window: the headline 'Your computer. Just ask.' fades in word by word" />
+
+<sub>The home window, recorded from the <a href="https://raunak77711.github.io/yuna-ai/">web demo</a>. The web demo has no agent behind it, so it shows as not connected.</sub>
+
+</div>
+
+<br/>
+
+Yuna understands English, नेपाली and both mixed in one sentence. She opens and switches apps, plays music on YouTube, changes the volume, finds and opens your files, types or tidies text into whatever app you're in, answers weather, currency and encyclopedia questions, and fills web forms.
+
+You say what you want (*"fill this form using my profile"*), and Yuna does it in a browser you can watch. She asks only what she can't know, takes spoken corrections mid-task (*"Computer Science. Actually, choose the spring intake."*), shows you exactly what will be sent, submits only after you approve, and confirms the result from the page itself.
+
+> [!NOTE]
+> **Status, 2026-12-05 (assistant layer).** Ctrl+Space (tap: show/hide, hold: push-to-talk), the native Windows helper, YouTube music, Nepali and mixed commands, dictation and the new night UI work, and were tested end to end on this machine, including a real speaker-to-microphone loop. What is and isn't verified: [docs/validation.md](docs/validation.md#assistant-layer-2026-12-05).
 >
-> **Earlier status (2026-12-05): Gemini connected.** Gemini Live (`gemini-3.8-live`) is the voice, and `gemini-3.5-flash-lite` handles corrections, open questions and screen location. Both were verified end to end against the real API, using synthesized speech; **a real microphone hasn't been tried yet.** See [docs/validation.md](docs/validation.md). Without a key, Yuna falls back to local mode (Whisper plus a local router and form matcher). In local mode it can still fill, correct, approve, submit, stop and verify, and it says plainly what needs Gemini.
+> **Gemini connected (earlier, 2026-12-05).** Gemini Live (`gemini-3.8-live`) is the voice, and `gemini-3.5-flash-lite` handles corrections, open questions and screen location. Both were verified end to end against the real API using synthesized speech; **a real microphone hasn't been tried with Gemini yet.** Without a key, Yuna falls back to local mode (Whisper plus a local router and form matcher). In local mode she can still fill, correct, approve, submit, stop and verify, and she says plainly what needs Gemini.
 
-## What's in here
+<br/>
+
+## From words to actions
+
+One sentence becomes a sequence of steps, each one checked. *"Hey Yuna, play Pearls by Sade"*: Yuna listens, works out what you mean, opens YouTube in her own browser, finds the song, **checks on the page that it's actually playing**, and only then tells you it's done.
+
+<p align="center">
+  <img src="docs/media/words-to-actions.gif" width="100%" alt="Scroll-driven walkthrough: Listens, Understands, Opens YouTube, Finds the song, Verifies playback, Responds" />
+</p>
+
+<p align="center"><sub>The home window's <i>From words to actions</i> section (an illustration, labelled as one in the app). The desktop app also has a <b>Live</b> mode that sends a real request and shows each real step as it happens.</sub></p>
+
+<br/>
+
+## The floating assistant
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<img src="docs/media/assistant-states.gif" width="100%" alt="The floating assistant cycling through its states: resting, listening, thinking, working, speaking, a question, a correction, an approval and a receipt" />
+</td>
+<td valign="top">
+
+**Tap <kbd>Ctrl</kbd> + <kbd>Space</kbd>** from any app and Yuna appears without taking focus. **Hold it, speak, let go** to push-to-talk.
+
+- **Listens** with live voice levels, in English, नेपाली or both.
+- **Works** in the open: each step is named while it runs.
+- **Asks one thing at a time** when information is missing, with choices when the field has options.
+- **Takes corrections** mid-task and updates only what changed.
+- **Shows what will be sent** before anything consequential, and waits for *"submit"*.
+- **Confirms from the page**: a receipt counts only once it's read off the site itself.
+
+With a text box focused, push-to-talk **types** your words there instead (fillers removed, never sent).
+
+<sub>Recorded from the component gallery with mock data. Nothing in it is a real task.</sub>
+
+</td>
+</tr>
+</table>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/assistant-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/assistant-light.png" />
+  <img src="docs/media/assistant-dark.png" width="100%" alt="Four assistant states side by side: listening, asking a question, ready to submit, and a confirmed receipt" />
+</picture>
+
+<br/>
+
+## What Yuna can do
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/capabilities-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/capabilities-light.png" />
+  <img src="docs/media/capabilities-dark.png" width="100%" alt="Capabilities: computer control, screen intelligence, browser automation, natural voice, adaptive assistance, memory and workflows, intelligent execution" />
+</picture>
+
+### Try saying
+
+| | You say | Yuna |
+|---|---|---|
+| 🎵 | *"Play Pearls by Sade"* | Opens YouTube in her browser and plays it out loud |
+| 🔉 | *"Volume अलि कम गर न"* | Turns the Windows volume down a little |
+| 🪟 | *"Spotify खोल"* | Opens Spotify |
+| 🔁 | *"त्यो होइन, अर्को गीत"* | Not that one: plays the next song |
+| 📁 | *"Find my latest presentation"* | Finds and opens your newest deck |
+| 🌦️ | *"आज Kathmandu को weather कस्तो छ?"* | Asks Open-Meteo for today's weather |
+| 📝 | *"Fill this form using my profile"* | Fills it, asks what's missing, waits for your approval |
+| ✋ | *"Stop"* / *"रोक"* | Cancels anything, immediately |
+
+<br/>
+
+## Speak naturally
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/voice-section-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/voice-section-light.png" />
+  <img src="docs/media/voice-section-dark.png" width="100%" alt="Speak naturally: natural conversation, context, mixed language, corrections, clarification and interruption" />
+</picture>
+
+<br/>
+
+## Your computer stays yours
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/privacy-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/privacy-light.png" />
+  <img src="docs/media/privacy-dark.png" width="100%" alt="Privacy and control: microphone status, permissions, stop means stop, approval before anything consequential, memory you manage, and what stays on this computer versus what goes to cloud services" />
+</picture>
+
+<br/>
+
+## Settings, all in one place
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/settings-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/settings-light.png" />
+  <img src="docs/media/settings-dark.png" width="100%" alt="The settings sheet: General, Voice and audio, AI and providers, Permissions, Profile, Memory, Workflows, Activity, Appearance and access, Diagnostics, About" />
+</picture>
+
+Settings are a sheet inside the home window (the gear in the top bar, or <kbd>Ctrl</kbd> + <kbd>F</kbd> once it's open to search every setting). Controls that aren't implemented yet are shown disabled, with the reason. **API keys never reach this window:** the AI tab shows only which key *variable* is in use.
+
+<br/>
+
+## Architecture
+
+```mermaid
+flowchart LR
+    you(("🗣️ You<br/>Ctrl+Space"))
+
+    subgraph host["Windows 11 host"]
+        direction TB
+        shell["<b>Electron shell</b><br/>home · capsule · overlay · tray<br/><i>sandboxed renderers, strict CSP</i>"]
+        main["<b>Main process</b><br/>holds the local token<br/>zod-validated IPC + route allowlist"]
+        winhost["<b>yuna-winhost.exe</b><br/>apps · windows · volume · files · typing<br/><i>typed allowlist, no shell</i>"]
+        chrome["<b>Managed Chrome</b><br/>its own profile<br/>CDP on 127.0.0.1:9333"]
+    end
+
+    subgraph docker["Docker Compose"]
+        direction TB
+        agent["<b>agent</b> (FastAPI) :8765<br/>router · controller · permission gate<br/>store (SQLite, AES-GCM) · Gemini bridge"]
+        stt["<b>stt</b><br/>faster-whisper<br/>commands + wake word"]
+        fixtures["<b>fixtures</b> :8088<br/>fictional demo sites"]
+    end
+
+    cloud["☁️ <b>Gemini</b><br/>Live voice · reasoning · vision"]
+    apis["🌐 Open-Meteo · Frankfurter<br/>Currency-api · Wikipedia"]
+
+    you --> shell
+    shell <-->|preload bridge| main
+    main <-->|WS + HTTP, bearer token| agent
+    main -->|typed commands| winhost
+    agent -->|CDP| chrome
+    agent --> stt
+    agent -.->|API key never leaves the agent| cloud
+    agent -.-> apis
+    chrome --> fixtures
+```
 
 | Part | Where | Runs as |
 |---|---|---|
@@ -18,11 +192,13 @@
 | UI preview: the home page (offline) and every capsule state with mock data, viewable in any browser | [apps/desktop/Dockerfile.preview](apps/desktop/Dockerfile.preview) | Docker (`ui-preview`, http://localhost:8089) |
 | Managed browser (separate Chrome profile) | [scripts/start-browser.ps1](scripts/start-browser.ps1) | Chrome on the host, CDP on 127.0.0.1:9333 |
 
-Design and decisions: [PLAN.md](PLAN.md), [docs/architecture.md](docs/architecture.md), [docs/design.md](docs/design.md). If something breaks, see [docs/troubleshooting.md](docs/troubleshooting.md).
+Design and decisions: [PLAN.md](PLAN.md) · [docs/architecture.md](docs/architecture.md) · [docs/design.md](docs/design.md) · [docs/voice-models.md](docs/voice-models.md). If something breaks, see [docs/troubleshooting.md](docs/troubleshooting.md).
+
+<br/>
 
 ## Run it
 
-Needs Windows 11, Docker Desktop, Node 22+ and Google Chrome (or Edge).
+Needs **Windows 11**, **Docker Desktop**, **Node 22+** and **Google Chrome** (or Edge).
 
 ```powershell
 # once: generate the local token and the profile encryption key into .env (never committed)
@@ -41,30 +217,48 @@ npx install-electron        # npm 11 blocks install scripts, so fetch Electron's
 npm start
 ```
 
-**Tap Ctrl+Space** to show or hide Yuna. **Hold Ctrl+Space**, speak, and let go for push-to-talk: with a text box focused, your words are typed there (fillers removed, never sent); otherwise they're a command. If another app owns Ctrl+Space, Yuna falls back to Ctrl+Alt+Space, then Ctrl+Shift+Space, and Settings shows which one is active. Note that while Yuna runs, Ctrl+Space no longer reaches other apps (for example code completion in VS Code); pick another shortcut in Settings → General if you need it. Ctrl+Y (Redo everywhere) is no longer used.
+**Tap <kbd>Ctrl</kbd> + <kbd>Space</kbd>** to show or hide Yuna. **Hold <kbd>Ctrl</kbd> + <kbd>Space</kbd>**, speak, and let go for push-to-talk: with a text box focused, your words are typed there (fillers removed, never sent); otherwise they're a command. If another app owns Ctrl+Space, Yuna falls back to Ctrl+Alt+Space, then Ctrl+Shift+Space, and Settings shows which one is active.
 
-Try: "Play Pearls by Sade", "Volume अलि कम गर न", "Spotify खोल", "त्यो होइन, अर्को गीत", "Find my latest presentation", "आज Kathmandu को weather कस्तो छ?", or "Fill this form using my profile" on http://localhost:8088/college/apply. Say "Stop" or "रोक" to cancel anything. The tray has separate Hide, Cancel, Mute microphone and Quit.
+> [!TIP]
+> While Yuna runs, Ctrl+Space no longer reaches other apps (for example code completion in VS Code). Pick another shortcut in **Settings → General** if you need it. Ctrl+Y (Redo everywhere) is deliberately unused.
 
-### The home window
+Try *"Fill this form using my profile"* on http://localhost:8088/college/apply. Say *"Stop"* or *"रोक"* to cancel anything. The tray has separate **Hide**, **Cancel**, **Mute microphone** and **Quit**.
+
+**Deploy after every change:** `scripts/deploy.ps1` rebuilds only what changed. A redeploy takes about 6–25 s. `scripts/doctor.ps1` re-runs diagnostics on its own.
+
+<details>
+<summary><b>The home window</b></summary>
+
+<br/>
 
 `npm start` opens Yuna's home: one page that introduces her, shows what she can do, and is also the control centre. Its sections are the hero (with a **Talk to Yuna** button that summons the real assistant), *From words to actions* (a scroll-driven **Preview**, clearly labelled as an illustration, and a **Live** mode that sends a real command to the agent), capabilities, the shortcut keyboard with separate Stop, Mute, Hide and Quit, the conversation and privacy sections, and **Activity** (*Yuna, right now*: the same live state, voice levels and pending questions as the floating capsule).
-
-Settings are a sheet inside the home window (the gear in the top bar, or Ctrl+F once it's open to search every setting): General, Voice & audio, AI & providers, Permissions, Profile, Memory, Workflows, Activity, Appearance & access, Diagnostics, About. Controls that aren't implemented yet are shown disabled, with the reason. API keys never reach this window: the AI tab shows only which key *variable* is in use.
 
 - Closing the home window doesn't quit Yuna; she stays in the tray and Ctrl+Space keeps working. The tray's **Open Yuna**, **Settings…** and **Activity…** reopen it.
 - Start without the home window: turn on *Start minimized* in Settings → General, or launch with `--hidden` (what *Launch on startup* uses). `--settings=memory` (or any tab) opens straight to that tab.
 - Build only: `npm run build` (main + preload with esbuild, renderers with Vite into `dist/`), then `npx electron .`. `npm run package` makes an unsigned Windows build.
 - The previous UI (old settings window, dev component page) is kept in `.backup-ui-2026-12-05/` and isn't built.
 
-**Deploy after every change:** `scripts/deploy.ps1` rebuilds only what changed. A redeploy takes about 6–25 s. `scripts/doctor.ps1` re-runs diagnostics on its own.
+</details>
 
-### The website (web demo)
+<details>
+<summary><b>Gemini</b></summary>
 
-<https://raunak77711.github.io/yuna-ai/> is the home window built as a static site (`npm run build:pages` in `apps/desktop`, output `dist/pages`). `.github/workflows/deploy.yml` builds and deploys it on every push to `main` that touches the renderer or brand assets. It has no backend: no agent, Gemini, microphone, memory or computer control. The page says so in a "Web demo" banner, and every live control is disabled. The component gallery is at `/yuna-ai/preview.html`. The desktop build (`npm run build`) is unchanged and still uses relative paths for `file://`.
-
-### Gemini
+<br/>
 
 Put a key in `.env` as `GEMINI_API_KEY=…`, or several as `GEMINI_API_KEY_1`, `_2` and so on; the next key takes over on quota or auth errors. Then run `scripts/deploy.ps1`. At startup the agent lists the models each key can use, picks from a measured preference list (or the models you set in `.env`), and smoke-tests the reasoning model. Doctor shows which key variable and which models are in use. The key stays in the agent container: the desktop shell and renderers never see it.
+
+</details>
+
+<details>
+<summary><b>The website (web demo)</b></summary>
+
+<br/>
+
+<https://raunak77711.github.io/yuna-ai/> is the home window built as a static site (`npm run build:pages` in `apps/desktop`, output `dist/pages`). [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) builds and deploys it on every push to `main` that touches the renderer or brand assets. It has no backend: no agent, Gemini, microphone, memory or computer control. The page says so in a "Web demo" banner, and every live control is disabled. The component gallery is at [`/yuna-ai/preview.html`](https://raunak77711.github.io/yuna-ai/preview.html). The desktop build (`npm run build`) is unchanged and still uses relative paths for `file://`.
+
+</details>
+
+<br/>
 
 ## Tests
 
@@ -78,13 +272,29 @@ npm run screenshots                                                             
 
 The end-to-end runs drive the real agent, the real managed Chrome and the demo sites over the same WebSocket protocol the shell uses. A fixture-side verifier then confirms what was actually received.
 
-## Safety, briefly
+<br/>
 
-- Yuna only acts on allowed sites (default: `localhost`, `127.0.0.1`), in its own browser profile. It never copies your personal Chrome profile or its cookies.
-- Submitting, paying and consent checkboxes always need your approval. An approval covers exactly the values you were shown, on that page, and expires after 120 s. Page text can't approve anything.
-- "Stop" cancels immediately, and nothing more is sent to the page after it.
-- Profile values are encrypted at rest (AES-GCM). Saved workflows contain steps, never values or credentials.
-- All ports bind to 127.0.0.1. The agent refuses any request that carries a web `Origin` and needs a local token, which only the shell holds.
-- The demo sites are fictional. Nothing here submits a real application or order.
-- Windows actions go through a typed allowlist twice (agent and shell, with per-command argument schemas). There is no "run a command" tool. Yuna never presses Enter after typing, never types into password fields, refuses to type over a large selection, and keeps her own pastes out of clipboard history (your clipboard is restored afterwards).
-- Memory is opt-in: Yuna remembers only what you ask her to ("remember my favourite song…"), encrypted, listed and deletable in Settings → Memory.
+## Safety
+
+| | |
+|---|---|
+| 🌐 **Allowed sites only** | Yuna only acts on allowed sites (default: `localhost`, `127.0.0.1`), in its own browser profile. It never copies your personal Chrome profile or its cookies. |
+| ✅ **You approve** | Submitting, paying and consent checkboxes always need your approval. An approval covers exactly the values you were shown, on that page, and expires after 120 s. Page text can't approve anything. |
+| ✋ **Stop means stop** | "Stop" cancels immediately, and nothing more is sent to the page after it. |
+| 🔐 **Encrypted at rest** | Profile values are encrypted (AES-GCM). Saved workflows contain steps, never values or credentials. |
+| 🏠 **Local only** | All ports bind to 127.0.0.1. The agent refuses any request that carries a web `Origin` and needs a local token, which only the shell holds. |
+| 🧪 **Fictional demos** | The demo sites are fictional. Nothing here submits a real application or order. |
+| 🪟 **Typed Windows actions** | Windows actions go through a typed allowlist twice (agent and shell, with per-command argument schemas). There is no "run a command" tool. Yuna never presses Enter after typing, never types into password fields, refuses to type over a large selection, and keeps her own pastes out of clipboard history (your clipboard is restored afterwards). |
+| 🧠 **Opt-in memory** | Yuna remembers only what you ask her to (*"remember my favourite song…"*), encrypted, listed and deletable in Settings → Memory. |
+
+<br/>
+
+<div align="center">
+
+<img src="assets/brand/yuna-mark-64.png" width="40" alt="" />
+
+<sub><b>Yuna AI</b> · Your intention is the interface.</sub>
+
+<sub>Third-party software and licences: <a href="THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a></sub>
+
+</div>

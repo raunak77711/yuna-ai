@@ -165,7 +165,7 @@ function ApprovalCard({ card, actions }: { card: Extract<CardModel, { kind: 'app
 					Not yet
 				</button>
 			</div>
-			<p className="hint">Say “submit” or “not yet”. {remaining > 0 ? `Approval is valid for ${remaining}s.` : 'This approval expired.'}</p>
+			<p className="hint">Say “submit” or “not yet”. {!Number.isFinite(card.expiresAt) ? '' : remaining > 0 ? `Approval is valid for ${remaining}s.` : 'This approval expired.'}</p>
 		</>
 	);
 }
