@@ -1,0 +1,73 @@
+// The shell's own check on every Windows operation the agent asks for. The agent has an allowlist too; this one is
+// independent, typed per command, and the only path from the agent to yuna-winhost. Anything not listed is refused.
+import { z } from 'zod';
+
+const hwnd = z.number().int().nonnegative();
+const short = (max = 200) => z.string().max(max);
+
+export const DESKTOP_COMMANDS = {
+	'apps.list': z.object({ refresh: z.boolean().optional() }),
+	'apps.launch': z.object({ app_id: short(400).min(1), name: short(120) }),
+	'windows.list': z.object({}),
+	'windows.focus': z.object({ hwnd }),
+	'windows.previous': z.object({}),
+	foreground: z.object({ focused_element: z.boolean().optional() }),
+	'volume.get': z.object({}),
+	'volume.set': z.object({ level: z.number().min(0).max(100) }),
+	'volume.step': z.object({ delta: z.number().min(-50).max(50) }),
+	'volume.mute': z.object({ mute: z.boolean() }),
+	'media.status': z.object({}),
+	'media.control': z.object({ action: z.enum(['play', 'pause', 'next', 'previous', 'toggle']), app: short(80).optional() }),
+	'open.uri': z.object({ uri: z.string().max(2000).regex(/^(https?|spotify|mailto|ms-settings|vscode):/i) }),
+	'open.path': z.object({ path: short(600).min(3) }),
+	'open.known_folder': z.object({ folder: z.enum(['downloads', 'documents', 'desktop', 'pictures', 'music', 'videos', 'home']) }),
+	'files.find': z.object({ query: short(120).optional(), extensions: z.array(short(10)).max(20).optional(), limit: z.number().int().min(1).max(20).optional(), folders: z.boolean().optional() }),
+	'text.type': z.object({ text: z.string().min(1).max(20_000), hwnd: hwnd.optional() }),
+	'text.selection': z.object({ hwnd: hwnd.optional() }),
+	'uia.find': z.object({
+		process: short(80),
+		name: short(200).optional(),
+		control_type: z.enum(['button', 'list_item', 'edit', 'combo_box', 'row', 'link', 'menu_item', 'tab_item']).optional(),
+		invoke: z.boolean().optional(),
+		set_value: short(300).optional(),
+		index: z.number().int().min(0).max(50).optional(),
+		max: z.number().int().min(1).max(50).optional(),
+	}),
+	'keys.press': z.object({ key: z.enum(['enter', 'escape', 'tab', 'up', 'down', 'left', 'right']), hwnd: hwnd.optional() }),
+	// Handled by the shell itself, not the helper.
+	screenshot: z.object({}),
+	'ui.hide': z.object({}),
+	'ui.show': z.object({}),
+	'browser.open': z.object({}),
+} as const;
+
+export type DesktopCommand = keyof typeof DESKTOP_COMMANDS;
+
+export const DesktopRequest = z.object({
+	request_id: z.string().regex(/^dsk_[a-f0-9]{12}$/),
+	cmd: z.string(),
+	args: z.record(z.string(), z.unknown()).default({}),
+});
+
+export function validateDesktopRequest(raw: unknown): { ok: true; id: string; cmd: DesktopCommand; args: Record<string, unknown> } | { ok: false; id: string; error: string } {
+	const parsed = DesktopRequest.safeParse(raw);
+	if (!parsed.success) return { ok: false, id: String((raw as { request_id?: unknown })?.request_id ?? ''), error: 'malformed request' };
+	const { request_id: id, cmd, args } = parsed.data;
+	if (!(cmd in DESKTOP_COMMANDS)) return { ok: false, id, error: `not allowed: ${cmd}` };
+	const schema = DESKTOP_COMMANDS[cmd as DesktopCommand];
+	const checked = schema.safeParse(args);
+	if (!checked.success) return { ok: false, id, error: `invalid arguments for ${cmd}` };
+	return { ok: true, id, cmd: cmd as DesktopCommand, args: checked.data as Record<string, unknown> };
+}
+
+// Virtual-key codes for the activation shortcut, polled by the helper to tell a tap from a hold (no keyboard hook).
+const VK: Record<string, number> = { Control: 0x11, Ctrl: 0x11, Alt: 0x12, Shift: 0x10, Space: 0x20, Super: 0x5b };
+export function acceleratorKeys(accelerator: string): number[] | null {
+	const keys: number[] = [];
+	for (const part of accelerator.split('+')) {
+		if (VK[part]) keys.push(VK[part]);
+		else if (/^[A-Z0-9]$/.test(part)) keys.push(part.charCodeAt(0));
+		else return null;
+	}
+	return keys;
+}

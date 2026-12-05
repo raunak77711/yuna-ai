@@ -1,0 +1,18 @@
+html, body, #root { height: auto; overflow: auto; }
+body { background: #dcdcd4; }
+body[data-surface='dark'] { background: #0c0d0c; }
+/* stand-in "desktop" so translucent surfaces read as they would over real windows */
+.capture { position: fixed; inset: 0; background: linear-gradient(135deg, #cfd3cc, #e8e4da); }
+body[data-surface='dark'] .capture { background: linear-gradient(135deg, #1e2220, #0b0c0b); }
+.capture .stage { position: absolute; inset: 0; }
+.preview-badge { position: absolute; top: 10px; left: 10px; z-index: 2; font: 600 11px var(--font); padding: 3px 8px; border-radius: 6px; background: #20211f; color: #f4f5ef; opacity: 0.8; }
+.gallery { padding: 24px 32px 48px; color: var(--text); }
+.gallery-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; margin-bottom: 20px; }
+.gallery-head h1 { margin: 0; font-size: 20px; } .gallery-head p { margin: 4px 0 0; color: var(--text-2); }
+.gallery-controls { display: flex; gap: 8px; }
+.gallery-controls button { border: 1px solid var(--line-strong); background: var(--surface-raised); color: var(--text); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 16px; }
+.tile { position: relative; margin: 0; height: 560px; border-radius: 14px; overflow: hidden; background: linear-gradient(135deg, #cfd3cc, #e8e4da); }
+body[data-surface='dark'] .tile { background: linear-gradient(135deg, #1e2220, #0b0c0b); }
+.tile .stage { position: absolute; inset: 0; }
+.tile figcaption { position: absolute; top: 10px; left: 12px; font: 600 12px var(--font); color: #20211f; background: rgba(255,255,255,.7); padding: 2px 8px; border-radius: 6px; }

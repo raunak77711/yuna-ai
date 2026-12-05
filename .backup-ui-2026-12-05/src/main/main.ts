@@ -1,0 +1,838 @@
+// Yuna desktop shell (Electron main process): tray, global activation, capsule + overlay windows, the trusted agent
+// connection and the managed browser. Renderers are sandboxed; every IPC message is validated here.
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import {
+	app,
+	BrowserWindow,
+	desktopCapturer,
+	globalShortcut,
+	ipcMain,
+	Menu,
+	nativeImage,
+	nativeTheme,
+	powerMonitor,
+	screen,
+	session,
+	shell,
+	Tray,
+	type Display,
+} from 'electron';
+import { type AgentEvent, defaultSettings, type HighlightMessage, RendererCommand, type Settings, type Status } from '../shared/contracts';
+import { PREVIEW_STATES } from '../shared/previewStates';
+import { AgentConnection } from './agent';
+import { acceleratorKeys, validateDesktopRequest } from './desktop';
+import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
+import { findWinHost, WinHost, type WinHostReply } from './winhost';
+
+const PREVIEW = process.argv.includes('--preview');
+const CAPTURE = process.argv.includes('--capture');
+const RENDERER = join(__dirname, '../renderer');
+const PRELOAD = join(__dirname, 'preload.js');
+const CAPSULE_SIZE = { width: 460, height: 620 };
+const FALLBACK_HOTKEYS = ['Control+Alt+Space', 'Control+Shift+Space'];
+const CDP_PORT = 9333;
+
+if (!app.requestSingleInstanceLock()) {
+	app.quit();
+	process.exit(0);
+}
+app.setAppUserModelId('ai.yuna.desktop');
+
+// ---------------------------------------------------------------- configuration
+
+function readEnvFile(): Record<string, string> {
+	const candidates = [process.env.YUNA_ENV_FILE, resolve(app.getAppPath(), '../../.env'), join(app.getPath('userData'), '.env')];
+	for (const file of candidates) {
+		if (file && existsSync(file)) {
+			const values: Record<string, string> = {};
+			for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+				const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+				if (match) values[match[1]] = match[2];
+			}
+			return values;
+		}
+	}
+	return {};
+}
+
+// ---------------------------------------------------------------- diagnostics log
+// Lifecycle facts only (connection, shortcut, displays, highlight geometry, field labels). Never values, audio,
+// transcripts or tokens. Kept under 1 MB: the previous file is rotated to yuna.log.1.
+const logFile = () => join(app.getPath('userData'), 'yuna.log');
+function log(message: string): void {
+	const line = `${new Date().toISOString()} ${message}\n`;
+	if (!app.isPackaged) process.stdout.write(line);
+	try {
+		if (existsSync(logFile()) && statSync(logFile()).size > 1_000_000) renameSync(logFile(), `${logFile()}.1`);
+		appendFileSync(logFile(), line);
+	} catch {
+		// logging must never break Yuna
+	}
+}
+
+const settingsFile = () => join(app.getPath('userData'), 'settings.json');
+let settings: Settings = { ...defaultSettings };
+function loadSettings(): void {
+	try {
+		settings = { ...defaultSettings, ...JSON.parse(readFileSync(settingsFile(), 'utf8')) };
+		if (settings.hotkey === 'Control+Y') settings.hotkey = defaultSettings.hotkey; // Ctrl+Y is retired: it is Redo everywhere
+	} catch {
+		settings = { ...defaultSettings };
+	}
+}
+function saveSettings(): void {
+	mkdirSync(app.getPath('userData'), { recursive: true });
+	writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
+}
+
+// ---------------------------------------------------------------- state
+
+let capsule: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let agent: AgentConnection | null = null;
+let winhost: WinHost | null = null;
+const overlays = new Map<number, BrowserWindow>();
+const status: Status = {
+	connection: 'connecting',
+	mode: 'local',
+	browser: 'unknown',
+	hotkey: { accelerator: '', registered: false, detail: '' },
+	agentDetail: '',
+	windows: 'starting',
+	micMuted: false,
+};
+let targetCaptured: (() => void) | null = null;
+let quitting = false;
+
+const secureWebPreferences = {
+	preload: PRELOAD,
+	contextIsolation: true,
+	nodeIntegration: false,
+	sandbox: true,
+	webSecurity: true,
+	spellcheck: false,
+	backgroundThrottling: false, // the capsule's audio/waveform must keep running while not focused
+};
+
+function broadcast(channel: string, payload: unknown): void {
+	for (const window of [capsule, settingsWindow, ...overlays.values()]) {
+		if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+	}
+}
+
+function sendStatus(): void {
+	broadcast('yuna:status', status);
+	updateTray();
+}
+
+// ---------------------------------------------------------------- capsule
+
+function activeDisplay(): Display {
+	return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+}
+
+function positionCapsule(display: Display = activeDisplay()): void {
+	if (!capsule) return;
+	const area = display.workArea;
+	const { width, height } = CAPSULE_SIZE;
+	const margin = 12;
+	const positions = {
+		bottom: { x: area.x + Math.round((area.width - width) / 2), y: area.y + area.height - height - margin },
+		top: { x: area.x + Math.round((area.width - width) / 2), y: area.y + margin },
+		left: { x: area.x + margin, y: area.y + Math.round((area.height - height) / 2) },
+		right: { x: area.x + area.width - width - margin, y: area.y + Math.round((area.height - height) / 2) },
+	};
+	capsule.setBounds({ ...positions[settings.edge], width, height });
+}
+
+function createCapsule(): void {
+	capsule = new BrowserWindow({
+		...CAPSULE_SIZE,
+		show: false,
+		frame: false,
+		transparent: true,
+		backgroundColor: '#00000000',
+		resizable: false,
+		movable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		skipTaskbar: true,
+		hasShadow: false,
+		alwaysOnTop: true,
+		title: 'Yuna',
+		webPreferences: secureWebPreferences,
+	});
+	capsule.setAlwaysOnTop(true, 'pop-up-menu');
+	capsule.setContentProtection(settings.hideFromCapture); // keep Yuna out of screen captures (off only to record a demo)
+	// Transparent areas pass clicks through; the renderer turns hit-testing on over its visible controls.
+	capsule.setIgnoreMouseEvents(true, { forward: true });
+	capsule.loadFile(join(RENDERER, 'capsule.html'));
+	capsule.on('close', (event) => {
+		if (!quitting) {
+			event.preventDefault();
+			capsule?.hide(); // hiding is never cancelling
+		}
+	});
+	positionCapsule();
+}
+
+type ActivationSource = 'hotkey' | 'wake' | 'tray' | 'ptt';
+
+async function activate(source: ActivationSource, extra: Record<string, unknown> = {}): Promise<void> {
+	if (!capsule) return;
+	// 1. Capture the user's browser target and foreground window before anything of Yuna's could take focus.
+	const captured = new Promise<void>((done) => {
+		targetCaptured = done;
+		setTimeout(done, 350);
+	});
+	agent?.send({ type: 'activate' });
+	// 2. Show without taking focus: the user's app keeps the keyboard (dictation types there). Voice-only mode shows nothing.
+	if (!settings.invisible) {
+		if (!capsule.isVisible()) positionCapsule();
+		capsule.showInactive();
+	}
+	capsule.webContents.send('yuna:activated', { source, listen: settings.listenOnActivate && !status.micMuted, invisible: settings.invisible, ...extra });
+	if (source === 'tray' && !settings.invisible) {
+		await captured;
+		capsule.focus(); // only from the tray: the user is not in another app, so typing to Yuna is the useful default
+	}
+}
+
+function dismiss(): void {
+	// Hiding is never cancelling: running actions continue and still report back.
+	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:dismiss');
+}
+
+// Ctrl+Space: a tap shows or hides Yuna; holding it is push-to-talk (speak, release, done). The helper polls the key
+// state for that short moment; Yuna never installs a keyboard hook. Auto-repeat while held is ignored.
+let pressing = false;
+async function onHotkey(): Promise<void> {
+	if (pressing) return;
+	pressing = true;
+	try {
+		// Warm the microphone while we find out whether this is a hold: the first syllable isn't lost.
+		if (!status.micMuted && !capsule?.isVisible()) capsule?.webContents.send('yuna:ptt-prepare');
+		const keys = acceleratorKeys(status.hotkey.accelerator);
+		const held = keys && winhost?.ready ? await winhost.call('keys.held', { vks: keys, ms: settings.holdToTalkMs }, 2000) : null;
+		log(`shortcut ${held?.result?.held ? 'held: push-to-talk' : `tap (${held ? `released after ${held.result?.released_after_ms ?? '?'} ms` : 'no key polling'})`}`);
+		if (!held?.ok || !held.result?.held) {
+			if (capsule?.isVisible()) dismiss();
+			else await activate('hotkey');
+			return;
+		}
+		if (status.micMuted) {
+			await activate('hotkey');
+			return;
+		}
+		await activate('ptt');
+		const released = await winhost!.call('keys.wait_release', { vks: keys, timeout_ms: 60_000 }, 65_000);
+		log(`push-to-talk released after ${Number(released.result?.held_ms ?? 0) + settings.holdToTalkMs} ms`);
+		capsule?.webContents.send('yuna:ptt-end', { held_ms: Number(released.result?.held_ms ?? 0) + settings.holdToTalkMs });
+	} finally {
+		pressing = false;
+	}
+}
+
+// ---------------------------------------------------------------- overlays (click-through highlight)
+
+function overlayFor(display: Display): BrowserWindow {
+	let window = overlays.get(display.id);
+	if (window && !window.isDestroyed()) return window;
+	window = new BrowserWindow({
+		...display.bounds,
+		show: false,
+		frame: false,
+		transparent: true,
+		backgroundColor: '#00000000',
+		focusable: false,
+		skipTaskbar: true,
+		resizable: false,
+		movable: false,
+		hasShadow: false,
+		alwaysOnTop: true,
+		enableLargerThanScreen: true,
+		webPreferences: secureWebPreferences,
+	});
+	window.setAlwaysOnTop(true, 'screen-saver');
+	window.setIgnoreMouseEvents(true); // never takes input
+	window.setContentProtection(settings.hideFromCapture);
+	window.loadFile(join(RENDERER, 'overlay.html'));
+	overlays.set(display.id, window);
+	return window;
+}
+
+function showHighlight(message: HighlightMessage, display: Display): void {
+	for (const [id, window] of overlays) if (id !== display.id && !window.isDestroyed()) window.webContents.send('yuna:highlight', null);
+	const window = overlayFor(display);
+	const send = () => {
+		window.webContents.send('yuna:highlight', message);
+		if (!window.isVisible()) window.showInactive();
+	};
+	if (window.webContents.isLoading()) window.webContents.once('did-finish-load', send);
+	else send();
+}
+
+function clearHighlights(): void {
+	for (const window of overlays.values()) if (!window.isDestroyed()) window.webContents.send('yuna:highlight', null);
+}
+
+function handleHighlight(payload: Record<string, unknown>): void {
+	const style = (payload.style as HighlightMessage['style']) || 'focus';
+	const label = String(payload.label || '');
+	if (payload.screen_box) {
+		const box = payload.screen_box as { box_2d: number[] };
+		const capturedDisplay = payload.display as { id?: number; bounds?: HighlightMessage['display'] };
+		const display = screen.getAllDisplays().find((d) => d.id === capturedDisplay?.id) || screen.getPrimaryDisplay();
+		showHighlight({ rect: normalisedBoxToScreen(box.box_2d, display.bounds), display: display.bounds, label, style }, display);
+		return;
+	}
+	const metrics = payload.metrics as PageMetrics;
+	const rect = payload.rect as HighlightMessage['rect'];
+	if (!metrics || !rect) {
+		log(`highlight "${label}" skipped: no ${metrics ? 'rect' : 'page metrics'}`);
+		return;
+	}
+	const display = screen.getDisplayNearestPoint({ x: Math.round(metrics.screen_x + metrics.outer_width / 2), y: Math.round(metrics.screen_y + 40) });
+	const mapped = viewportToScreen(rect, metrics, display.scaleFactor);
+	const target = screen.getDisplayNearestPoint({ x: Math.round(mapped.rect.x + mapped.rect.width / 2), y: Math.round(mapped.rect.y + mapped.rect.height / 2) });
+	const r = mapped.rect;
+	log(`highlight ${style} "${label}" screen=${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)} display=${target.id}@${target.scaleFactor}x`);
+	showHighlight({ rect: mapped.rect, display: target.bounds, label, style }, target);
+}
+
+function rebuildOverlays(): void {
+	for (const window of overlays.values()) if (!window.isDestroyed()) window.destroy();
+	overlays.clear();
+	positionCapsule(capsule?.isVisible() ? screen.getDisplayMatching(capsule.getBounds()) : undefined);
+}
+
+// ---------------------------------------------------------------- agent
+
+function onAgentEvent(event: AgentEvent): void {
+	const payload = event.payload;
+	switch (event.event_type) {
+		case 'hello':
+			status.mode = payload.mode === 'gemini' ? 'gemini' : 'local';
+			sendStatus();
+			break;
+		case 'highlight':
+			handleHighlight(payload);
+			break;
+		case 'clear_highlight':
+			clearHighlights();
+			break;
+		case 'notice':
+			if (payload.kind === 'target' && targetCaptured) {
+				targetCaptured();
+				targetCaptured = null;
+			}
+			if (payload.kind === 'need_screen') void captureScreenFor(String(payload.query || ''));
+			break;
+		case 'task_updated': {
+			const task = payload.task as { status?: string } | null;
+			if (task && ['completed', 'cancelled', 'failed'].includes(String(task.status))) setTimeout(clearHighlights, 1200);
+			break;
+		}
+		case 'desktop_request':
+			void runDesktopRequest(payload);
+			return; // shell-internal: renderers never see Windows requests
+		case 'ui':
+			if (payload.action === 'hide') dismiss();
+			if (payload.action === 'show') void activate('hotkey');
+			return;
+	}
+	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
+	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
+	if (settingsWindow && !settingsWindow.isDestroyed() && ['task_updated', 'notice'].includes(event.event_type)) {
+		settingsWindow.webContents.send('yuna:event', event);
+	}
+}
+
+async function captureScreenFor(query: string): Promise<void> {
+	// Native apps: capture the display Yuna was opened on. Yuna's own windows are content-protected, so they're absent.
+	const display = activeDisplay();
+	try {
+		const sources = await desktopCapturer.getSources({
+			types: ['screen'],
+			thumbnailSize: { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) },
+		});
+		const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+		if (!source) return;
+		const png = source.thumbnail.toPNG();
+		await agent?.post('/v1/screen', png, 'image/png', `?query=${encodeURIComponent(query)}&display=${encodeURIComponent(JSON.stringify({ id: display.id, bounds: display.bounds }))}`);
+	} catch (error) {
+		capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: "I couldn't look at the screen." });
+	}
+}
+
+// ---------------------------------------------------------------- Windows actions (agent -> shell -> yuna-winhost)
+
+function ourPids(): number[] {
+	return [process.pid, ...app.getAppMetrics().map((metric) => metric.pid)];
+}
+
+function plainObject(value: unknown): Record<string, unknown> | null {
+	if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+	return value === undefined || value === null ? null : { value };
+}
+
+async function runDesktopRequest(payload: Record<string, unknown>): Promise<void> {
+	const started = performance.now();
+	const request = validateDesktopRequest(payload);
+	if (!request.ok) {
+		log(`desktop request refused: ${request.error}`);
+		agent?.send({ type: 'desktop_result', request_id: request.id, ok: false, error: request.error });
+		return;
+	}
+	let reply: WinHostReply;
+	switch (request.cmd) {
+		case 'screenshot':
+			reply = await saveScreenshot();
+			break;
+		case 'ui.hide':
+			dismiss();
+			reply = { ok: true, result: { hidden: true } };
+			break;
+		case 'ui.show':
+			await activate('hotkey');
+			reply = { ok: true, result: { shown: !settings.invisible } };
+			break;
+		case 'browser.open':
+			await openManagedBrowser('about:blank');
+			reply = { ok: status.browser === 'running', result: { running: status.browser === 'running' }, error: status.browser === 'running' ? undefined : "I couldn't open the Yuna browser." };
+			break;
+		default: {
+			const args = { ...request.args };
+			if (request.cmd === 'windows.list' || request.cmd === 'windows.previous') args.exclude_pids = ourPids(); // never "switch" to Yuna
+			reply = winhost?.ready ? await winhost.call(request.cmd, args, 40_000) : { ok: false, error: "The Windows helper isn't running, so I can't do that right now." };
+		}
+	}
+	// Command names and timings only: arguments can hold the user's text.
+	log(`desktop ${request.cmd} ${reply.ok ? 'ok' : 'refused'} ${Math.round(performance.now() - started)} ms`);
+	agent?.send({ type: 'desktop_result', request_id: request.id, ok: reply.ok, result: plainObject(reply.result), error: reply.error ?? null });
+}
+
+async function saveScreenshot(): Promise<WinHostReply> {
+	// Yuna's own windows are content-protected, so they are not in the picture.
+	const display = activeDisplay();
+	try {
+		const sources = await desktopCapturer.getSources({
+			types: ['screen'],
+			thumbnailSize: { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) },
+		});
+		const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
+		if (!source) return { ok: false, error: "I couldn't capture the screen." };
+		const folder = join(app.getPath('pictures'), 'Screenshots');
+		mkdirSync(folder, { recursive: true });
+		const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+		const file = join(folder, `Yuna ${stamp}.png`);
+		writeFileSync(file, source.thumbnail.toPNG());
+		return { ok: true, result: { path: file, width: source.thumbnail.getSize().width, height: source.thumbnail.getSize().height } };
+	} catch {
+		return { ok: false, error: "I couldn't capture the screen." };
+	}
+}
+
+function sayHelloToAgent(): void {
+	if (winhost?.ready && agent?.state === 'connected') agent.send({ type: 'desktop_hello', text: winhost.version });
+}
+
+function startWinHost(): void {
+	const executable = findWinHost(app.getAppPath(), process.resourcesPath);
+	if (!executable) {
+		status.windows = 'unavailable';
+		log('winhost not found: Windows actions are unavailable (build apps/desktop/native/winhost)');
+		sendStatus();
+		return;
+	}
+	winhost = new WinHost(executable);
+	winhost.on('log', (message: string) => log(message));
+	winhost.on('ready', (version: string) => {
+		log(`winhost ${version} ready`);
+		status.windows = 'ready';
+		sendStatus();
+		sayHelloToAgent();
+	});
+	winhost.on('down', () => {
+		status.windows = 'starting';
+		sendStatus();
+	});
+	winhost.start();
+}
+
+function connectAgent(): void {
+	const env = readEnvFile();
+	const token = env.YUNA_LOCAL_TOKEN || process.env.YUNA_LOCAL_TOKEN || '';
+	if (!token) {
+		status.connection = 'unauthorized';
+		status.agentDetail = 'No local token found. Run scripts/setup.ps1, then scripts/deploy.ps1.';
+		sendStatus();
+		return;
+	}
+	agent = new AgentConnection(token);
+	agent.on('state', (state, detail) => {
+		if (state !== status.connection) log(`agent ${state}${detail ? ` (${detail})` : ''}`);
+		status.connection = state;
+		status.agentDetail = detail;
+		sendStatus();
+		if (state === 'connected') sayHelloToAgent(); // every (re)connection: the agent forgets the shell when it drops
+	});
+	agent.on('event', onAgentEvent);
+	agent.on('rejected', (kind: string, issues: string) => log(`agent event ${kind} rejected by contract: ${issues}`));
+	agent.start();
+}
+
+// ---------------------------------------------------------------- managed browser
+
+async function browserRunning(): Promise<boolean> {
+	try {
+		const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`, { signal: AbortSignal.timeout(800) });
+		return response.ok;
+	} catch {
+		return false;
+	}
+}
+
+async function openManagedBrowser(url = 'http://localhost:8088/'): Promise<void> {
+	if (await browserRunning()) {
+		status.browser = 'running';
+		sendStatus();
+		return;
+	}
+	const candidates = [
+		join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
+		join(process.env['ProgramFiles(x86)'] || '', 'Google/Chrome/Application/chrome.exe'),
+		join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
+		join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
+	];
+	const executable = candidates.find((file) => existsSync(file));
+	if (!executable) {
+		capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: 'I need Chrome or Edge installed to open the Yuna browser.' });
+		return;
+	}
+	// A clearly separate profile: Yuna never copies or attaches to your personal browser profile.
+	const profile = join(app.getPath('appData'), 'Yuna', 'Yuna Managed Browser');
+	mkdirSync(profile, { recursive: true });
+	const child = spawn(
+		executable,
+		// --disable-backgrounding-occluded-windows: covered (not minimised) windows keep rendering, so clicks still land.
+		[`--remote-debugging-port=${CDP_PORT}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', url],
+		{ detached: true, stdio: 'ignore' },
+	);
+	child.unref(); // the browser holds the user's pages; it outlives Yuna by design
+	for (let i = 0; i < 20 && !(await browserRunning()); i++) await new Promise((r) => setTimeout(r, 250));
+	status.browser = (await browserRunning()) ? 'running' : 'stopped';
+	sendStatus();
+}
+
+// ---------------------------------------------------------------- hotkey, tray, settings window
+
+function registerHotkey(): void {
+	globalShortcut.unregisterAll();
+	const wanted = [settings.hotkey, ...FALLBACK_HOTKEYS.filter((h) => h !== settings.hotkey)];
+	for (const accelerator of wanted) {
+		let ok = false;
+		try {
+			ok = globalShortcut.register(accelerator, () => void onHotkey());
+		} catch {
+			ok = false;
+		}
+		if (ok) {
+			status.hotkey = {
+				accelerator,
+				registered: true,
+				detail: accelerator === settings.hotkey ? '' : `${settings.hotkey} is taken by another app, so Yuna uses ${accelerator}.`,
+			};
+			log(`shortcut ${accelerator} registered${accelerator === settings.hotkey ? '' : ` (fallback; ${settings.hotkey} was taken)`}`);
+			sendStatus();
+			return;
+		}
+	}
+	log('shortcut: none could be registered');
+	status.hotkey = { accelerator: '', registered: false, detail: 'No shortcut could be registered. Use the tray icon, or pick another shortcut in Settings.' };
+	sendStatus();
+}
+
+function trayIcon() {
+	return nativeImage.createFromPath(join(RENDERER, 'yuna-mark-32.png')).resize({ width: 16, height: 16 });
+}
+
+function updateTray(): void {
+	if (!tray) return;
+	const mic = status.micMuted ? ' · microphone muted' : settings.ambientWake ? ' · listening for “Hey Yuna”' : '';
+	tray.setToolTip(`Yuna — ${status.connection === 'connected' ? (status.mode === 'gemini' ? 'Gemini' : 'local mode') : status.connection}${mic}`);
+	tray.setContextMenu(
+		Menu.buildFromTemplate([
+			{ label: `Open Yuna${status.hotkey.accelerator ? `  (${status.hotkey.accelerator.replace('Control', 'Ctrl')})` : ''}`, click: () => void activate('tray') },
+			{ label: 'Hide Yuna', enabled: !!capsule?.isVisible(), click: () => dismiss() },
+			{ label: 'Cancel what Yuna is doing', click: () => cancelEverything('tray') },
+			{ type: 'separator' },
+			{
+				label: 'Mute microphone',
+				type: 'checkbox',
+				checked: status.micMuted,
+				click: (item) => setMicMuted(item.checked),
+			},
+			{
+				label: 'Listen for “Hey Yuna”',
+				type: 'checkbox',
+				checked: settings.ambientWake,
+				enabled: !status.micMuted,
+				click: (item) => updateSettings({ ambientWake: item.checked }),
+			},
+			{
+				label: 'Voice only (no capsule)',
+				type: 'checkbox',
+				checked: settings.invisible,
+				click: (item) => updateSettings({ invisible: item.checked }),
+			},
+			{ type: 'separator' },
+			{ label: 'Open the Yuna browser', click: () => void openManagedBrowser() },
+			{ label: 'Settings…', click: () => openSettings() },
+			{ label: 'Activity…', click: () => openSettings('activity') },
+			{ type: 'separator' },
+			{ label: 'Quit Yuna', click: () => app.quit() },
+		]),
+	);
+}
+
+function setMicMuted(muted: boolean): void {
+	status.micMuted = muted;
+	log(`microphone ${muted ? 'muted' : 'unmuted'} from the tray`);
+	sendStatus(); // the capsule closes the microphone at once (the Windows mic indicator goes off)
+}
+
+function cancelEverything(from: string): void {
+	log(`cancel from the ${from}`);
+	agent?.send({ type: 'control', control: 'stop' });
+	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:cancel');
+}
+
+function openSettings(tab = 'general'): void {
+	if (settingsWindow && !settingsWindow.isDestroyed()) {
+		settingsWindow.webContents.send('yuna:settings-tab', tab);
+		settingsWindow.show();
+		settingsWindow.focus();
+		return;
+	}
+	settingsWindow = new BrowserWindow({
+		width: 760,
+		height: 620,
+		minWidth: 600,
+		minHeight: 480,
+		title: 'Yuna settings',
+		icon: join(RENDERER, 'yuna-mark-256.png'),
+		backgroundColor: settings.theme === 'light' ? '#F6F4EF' : '#0B0B0D',
+		autoHideMenuBar: true,
+		webPreferences: secureWebPreferences,
+	});
+	settingsWindow.loadFile(join(RENDERER, 'settings.html'), { hash: tab });
+	settingsWindow.on('closed', () => (settingsWindow = null));
+}
+
+function updateSettings(patch: Partial<Settings>): Settings {
+	const hotkeyChanged = patch.hotkey !== undefined && patch.hotkey !== settings.hotkey;
+	settings = { ...settings, ...patch };
+	saveSettings();
+	if (hotkeyChanged) registerHotkey();
+	if (patch.edge) positionCapsule();
+	if (patch.invisible === true && capsule?.isVisible()) capsule.hide();
+	if (patch.hideFromCapture !== undefined) {
+		settings.hideFromCapture = patch.hideFromCapture !== false; // anything but an explicit false keeps protection on
+		for (const window of [capsule, ...overlays.values()]) if (window && !window.isDestroyed()) window.setContentProtection(settings.hideFromCapture);
+		log(`screen-capture protection ${settings.hideFromCapture ? 'on' : 'off'}`);
+	}
+	broadcast('yuna:settings', settings);
+	updateTray();
+	return settings;
+}
+
+// ---------------------------------------------------------------- IPC (validated)
+
+const AGENT_ROUTES: Array<[string, RegExp]> = [
+	['GET', /^\/v1\/(profile|workflows|activity|diagnostics|export|preferences|nexus)$/],
+	['PUT', /^\/v1\/(profile|preferences)\/[a-z_]{1,40}$/],
+	['DELETE', /^\/v1\/(profile\/[a-z_]{1,40}|preferences\/[a-z_]{1,40}|workflows\/wf_[a-f0-9]{12}|activity)$/],
+	['POST', /^\/v1\/diagnostics\/gemini$/],
+];
+
+function fromOurWindow(sender: Electron.WebContents): boolean {
+	return [capsule, settingsWindow, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
+}
+
+function registerIpc(): void {
+	ipcMain.handle('yuna:command', (event, raw) => {
+		if (!fromOurWindow(event.sender)) return false;
+		const parsed = RendererCommand.safeParse(raw);
+		if (!parsed.success) return false;
+		const command = parsed.data;
+		// Decisions are logged with where they came from (never the words or values themselves).
+		if (command.type === 'approval') log(`approval ${command.approve ? 'granted' : 'denied'} from the capsule (${command.input_mode})`);
+		if (command.type === 'control' && ['stop', 'pause', 'continue'].includes(command.control)) log(`${command.control} from the capsule`);
+		return agent?.send(command) ?? false;
+	});
+	ipcMain.handle('yuna:voice', async (event, kind: unknown, wav: unknown) => {
+		if (!fromOurWindow(event.sender) || !(wav instanceof ArrayBuffer || wav instanceof Uint8Array) || (wav as ArrayBuffer).byteLength > 8_000_000) return null;
+		if (status.micMuted) return { error: 'The microphone is muted.' };
+		const body = Buffer.from(wav as ArrayBuffer);
+		try {
+			if (kind === 'wake' || kind === 'wake-test') {
+				const test = kind === 'wake-test'; // calibration: report only, never activate or run a command
+				// defer: a command said with the wake phrase ("Hey Yuna, open Spotify") is handed to the capsule, which
+				// sends it to the voice session it opens (Gemini Live) or to the agent: it runs exactly once.
+				const result = (await agent?.post('/v1/voice/wake', body, 'audio/wav', `?allow_bare=${settings.allowBareYuna}&test=${test}&defer=true`)) as { wake?: boolean; command?: string } | undefined;
+				if (result?.wake && !test) await activate('wake', { command: (result.command || '').trim() });
+				return result ?? null;
+			}
+			if (kind === 'ptt') log(`push-to-talk audio ${Math.round(body.byteLength / 1024)} KB`);
+			if (kind === 'ptt') return (await agent?.post('/v1/voice/ptt', body, 'audio/wav', `?verbatim=${settings.verbatimDictation}`)) ?? null;
+			return (await agent?.post('/v1/voice/utterance', body, 'audio/wav')) ?? null;
+		} catch {
+			return { error: 'Local speech recognition is not reachable.' };
+		}
+	});
+	ipcMain.handle('yuna:settings:get', () => settings);
+	ipcMain.handle('yuna:settings:set', (event, patch: unknown) => {
+		if (!fromOurWindow(event.sender) || typeof patch !== 'object' || patch === null) return settings;
+		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings));
+		return updateSettings(allowed as Partial<Settings>);
+	});
+	ipcMain.handle('yuna:status', () => status);
+	ipcMain.on('yuna:capsule:interactive', (event, interactive: unknown) => {
+		if (capsule && event.sender.id === capsule.webContents.id) capsule.setIgnoreMouseEvents(!interactive, { forward: true });
+	});
+	ipcMain.on('yuna:capsule:hide', (event) => {
+		if (capsule && event.sender.id === capsule.webContents.id) capsule.hide();
+	});
+	ipcMain.on('yuna:capsule:show', (event) => {
+		if (capsule && event.sender.id === capsule.webContents.id && !capsule.isVisible() && !settings.invisible) {
+			positionCapsule();
+			capsule.showInactive(); // never steals focus
+		}
+	});
+	ipcMain.on('yuna:overlay:idle', (event) => {
+		for (const window of overlays.values()) if (!window.isDestroyed() && window.webContents.id === event.sender.id) window.hide();
+	});
+		ipcMain.on('yuna:capsule:focus', (event) => {
+		if (capsule && event.sender.id === capsule.webContents.id) capsule.focus();
+	});
+	ipcMain.on('yuna:open-settings', (_event, tab: unknown) => openSettings(typeof tab === 'string' ? tab : 'general'));
+	ipcMain.on('yuna:open-browser', () => void openManagedBrowser());
+	ipcMain.on('yuna:diag', (event, message: unknown) => {
+		if (capsule && event.sender.id === capsule.webContents.id && typeof message === 'string') log(`capsule: ${message.replace(/[^\w .:=()/-]/g, '').slice(0, 120)}`);
+	});
+	ipcMain.handle('yuna:agent', async (event, method: unknown, path: unknown, body: unknown) => {
+		if (!fromOurWindow(event.sender) || typeof method !== 'string' || typeof path !== 'string') return { error: 'refused' };
+		if (!AGENT_ROUTES.some(([m, pattern]) => m === method && pattern.test(path))) return { error: 'refused' };
+		try {
+			return await agent?.request(path, method, body);
+		} catch (error) {
+			return { error: String(error) };
+		}
+	});
+}
+
+// ---------------------------------------------------------------- preview (development only, no model calls)
+
+let previewWindow: BrowserWindow | null = null;
+
+async function runPreview(): Promise<void> {
+	previewWindow = new BrowserWindow({ width: 1180, height: 900, title: 'Yuna — component preview (not live)', backgroundColor: '#F7F6F2', webPreferences: secureWebPreferences });
+	await previewWindow.loadFile(join(RENDERER, 'preview.html'));
+	if (!CAPTURE) return;
+	const out = resolve(app.getAppPath(), 'screenshots');
+	mkdirSync(out, { recursive: true });
+	previewWindow.setContentSize(520, 640);
+	for (const theme of ['light', 'dark']) {
+		for (const state of PREVIEW_STATES) {
+			await previewWindow.loadFile(join(RENDERER, 'preview.html'), { query: { state, theme, capture: '1' } });
+			await new Promise((r) => setTimeout(r, 700)); // let entrance motion settle
+			const image = await previewWindow.webContents.capturePage();
+			writeFileSync(join(out, `${theme}-${state}.png`), image.toPNG());
+		}
+	}
+	console.log(`captured ${PREVIEW_STATES.length * 2} states to ${out}`);
+	app.quit();
+}
+
+// ---------------------------------------------------------------- lifecycle
+
+app.on('web-contents-created', (_event, contents) => {
+	contents.setWindowOpenHandler(({ url }) => {
+		if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+		return { action: 'deny' };
+	});
+	contents.on('will-navigate', (event, url) => {
+		if (!url.startsWith('file://')) event.preventDefault(); // Yuna's own windows never load remote content
+	});
+});
+
+// Launching Yuna again focuses the running copy; `--settings[=tab]` opens the dashboard instead.
+app.on('second-instance', (_event, argv) => {
+	const flag = argv.find((arg) => arg.startsWith('--settings'));
+	if (flag) openSettings(flag.split('=')[1] || 'general');
+	else void activate('tray');
+});
+
+app.whenReady().then(async () => {
+	loadSettings();
+	nativeTheme.themeSource = settings.theme;
+	// Microphone only for Yuna's own local pages; everything else is refused.
+	session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+		callback(permission === 'media' && contents.getURL().startsWith('file://'));
+	});
+	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => permission === 'media' && (origin || '').startsWith('file://'));
+	registerIpc();
+	if (PREVIEW) {
+		await runPreview();
+		return;
+	}
+	log(`start v${app.getVersion()} electron ${process.versions.electron}; displays: ${screen.getAllDisplays().map((d) => `${d.id} ${d.bounds.width}x${d.bounds.height}@${d.bounds.x},${d.bounds.y} scale ${d.scaleFactor}`).join('; ')}`);
+	createCapsule();
+	capsule?.on('show', updateTray);
+	capsule?.on('hide', updateTray);
+	startWinHost();
+	tray = new Tray(trayIcon());
+	tray.on('click', () => void activate('tray'));
+	registerHotkey();
+	connectAgent();
+	updateTray();
+	status.browser = (await browserRunning()) ? 'running' : 'stopped';
+	log(`managed browser ${status.browser}`);
+	sendStatus();
+	const settingsFlag = process.argv.find((arg) => arg.startsWith('--settings'));
+	if (settingsFlag) openSettings(settingsFlag.split('=')[1] || 'general');
+	else if (!settings.onboarded) openSettings('welcome');
+
+	screen.on('display-added', rebuildOverlays);
+	screen.on('display-removed', rebuildOverlays);
+	screen.on('display-metrics-changed', rebuildOverlays);
+	powerMonitor.on('suspend', () => {
+		capsule?.webContents.send('yuna:power', 'suspend'); // releases the microphone
+		agent?.send({ type: 'control', control: 'pause' });
+	});
+	powerMonitor.on('resume', () => {
+		capsule?.webContents.send('yuna:power', 'resume');
+		agent?.stop();
+		connectAgent();
+	});
+});
+
+app.on('before-quit', () => {
+	quitting = true;
+	// Stop any running task cleanly: no new browser action starts after Yuna exits.
+	agent?.send({ type: 'control', control: 'stop' });
+});
+app.on('will-quit', () => {
+	globalShortcut.unregisterAll();
+	winhost?.stop();
+	agent?.stop();
+	tray?.destroy();
+});
+app.on('window-all-closed', () => {
+	if (PREVIEW) app.quit();
+});

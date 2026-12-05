@@ -1,0 +1,540 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import type { Settings, Status, Task } from '../../shared/contracts';
+import { type Actions, CapsuleView, CardView } from '../components/Capsule';
+import { cardForTask, type CardModel, type Interaction, type View } from '../components/view';
+import { AudioManager, LivePlayer, type Route } from '../lib/audio';
+import { applyAppearance } from '../lib/appearance';
+import { sounds } from '../lib/sounds';
+import { Speaker } from '../lib/speech';
+import '../styles/tokens.css';
+import '../styles/capsule.css';
+
+const yuna = (window as any).yuna;
+const BUSY_THRESHOLD_MS = 450; // the loading loop appears only for work that is actually taking a while
+const FOLLOW_UP_MS = 8000;
+const BARS = 11; // levels kept; the waveform mirrors them into 21 pills
+
+function App() {
+	const [settings, setSettings] = useState<Settings | null>(null);
+	const [status, setStatus] = useState<Status | null>(null);
+	const [task, setTask] = useState<Task | null>(null);
+	const [interaction, setInteraction] = useState<Interaction>('idle');
+	const [levels, setLevels] = useState<number[]>(Array(BARS).fill(0));
+	const [busy, setBusy] = useState<Map<string, { label: string; since: number }>>(new Map());
+	const [busyLabel, setBusyLabel] = useState<string | null>(null);
+	const [expanded, setExpanded] = useState(false);
+	const [palette, setPalette] = useState(false);
+	const [reply, setReply] = useState<string>('');
+	const [caption, setCaption] = useState('');
+	const [transcript, setTranscript] = useState('');
+	const [micOn, setMicOn] = useState(false);
+	const [shown, setShown] = useState(false);
+	const [localProblem, setLocalProblem] = useState<string>('');
+
+	const settingsRef = useRef<Settings | null>(null);
+	const statusRef = useRef<Status | null>(null);
+	const taskRef = useRef<Task | null>(null);
+	const levelRef = useRef(0);
+	const followUp = useRef<number | null>(null);
+	const hideTimer = useRef<number | null>(null);
+	const hovering = useRef(false);
+	settingsRef.current = settings;
+	statusRef.current = status;
+	taskRef.current = task;
+
+	const speaker = useMemo(() => new Speaker(), []);
+	const livePlayer = useMemo(() => new LivePlayer(), []);
+	const audio = useMemo(
+		() =>
+			new AudioManager({
+				level: (rms) => (levelRef.current = rms),
+				speechStart: () => {
+					if (audio.route === 'wake') return;
+					// Barge-in: the user gets the turn immediately, and no new browser action starts meanwhile.
+					speaker.cancel();
+					livePlayer.flush();
+					yuna.command({ type: 'control', control: 'hold' });
+					setInteraction('hearing');
+					clearFollowUp();
+				},
+				utterance: (wav, route) => void onUtterance(wav, route),
+				liveChunk: (chunk) => yuna.command({ type: 'live_audio', audio_b64: chunk }),
+				error: (message) => {
+					setLocalProblem(message);
+					setMicOn(false);
+					setInteraction('idle');
+				},
+			}),
+		[],
+	);
+
+	// ---------- waveform from real amplitude (rAF; nothing animates in silence)
+	useEffect(() => {
+		let frame = 0;
+		const history: number[] = Array(BARS).fill(0);
+		const tick = () => {
+			// While Yuna talks, the bars follow what the speakers are actually playing; otherwise the microphone.
+			const source = livePlayer.playing ? livePlayer.level() : levelRef.current;
+			const value = Math.min(1, Math.sqrt(source) * 3.2);
+			history.push(value);
+			history.shift();
+			setLevels((previous) => (previous.every((v, i) => Math.abs(v - history[i]) < 0.02) ? previous : [...history]));
+			frame = requestAnimationFrame(tick);
+		};
+		frame = requestAnimationFrame(tick);
+		return () => cancelAnimationFrame(frame);
+	}, []);
+
+	// ---------- busy threshold
+	useEffect(() => {
+		const timer = setInterval(() => {
+			const now = performance.now();
+			const longest = [...busy.values()].find((b) => now - b.since > BUSY_THRESHOLD_MS);
+			setBusyLabel(longest ? longest.label : interaction === 'transcribing' ? null : null);
+		}, 100);
+		return () => clearInterval(timer);
+	}, [busy, interaction]);
+
+	const show = useCallback(() => {
+		if (hideTimer.current) clearTimeout(hideTimer.current);
+		setShown(true);
+		yuna.show();
+	}, []);
+
+	const scheduleHide = useCallback((ms: number) => {
+		if (hideTimer.current) clearTimeout(hideTimer.current);
+		hideTimer.current = window.setTimeout(() => {
+			const current = taskRef.current;
+			const waitingOnUser = current && ['needs_input', 'needs_approval', 'running', 'blocked', 'outcome_unknown'].includes(current.status);
+			if (hovering.current || waitingOnUser || speaker.speaking) return scheduleHide(2500);
+			setShown(false);
+			setExpanded(false);
+			setPalette(false);
+			setTimeout(() => yuna.hide(), 260); // after the collapse motion
+		}, ms);
+	}, []);
+
+	function clearFollowUp() {
+		if (followUp.current) clearTimeout(followUp.current);
+		followUp.current = null;
+	}
+
+	// ---------- microphone routing
+	const liveMode = () => statusRef.current?.mode === 'gemini' && settingsRef.current?.voiceMode !== 'local-whisper';
+
+	async function listen(start: { greet?: boolean; text?: string } = {}) {
+		const s = settingsRef.current;
+		if (statusRef.current?.micMuted) {
+			setLocalProblem('The microphone is muted. Unmute it from the tray icon.');
+			return;
+		}
+		try {
+			await audio.open(s?.micDeviceId);
+		} catch {
+			return;
+		}
+		audio.sensitivity = s?.wakeSensitivity ?? 0.5;
+		if (liveMode()) {
+			// A session already open takes the text as a new turn; a new one starts with it (or a short greeting).
+			yuna.command({ type: 'live_start', voice: s?.liveVoice || undefined, greet: !!start.greet, text: start.text || undefined });
+			audio.setRoute('live');
+		} else {
+			audio.setRoute('command');
+			if (start.text) yuna.command({ type: 'utterance', text: start.text, input_mode: 'voice' });
+		}
+		setMicOn(true);
+		setInteraction('listening');
+		setLocalProblem('');
+	}
+
+	async function stopListening() {
+		clearFollowUp();
+		if (audio.route === 'live') yuna.command({ type: 'live_stop' });
+		setMicOn(false);
+		setInteraction((i) => (i === 'speaking' ? i : 'idle'));
+		if (settingsRef.current?.ambientWake) {
+			audio.setRoute('wake'); // back to local-only wake detection
+		} else await audio.close();
+	}
+
+	// ---------- push-to-talk (hold the shortcut): record until release, then one accurate transcript
+	const pttResume = useRef<Route>('off');
+	const pttStarting = useRef<Promise<void> | null>(null);
+	const warming = useRef<Promise<void> | null>(null);
+
+	function prepareMic() {
+		warming.current = audio.open(settingsRef.current?.micDeviceId).catch(() => undefined);
+	}
+
+	function startPtt() {
+		pttStarting.current = beginPtt();
+		return pttStarting.current;
+	}
+
+	async function beginPtt() {
+		speaker.cancel();
+		livePlayer.flush(); // the user has the turn
+		const opening = performance.now();
+		try {
+			if (warming.current) await warming.current;
+			await audio.open(settingsRef.current?.micDeviceId);
+		} catch (error) {
+			yuna.diag(`ptt: microphone failed to open (${(error as DOMException)?.name ?? 'unknown'})`);
+			return;
+		}
+		yuna.diag(`ptt: recording (mic ready in ${Math.round(performance.now() - opening)} ms)`);
+		pttResume.current = audio.route === 'ptt' ? pttResume.current : audio.route;
+		audio.setRoute('ptt');
+		clearFollowUp();
+		setMicOn(true);
+		setInteraction('hearing');
+		setLocalProblem('');
+	}
+
+	async function endPtt() {
+		if (pttStarting.current) await pttStarting.current; // a quick release must not beat the microphone opening
+		pttStarting.current = null;
+		if (audio.route !== 'ptt') {
+			yuna.diag(`ptt: release ignored (route ${audio.route})`);
+			return;
+		}
+		const recording = audio.finishPtt();
+		yuna.diag(recording ? `ptt: ${Math.round(recording.durationMs)} ms of audio` : 'ptt: nothing heard');
+		const resume = pttResume.current;
+		audio.setRoute(resume === 'live' || resume === 'command' || resume === 'wake' ? resume : 'off');
+		if (resume === 'off' || resume === 'ptt') {
+			if (settingsRef.current?.ambientWake) audio.setRoute('wake');
+			else await audio.close();
+			setMicOn(false);
+		}
+		if (!recording) {
+			setInteraction('idle');
+			setCaption("I didn't catch anything. Hold the shortcut while you speak.");
+			scheduleHide(2500);
+			return;
+		}
+		setInteraction('transcribing');
+		const result = await yuna.voice('ptt', recording.wav);
+		if (!result || result.error || !result.accepted) {
+			setLocalProblem(result?.error || "I couldn't make that out. Try again a little closer to the mic.");
+			setInteraction('idle');
+			return;
+		}
+		setTranscript(result.text);
+		if (result.mode === 'dictation' || result.mode === 'rewrite') setCaption(result.mode === 'dictation' ? 'Typing it…' : 'Rewriting…');
+		setInteraction((audio.route as Route) === 'live' ? 'listening' : 'idle');
+		console.debug(`ptt ${Math.round(recording.durationMs)} ms audio -> ${result.mode} (stt ${result.stt} ${result.stt_ms} ms, total ${result.total_ms} ms)`);
+		scheduleHide(6000);
+	}
+
+	function hideNow() {
+		void stopListening();
+		if (hideTimer.current) clearTimeout(hideTimer.current);
+		setShown(false);
+		setExpanded(false);
+		setPalette(false);
+		setTimeout(() => yuna.hide(), 200);
+	}
+
+	function armFollowUp() {
+		clearFollowUp();
+		followUp.current = window.setTimeout(() => {
+			const current = taskRef.current;
+			if (current && ['needs_input', 'needs_approval'].includes(current.status)) return armFollowUp();
+			void stopListening();
+		}, FOLLOW_UP_MS);
+	}
+
+	async function onUtterance(wav: ArrayBuffer, route: Route) {
+		if (route === 'wake') {
+			await yuna.voice('wake', wav); // main activates Yuna when the phrase is heard
+			return;
+		}
+		setInteraction('transcribing');
+		const started = performance.now();
+		const result = await yuna.voice('utterance', wav);
+		if (!result || result.error) {
+			yuna.command({ type: 'control', control: 'release' });
+			setLocalProblem(result?.error || "I couldn't hear that.");
+		} else if (!result.accepted) {
+			yuna.command({ type: 'control', control: 'release' });
+		} else {
+			setTranscript(result.text);
+			console.debug(`utterance round trip ${Math.round(performance.now() - started)} ms (stt ${result.stt_ms} ms)`);
+		}
+		setInteraction(audio.active && audio.route === 'command' ? 'listening' : 'idle');
+		armFollowUp();
+	}
+
+	// ---------- agent events
+	useEffect(() => {
+		const offs = [
+			yuna.on.event((event: any) => {
+				const payload = event.payload;
+				switch (event.event_type) {
+					case 'task_updated': {
+						const next: Task | null = payload.task;
+						const previous = taskRef.current;
+						setTask(next);
+						if (!next) break;
+						speaker.setGeneration(next.execution_generation);
+						if (previous?.status !== next.status) {
+							if (['needs_input', 'needs_approval'].includes(next.status)) {
+								sounds.attention();
+								show();
+								setExpanded(true);
+								setPalette(false);
+							} else if (next.status === 'completed') {
+								sounds.done();
+								show();
+								setExpanded(true);
+								scheduleHide(7000);
+							} else if (['blocked', 'failed', 'outcome_unknown'].includes(next.status)) {
+								sounds.error();
+								show();
+								setExpanded(true);
+							} else if (next.status === 'running') {
+								setPalette(false);
+								setExpanded(false);
+							} else if (next.status === 'cancelled') {
+								setExpanded(false);
+								scheduleHide(2500);
+							}
+						}
+						break;
+					}
+					case 'say': {
+						const current = taskRef.current;
+						if (event.execution_generation != null && current && event.execution_generation < current.execution_generation) break;
+						const s = settingsRef.current;
+						if (s?.speech === 'voice' && !liveMode()) speaker.say(payload.text, event.execution_generation);
+						if (s?.speech === 'screen-reader') announce(payload.text, payload.kind === 'error');
+						setCaption(payload.text);
+						if (!current || ['completed', 'cancelled'].includes(current.status) || payload.kind === 'info') {
+							if (!current || current.status === 'completed' || current.status === 'cancelled') setReply(payload.text);
+						}
+						break;
+					}
+					case 'busy':
+						setBusy((previous) => {
+							const next = new Map(previous);
+							if (payload.active) next.set(payload.id, { label: payload.label, since: performance.now() });
+							else next.delete(payload.id);
+							return next;
+						});
+						break;
+					case 'notice':
+						if (payload.kind === 'user_edit') setCaption(`Kept your edit to ${payload.label}.`);
+						if (payload.kind === 'workflow_saved') setCaption(`Saved “${payload.name}”.`);
+						break;
+					case 'transcript':
+						if (payload.role === 'user') setTranscript(payload.text);
+						break;
+					case 'live_audio':
+						if (audio.route === 'ptt') break; // the user is holding to talk: Yuna doesn't talk over them
+						livePlayer.play(payload.pcm16_b64, payload.rate);
+						break;
+					case 'live_state':
+						if (payload.state === 'interrupted') livePlayer.flush();
+						if (payload.state === 'turn_complete') setInteraction(audio.route === 'live' ? 'listening' : 'idle');
+						break;
+				}
+			}),
+			yuna.on.status((next: Status) => {
+				if (next.micMuted && !statusRef.current?.micMuted) {
+					void audio.close(); // muting from the tray releases the microphone at once
+					setMicOn(false);
+					setInteraction('idle');
+				}
+				if (!next.micMuted && statusRef.current?.micMuted && settingsRef.current?.ambientWake) void startAmbient();
+				statusRef.current = next;
+				setStatus(next);
+			}),
+			yuna.on.settings((next: Settings) => applySettings(next)),
+			yuna.on.activated(({ source, listen: shouldListen, invisible, command }: { source: string; listen: boolean; invisible?: boolean; command?: string }) => {
+				if (!invisible) show();
+				sounds.activate();
+				setReply('');
+				if (source === 'ptt') {
+					setPalette(false);
+					setExpanded(false);
+					void startPtt();
+					return;
+				}
+				setPalette(!taskRef.current || ['completed', 'cancelled', 'failed'].includes(taskRef.current.status)); // the voice stage
+				setExpanded(true);
+				if (source === 'wake') {
+					// "Hey Yuna, play Pearls by Sade": the command runs once, in the voice session. A bare "Hey Yuna" gets a hello.
+					if (command) setTranscript(command);
+					void listen(command ? { text: command } : { greet: true });
+				} else if (shouldListen) void listen();
+				armFollowUp();
+			}),
+			yuna.on.pttEnd(() => void endPtt()),
+			yuna.on.pttPrepare(() => prepareMic()),
+			yuna.on.dismiss(() => hideNow()),
+			yuna.on.cancel(() => {
+				speaker.cancel();
+				livePlayer.flush();
+				setCaption('Stopped.');
+			}),
+			yuna.on.power((state: string) => {
+				if (state === 'suspend') void audio.close().then(() => setMicOn(false)); // release the mic on sleep
+				if (state === 'resume' && settingsRef.current?.ambientWake) void startAmbient();
+			}),
+			yuna.on.localNotice((notice: { message: string }) => setLocalProblem(notice.message)),
+		];
+		livePlayer.onState = (playing) => {
+			audio.outputActive = playing || speaker.speaking;
+			if (playing) setInteraction('speaking');
+		};
+		speaker.onState = (speaking) => {
+			audio.outputActive = speaking || livePlayer.playing;
+			setInteraction((i) => (speaking ? 'speaking' : i === 'speaking' ? (audio.route === 'command' || audio.route === 'live' ? 'listening' : 'idle') : i));
+		};
+
+		void yuna.getSettings().then(applySettings);
+		void yuna.getStatus().then(setStatus);
+		return () => offs.forEach((off: () => void) => off());
+	}, []);
+
+	function applySettings(next: Settings) {
+		const previous = settingsRef.current;
+		settingsRef.current = next;
+		setSettings(next);
+		applyAppearance(next);
+		speaker.enabled = next.speech === 'voice';
+		speaker.rate = next.speechRate;
+		speaker.voiceName = next.voiceName;
+		speaker.volume = next.volume;
+		sounds.enabled = next.sounds;
+		sounds.volume = next.volume;
+		livePlayer.volume = next.volume;
+		audio.sensitivity = next.wakeSensitivity;
+		if (next.ambientWake && !previous?.ambientWake) void startAmbient();
+		if (!next.ambientWake && previous?.ambientWake && audio.route === 'wake') void audio.close();
+	}
+
+	async function startAmbient() {
+		if (statusRef.current?.micMuted) return;
+		try {
+			await audio.open(settingsRef.current?.micDeviceId);
+			if (audio.route === 'off') audio.setRoute('wake');
+		} catch {
+			/* error surfaced through the callback */
+		}
+	}
+
+	// ---------- keyboard
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') {
+				if (expanded) setExpanded(false);
+				else {
+					void stopListening();
+					scheduleHide(0);
+				}
+			}
+		};
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, [expanded]);
+
+	// ---------- click-through hit testing: only visible controls take the mouse
+	useEffect(() => {
+		let interactive = false;
+		const onMove = (event: MouseEvent) => {
+			const over = !!(event.target as Element | null)?.closest?.('.interactive');
+			hovering.current = over;
+			if (over !== interactive) {
+				interactive = over;
+				yuna.setInteractive(over);
+			}
+		};
+		window.addEventListener('mousemove', onMove);
+		return () => window.removeEventListener('mousemove', onMove);
+	}, []);
+
+	useEffect(() => {
+		if (caption) {
+			const timer = setTimeout(() => setCaption(''), 4500);
+			return () => clearTimeout(timer);
+		}
+	}, [caption]);
+
+	const connection = status?.connection ?? 'connecting';
+	const taskCard = cardForTask(task);
+	let card: CardModel | null = taskCard;
+	if (connection === 'offline' || connection === 'unauthorized') {
+		card = { kind: 'problem', title: connection === 'offline' ? 'Offline' : 'Setup needed', message: status?.agentDetail || "I can't reach the Yuna service. Your page is untouched.", actions: ['retry', 'settings'] };
+	} else if (localProblem) {
+		card = { kind: 'problem', title: 'Heads up', message: localProblem, actions: ['settings'] };
+	} else if (palette && (!task || ['completed', 'cancelled', 'failed'].includes(task.status))) {
+		card = { kind: 'palette' }; // the voice stage shows Yuna's reply itself
+	} else if (!taskCard && reply) {
+		card = { kind: 'reply', text: reply };
+	}
+
+	const view: View = {
+		interaction,
+		task,
+		label: '',
+		levels,
+		busyLabel: busyLabel ?? (interaction === 'transcribing' ? null : null),
+		card,
+		expanded,
+		micOn,
+		canStop: !!task && ['running', 'needs_input', 'needs_approval', 'paused'].includes(task.status) || interaction === 'speaking',
+		connection,
+		mode: status?.mode ?? 'local',
+		caption,
+		captionsOn: settings?.captions ?? true,
+		transcript,
+		reply,
+		hotkey: status?.hotkey.accelerator ? status.hotkey.accelerator.replace('Control', 'Ctrl') : undefined,
+	};
+
+	const actions: Actions = {
+		stop: () => {
+			speaker.cancel();
+			livePlayer.flush();
+			yuna.command({ type: 'control', control: 'stop' });
+		},
+		toggleMic: () => void (micOn ? stopListening() : listen()),
+		toggleExpand: () => setExpanded((e) => !e),
+		hide: () => scheduleHide(0),
+		answer: (questionId, choice) => yuna.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
+		approve: (approvalId, approve) => yuna.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
+		submitText: (text) => {
+			setReply('');
+			setPalette(false);
+			yuna.command({ type: 'utterance', text, input_mode: 'keyboard' });
+		},
+		continueTask: () => yuna.command({ type: 'control', control: 'continue' }),
+		openBrowser: () => yuna.openBrowser(),
+		openSettings: () => yuna.openSettings(),
+		retry: () => location.reload(),
+		say: (text) => yuna.command({ type: 'utterance', text, input_mode: 'keyboard' }),
+	};
+
+	if (!shown) return <div aria-live="polite" className="sr-only" id="announcer" />;
+	return (
+		<div className="stage" data-edge={settings?.edge ?? 'bottom'}>
+			{view.captionsOn && caption && !(expanded && card) && <div className="caption interactive" role="status">{caption}</div>}
+			{expanded && card && <CardView key={card.kind + ((card as any).questionId ?? (card as any).approvalId ?? '')} card={card} view={view} actions={actions} />}
+			<CapsuleView view={view} actions={actions} />
+			<div aria-live="polite" className="sr-only" id="announcer" />
+		</div>
+	);
+}
+
+function announce(text: string, urgent: boolean) {
+	const region = document.getElementById('announcer');
+	if (!region) return;
+	region.setAttribute('aria-live', urgent ? 'assertive' : 'polite');
+	region.textContent = '';
+	setTimeout(() => (region.textContent = text), 30);
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

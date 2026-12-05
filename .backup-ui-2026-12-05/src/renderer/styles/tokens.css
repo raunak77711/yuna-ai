@@ -1,0 +1,105 @@
+/* Yuna design tokens — "Night": smoked black glass, white glowing light, one warm orange for Stop, and the cream of
+   Yuna's coin face as the friendly accent. A "Day" palette exists for people who choose it (Settings → Appearance).
+   Contrast: text #f4f3ef on #0b0b0d is 18:1; text-2 #a3a39e is 7.9:1; cream accent on black 16:1; orange #ff9f2e 9.6:1. */
+:root {
+	color-scheme: dark;
+	/* Nirmala UI ships with Windows and carries Devanagari: Nepali never falls back to boxes or a mismatched face. */
+	--font: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', 'Nirmala UI', 'Mangal', system-ui, sans-serif;
+	--font-display: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', 'Nirmala UI', system-ui, sans-serif;
+	--text-scale: 1;
+	--fs-xs: calc(12px * var(--text-scale));
+	--fs-sm: calc(13px * var(--text-scale));
+	--fs-md: calc(14px * var(--text-scale));
+	--fs-lg: calc(15px * var(--text-scale));
+	--fs-title: calc(19px * var(--text-scale));
+	--fs-hero: calc(26px * var(--text-scale));
+
+	--s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; --s8: 32px;
+	--r-capsule: 999px; --r-card: 26px; --r-control: 999px; --r-chip: 999px;
+
+	--surface: #0b0b0d;
+	--surface-raised: rgba(255, 255, 255, 0.06);
+	--surface-sunken: rgba(255, 255, 255, 0.035);
+	--text: #f4f3ef;
+	--text-2: #a3a39e;
+	--line: rgba(255, 255, 255, 0.08);
+	--line-strong: rgba(255, 255, 255, 0.22);
+	--accent: #f6f1e7; /* Yuna's cream */
+	--accent-ink: #111113;
+	--accent-soft: rgba(246, 241, 231, 0.1);
+	--focus: #f6f1e7;
+	--error: #ff8a7a; --error-soft: rgba(255, 138, 122, 0.12);
+	--warning: #ffc46b; --warning-soft: rgba(255, 196, 107, 0.12);
+	--success: #8fe3b4; --success-soft: rgba(143, 227, 180, 0.12);
+	--shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 18px 50px rgba(0, 0, 0, 0.55);
+	--shadow-capsule: 0 1px 0 rgba(255, 255, 255, 0.07) inset, 0 10px 30px rgba(0, 0, 0, 0.5);
+	--glass: linear-gradient(180deg, rgba(24, 24, 27, 0.97), rgba(6, 6, 8, 0.98)); /* near-opaque: no blur behind a transparent window */
+
+	/* the capsule and cards stay night-black in every theme: they float over any app */
+	--cap-bg: radial-gradient(120% 140% at 50% 0%, #1b1b1f 0%, #070708 62%);
+	--cap-edge: rgba(255, 255, 255, 0.09);
+	--cap-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	--cap-text: #f4f3ef;
+	--cap-text-2: #9d9d98;
+	--cap-bar: #ffffff;
+	--cap-glow: rgba(255, 255, 255, 0.6);
+	--cap-hover: rgba(255, 255, 255, 0.08);
+	--stop: #ff9f2e;
+	--stop-ink: #ff9f2e;
+
+	/* motion (design targets, not measured latency) */
+	--ease: cubic-bezier(0.22, 1, 0.36, 1);
+	--t-press: 100ms;
+	--t-text: 160ms;
+	--t-appear: 220ms;
+	--t-expand: 280ms;
+	--t-highlight: 210ms;
+	--t-collapse: 220ms;
+}
+
+/* Day: only for the dashboard; the capsule keeps its night glass. */
+:root[data-theme='light'] {
+	color-scheme: light;
+	--surface: #f6f4ef;
+	--surface-raised: #ffffff;
+	--surface-sunken: #ece9e2;
+	--text: #1b1b1d;
+	--text-2: #5f5f5a;
+	--line: rgba(20, 20, 22, 0.08);
+	--line-strong: rgba(20, 20, 22, 0.28);
+	--accent: #1b1b1d;
+	--accent-ink: #f6f4ef;
+	--accent-soft: rgba(20, 20, 22, 0.06);
+	--focus: #1b1b1d;
+	--error: #b42318; --warning: #8a5a00; --success: #1e7b4f;
+	--shadow: 0 1px 2px rgba(20, 22, 18, 0.06), 0 12px 34px rgba(20, 22, 18, 0.1);
+}
+
+/* High contrast: opaque surfaces, solid borders, no glow carrying meaning. */
+:root[data-contrast='high'] {
+	--glass: #000;
+	--cap-bg: #000;
+	--line: var(--line-strong);
+	--cap-edge: #fff;
+	--text-2: var(--text);
+	--cap-text-2: #fff;
+	--cap-glow: transparent;
+	--accent-soft: transparent;
+}
+@media (forced-colors: active) {
+	:root { --glass: Canvas; --cap-bg: Canvas; --surface-raised: Canvas; --text: CanvasText; --cap-text: CanvasText; --accent: Highlight; --focus: Highlight; --cap-glow: transparent; }
+}
+
+:root[data-motion='reduced'] { --t-press: 0ms; --t-text: 80ms; --t-appear: 80ms; --t-expand: 0ms; --t-highlight: 0ms; --t-collapse: 80ms; }
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion='full']) { --t-press: 0ms; --t-text: 80ms; --t-appear: 80ms; --t-expand: 0ms; --t-highlight: 0ms; --t-collapse: 80ms; }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: var(--font); font-size: var(--fs-md); color: var(--text); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.sparkle { display: inline-block; vertical-align: middle; color: currentColor; }
+.mark { display: block; object-fit: contain; user-select: none; border-radius: 50%; }
