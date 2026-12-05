@@ -1124,10 +1124,15 @@ app.on('before-quit', (event) => {
 		// Stop what Yuna started (her own Ollama, her services if she brought them up), then quit for real.
 		event.preventDefault();
 		servicesStopped = true;
-		void Promise.race([supervisor.stop(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => app.quit());
+		log(`quit: stopping what Yuna started (ollama: ${supervisor.startedOllama}, services: ${supervisor.startedServices})`);
+		void Promise.race([supervisor.stop(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => {
+			log('quit: done');
+			app.quit();
+		});
 	}
 });
 app.on('will-quit', () => {
+	log('quit: will-quit');
 	globalShortcut.unregisterAll();
 	winhost?.stop();
 	agent?.stop();

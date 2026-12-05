@@ -2,7 +2,7 @@
 // Reconnects with backoff and resumes from the last event sequence, which replays observations only.
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
-import { AgentEvent } from '../shared/contracts';
+import { AgentEvent } from '../shared/contracts.ts';
 
 export const AGENT_HTTP = 'http://127.0.0.1:8765';
 const AGENT_WS = 'ws://127.0.0.1:8765/ws';
@@ -15,8 +15,11 @@ export class AgentConnection extends EventEmitter {
 	private timer: NodeJS.Timeout | null = null;
 	state: 'connecting' | 'connected' | 'offline' | 'unauthorized' = 'connecting';
 
-	constructor(private readonly token: string) {
+	private readonly token: string;
+
+	constructor(token: string) {
 		super();
+		this.token = token;
 	}
 
 	start(): void {
@@ -127,6 +130,7 @@ export class AgentConnection extends EventEmitter {
 	stop(): void {
 		this.closed = true;
 		if (this.timer) clearTimeout(this.timer);
-		this.socket?.close();
+		// Terminate, don't close: a close handshake can wait up to 30 s for the server, which held up quitting Yuna.
+		this.socket?.terminate();
 	}
 }
