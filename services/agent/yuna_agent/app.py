@@ -151,8 +151,19 @@ async def ai_config(request: Request):
 		raise HTTPException(400, str(error)) from error
 	if config["mode"] == "hybrid" and not gemini.status.get("checked"):
 		spawn(gemini.startup_check())
+	await _close_live_unless_allowed()
 	bus.emit(EventType.ai_status, brain.status, source="system")
 	return brain.status
+
+
+async def _close_live_unless_allowed() -> None:
+	"""Switching the voice job off (or to Local only) ends an open Gemini Live session now, not at its next start."""
+	global live_session
+	if live_session is not None and not brain.allows_cloud("voice"):
+		session, live_session = live_session, None
+		with contextlib.suppress(Exception):
+			await session.stop()
+		bus.emit(EventType.live_state, {"state": "closed", "detail": "Voice conversation with Gemini was switched off."}, source="system")
 
 
 def _model_name(body: dict) -> str:
@@ -472,8 +483,10 @@ async def websocket(socket: WebSocket):
 			except ValidationError:
 				await socket.send_text(json.dumps({"event_type": "error", "payload": {"message": "invalid command"}}))
 				continue
+			if live is not None and live_session is not live:
+				live = None  # closed elsewhere (e.g. the voice job was switched off in Settings)
 			if command.type == "live_audio":
-				if live is not None and command.audio_b64:
+				if live is not None and command.audio_b64 and brain.allows_cloud("voice"):
 					import base64
 
 					await live.send_audio(base64.b64decode(command.audio_b64))

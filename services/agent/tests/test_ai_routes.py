@@ -186,3 +186,22 @@ def test_cloud_consent_command_is_accepted():
 def iter_events(queue):
 	while not queue.empty():
 		yield queue.get_nowait()
+
+
+def test_switching_voice_off_closes_an_open_live_session(client, monkeypatch):
+	http, _ = client
+
+	class OpenLive:
+		session = object()
+		stopped = False
+
+		async def stop(self, keep_handle=False):
+			self.stopped = True
+
+	live = OpenLive()
+	monkeypatch.setattr(agent_app, "live_session", live)
+	monkeypatch.setattr(agent_app.gemini, "available", True)
+	http.put("/v1/ai/config", headers=AUTH, json={"mode": "hybrid", "gemini_roles": ["main", "voice"]})
+	assert live.stopped is False  # voice is still allowed: the session stays
+	http.put("/v1/ai/config", headers=AUTH, json={"mode": "local"})
+	assert live.stopped is True and agent_app.live_session is None
