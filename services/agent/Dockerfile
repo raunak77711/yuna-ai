@@ -12,11 +12,11 @@ WORKDIR /app
 COPY services/agent/requirements.* /app/
 RUN if [ -f requirements.lock ]; then pip install -r requirements.lock; else pip install -r requirements.in; fi
 
-# Vendored Browser Use (pinned by its git commit, see THIRD_PARTY_NOTICES.md). Installed without re-resolving
-# the packages already pinned above.
-COPY browser-use/pyproject.toml browser-use/README.md browser-use/LICENSE /vendor/browser-use/
-COPY browser-use/browser_use /vendor/browser-use/browser_use
-RUN pip install /vendor/browser-use
+# Browser Use, pinned by its git commit (see THIRD_PARTY_NOTICES.md). Fetched from GitHub at that exact commit,
+# so the build does not depend on the local browser-use/ checkout (a submodule pointer that is often empty).
+# Its dependencies are already satisfied by the lock file above.
+ARG BROWSER_USE_COMMIT=f109c3840bbbc707277928d5ffc0b3d3626f261b
+RUN pip install "https://github.com/browser-use/browser-use/archive/${BROWSER_USE_COMMIT}.tar.gz"
 
 COPY services/agent/yuna_agent /app/yuna_agent
 

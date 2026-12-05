@@ -6,13 +6,10 @@
 .env
 clicky
 apps
-browser-use/tests
-browser-use/examples
-browser-use/static
-browser-use/docker
-browser-use/skills
-browser-use/uv.lock
 logo
 docs
 .claude
 .agents
+browser-use
+neptrans-asr
+public-apis
