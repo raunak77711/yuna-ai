@@ -194,6 +194,11 @@ class Controller:
 				return
 		self._final_answer_heard = text
 		for segment in intents.segments(text):
+			reading = getattr(getattr(self.assistant, "browse", None), "reader", None)
+			action = intents.reading_control(segment) if reading is not None and reading.active is not None else None
+			if action is not None:
+				await self.assistant.run_tool("reading_control", {"action": action})
+				continue
 			task = self.task
 			waiting = bool(task and task.status in (TaskStatus.needs_input, TaskStatus.needs_approval))
 			intent = intents.classify(

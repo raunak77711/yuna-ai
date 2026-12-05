@@ -7,3 +7,6 @@ websockets
 pydantic==2.14.3
 google-genai==2.34.0
 cryptography
+# Reading PDF books (pure Python) and IANA time zones for reminders.
+pypdf
+tzdata

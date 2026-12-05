@@ -503,6 +503,9 @@ async def websocket(socket: WebSocket):
 				consents.resolve(command.consent_id or "", bool(command.approve))
 			elif command.type == "confirm":
 				confirmations.resolve(command.confirm_id or "", bool(command.approve))
+			elif command.type == "reading_progress":
+				if command.doc_id and command.index is not None and command.state in ("spoken", "interrupted"):
+					assistant.browse.reader.progress(command.doc_id, command.index, command.state)
 			elif command.type == "live_start":
 				if not brain.allows_cloud("voice"):
 					bus.emit(EventType.live_state, {"state": "unavailable", "detail": "Voice conversation with Gemini is off. Yuna listens with local Whisper."}, source="system")

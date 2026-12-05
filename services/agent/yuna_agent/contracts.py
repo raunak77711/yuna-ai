@@ -251,6 +251,8 @@ class EventType(str, Enum):
 	cloud_consent = "cloud_consent"  # agent -> shell: may this screenshot / page text go to Gemini? (and its outcome)
 	ai_status = "ai_status"  # agent -> shell: provider mode and per-job readiness changed
 	confirm = "confirm"  # agent -> shell: yes/no for a non-form action (recycle a file, add to cart…) and its outcome
+	reading = "reading"  # agent -> shell: read a chapter aloud / pause / resume / seek / stop
+	reminder = "reminder"  # agent -> shell: a reminder is due (Windows notification + spoken), or the list changed
 
 
 class Event(BaseModel):
@@ -287,6 +289,7 @@ class ClientCommand(BaseModel):
 		"desktop_hello",  # shell -> agent: the Windows layer is available
 		"cloud_consent",  # shell -> agent: the owner answered a cloud-transfer question
 		"confirm",  # shell -> agent: the owner answered a confirmation card
+		"reading_progress",  # shell -> agent: a paragraph was read to the end, or reading was interrupted
 	]
 	command_id: str = Field(default_factory=lambda: new_id("cmd"))
 	text: str = ""
@@ -300,6 +303,9 @@ class ClientCommand(BaseModel):
 	audio_b64: str | None = None
 	consent_id: str | None = None
 	confirm_id: str | None = None
+	doc_id: str | None = None  # reading_progress
+	index: int | None = None  # reading_progress: paragraph index within the chapter
+	state: str | None = None  # reading_progress: spoken | interrupted
 	last_sequence: int | None = None
 	voice: str | None = None  # live_start: Yuna's voice for this session
 	greet: bool | None = None  # live_start: greet the user (wake phrase without a command)

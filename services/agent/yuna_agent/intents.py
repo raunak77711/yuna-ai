@@ -139,3 +139,24 @@ def parse_correction(text: str) -> dict[str, str]:
 		return {"field": match.group("field").strip(), "value": match.group("value").strip()}
 	body = re.sub(r"^(choose|pick|select|use|make it|go with)\s+(the\s+)?", "", body).strip()
 	return {"phrase": body}
+
+
+# While Yuna is reading aloud, these short phrases control the reading (they'd mean other things otherwise: "skip" is
+# the next song, "pause" pauses a form task). "Stop" stays the general stop, which also ends reading.
+READING_CONTROLS = [
+	(re.compile(r"^(pause|pause reading|pause it|hold on|wait|one (sec|second|moment))$"), "pause"),
+	(re.compile(r"^(continue|resume|go on|carry on|keep going|keep reading|continue reading|read on|go ahead)$"), "resume"),
+	(re.compile(r"^(skip|skip (this|that|it)( paragraph| part| bit)?|next paragraph|next part|next)$"), "skip"),
+	(re.compile(r"^(go back|back|previous paragraph|read that again|repeat that|say that again)$"), "back"),
+	(re.compile(r"^(next chapter|skip (this|the) chapter|skip to the next chapter)$"), "next_chapter"),
+	(re.compile(r"^(stop reading|that'?s enough( reading)?|enough reading)$"), "stop"),
+	(re.compile(r"^(where are we|where am i|what chapter is this|which chapter)$"), "where"),
+]
+
+
+def reading_control(segment: str) -> str | None:
+	text = clean(strip_wake(segment))
+	for pattern, action in READING_CONTROLS:
+		if pattern.search(text):
+			return action
+	return None

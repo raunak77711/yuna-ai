@@ -43,6 +43,14 @@ COMMANDS = {
 	"ui.hide",
 	"ui.show",
 	"browser.open",  # (re)open the Yuna managed browser; the shell owns launching it
+	"document.read",  # the bytes of one TXT/MD/EPUB/PDF file to read aloud (shell: File access, size cap, safe paths)
+	"files.info",  # does this path exist; file or folder; size; item count (nothing changes)
+	"files.move",  # move/rename one file or folder (shell + helper refuse protected locations); never overwrites
+	"files.create_folder",
+	"files.recycle",  # to the Recycle Bin only; there is no permanent delete anywhere
+	"clipboard.read",  # only after the owner said yes to that one read
+	"windows.state",  # minimise / maximise / restore one window
+	"notify",  # a Windows notification (reminders)
 }
 
 

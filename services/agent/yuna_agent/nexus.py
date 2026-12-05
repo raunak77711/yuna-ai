@@ -191,3 +191,20 @@ class Nexus:
 			return {"ok": False, "detail": f"Wikipedia has no page for {topic}."}
 		body = response.json()
 		return {"ok": True, "title": body.get("title"), "summary": (body.get("extract") or "")[:900], "url": body.get("content_urls", {}).get("desktop", {}).get("page"), "source": "Wikipedia (untrusted text)"}
+
+	async def wikipedia_article(self, topic: str, language: str = "en") -> dict:
+		"""The full plain text of a Wikipedia article (sections marked with == headings ==), for reading aloud and for
+		questions about it. The best-matching title is found with Wikipedia's own search first."""
+		language = language if language in ("en", "ne") else "en"
+		api = f"https://{language}.wikipedia.org/w/api.php"
+		search = await self.client.get(api, params={"action": "query", "list": "search", "srsearch": topic[:200], "srlimit": 1, "format": "json"})
+		hits = search.json().get("query", {}).get("search", []) if search.status_code == 200 else []
+		if not hits:
+			return {"ok": False, "detail": f"Wikipedia has no page for {topic}."}
+		title = hits[0]["title"]
+		page = await self.client.get(api, params={"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title, "format": "json"})
+		pages = page.json().get("query", {}).get("pages", {}) if page.status_code == 200 else {}
+		extract = next((p.get("extract", "") for p in pages.values()), "")
+		if not extract.strip():
+			return {"ok": False, "detail": f"Wikipedia returned no text for {title}."}
+		return {"ok": True, "title": title, "extract": extract[:400_000], "url": f"https://{language}.wikipedia.org/wiki/{title.replace(' ', '_')}"}

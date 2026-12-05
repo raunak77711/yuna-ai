@@ -3,7 +3,7 @@
 //
 // Four separate things, never confused: `muted` (the owner said "be quiet": nothing is spoken until "unmute"),
 // `cancel()` (stop what's being said now, e.g. Stop or barge-in), the microphone (not here), and the task (the agent).
-import { QuietBudget, sentences } from './speech-plan';
+import { enqueue, QuietBudget, sentences } from './speech-plan';
 
 export class Speaker {
 	private generation = 0;
@@ -35,7 +35,7 @@ export class Speaker {
 	say(text: string, generation: number | null | undefined): void {
 		if (!this.enabled || this.muted || !text) return;
 		if (generation != null && generation < this.generation) return;
-		for (const sentence of sentences(text)) this.queue.push({ text: sentence, longForm: false });
+		this.queue = enqueue(this.queue, sentences(text).map((sentence) => ({ text: sentence, longForm: false })));
 		this.next();
 	}
 

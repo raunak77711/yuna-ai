@@ -403,7 +403,10 @@ function App() {
 					case 'reading': {
 						const r = reading.current;
 						if (payload.action === 'start') {
-							speaker.cancel();
+							if (r) {
+								reading.current = null; // the old reading's callbacks see it's over and report nothing
+								speaker.cancel();
+							}
 							reading.current = { docId: payload.doc_id, title: payload.title, paragraphs: payload.paragraphs ?? [], offset: payload.offset ?? 0, index: payload.index ?? 0, total: payload.total ?? 0, paused: false };
 							if (settingsRef.current?.speechMuted) {
 								reading.current.paused = true;

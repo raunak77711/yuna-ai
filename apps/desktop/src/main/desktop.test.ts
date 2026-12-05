@@ -53,3 +53,12 @@ test('reading the screen with OCR is screen access: refused when Screen access i
 	assert.match(String(permissionRefusal('files.find', { ...off, allowFiles: false })), /File access is off/);
 	assert.match(String(permissionRefusal('volume.set', { ...off, allowDesktop: false })), /Windows actions are off/);
 });
+
+test('reading a document is file access, read by the shell, and takes only a path', () => {
+	const read = validateDesktopRequest({ request_id: id, cmd: 'document.read', args: { path: 'C:/Users/me/book.epub', mode: 'write' } });
+	assert.ok(read.ok);
+	assert.deepEqual(read.ok && read.args, { path: 'C:/Users/me/book.epub' });
+	const on = { allowDesktop: false, allowFiles: true, allowScreen: false };
+	assert.equal(permissionRefusal('document.read', on), null);
+	assert.match(String(permissionRefusal('document.read', { ...on, allowFiles: false })), /File access is off/);
+});

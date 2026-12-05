@@ -47,3 +47,12 @@ export class QuietBudget {
 		return this.limitMs <= 0 || this.now() - this.lastHeard <= this.limitMs;
 	}
 }
+
+/** Where new speech goes: a reply is spoken before any long-form reading still waiting (after earlier replies), so
+ * "Reading Dune." comes before the book; reading passages always go to the end. */
+export function enqueue<T extends { longForm: boolean }>(queue: T[], items: T[]): T[] {
+	if (items.every((item) => item.longForm)) return [...queue, ...items];
+	const firstReading = queue.findIndex((item) => item.longForm);
+	if (firstReading === -1) return [...queue, ...items];
+	return [...queue.slice(0, firstReading), ...items, ...queue.slice(firstReading)];
+}

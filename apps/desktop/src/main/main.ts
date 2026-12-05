@@ -2,7 +2,7 @@
 // connection and the managed browser. Renderers are sandboxed; every IPC message is validated here.
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
 	app,
 	BrowserWindow,
@@ -25,6 +25,7 @@ import { PREVIEW_STATES } from '../shared/previewStates';
 import { AgentConnection } from './agent';
 import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
+import { checkDocumentPath, pathEnv } from './paths';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
 
@@ -575,6 +576,9 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			await activate('hotkey');
 			reply = { ok: true, result: { shown: !settings.invisible } };
 			break;
+		case 'document.read':
+			reply = readDocument(String(request.args.path));
+			break;
 		case 'browser.open':
 			await openManagedBrowser('about:blank');
 			reply = { ok: status.browser === 'running', result: { running: status.browser === 'running' }, error: status.browser === 'running' ? undefined : "I couldn't open the Yuna browser." };
@@ -588,6 +592,20 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 	// Command names and timings only: arguments can hold the user's text.
 	log(`desktop ${request.cmd} ${reply.ok ? 'ok' : 'refused'} ${Math.round(performance.now() - started)} ms`);
 	agent?.send({ type: 'desktop_result', request_id: request.id, ok: reply.ok, result: plainObject(reply.result), error: reply.error ?? null });
+}
+
+// A book or document to read aloud: only reading-format files outside protected folders (paths.ts), checked here.
+function readDocument(path: string): WinHostReply {
+	try {
+		const full = resolve(path);
+		const info = statSync(full);
+		if (!info.isFile()) return { ok: false, error: "That isn't a file." };
+		const refusal = checkDocumentPath(full, info.size, pathEnv(app.getPath('home'), app.getPath('userData')));
+		if (refusal) return { ok: false, error: refusal };
+		return { ok: true, result: { name: basename(full), size: info.size, data_b64: readFileSync(full).toString('base64') } };
+	} catch {
+		return { ok: false, error: "I couldn't open that file." };
+	}
 }
 
 // The user's permission switches (Settings → Permissions), enforced here in the shell: the agent can ask, the shell says no.

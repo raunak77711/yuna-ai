@@ -54,6 +54,12 @@ class Store:
 				summary TEXT, evidence TEXT, at INTEGER);
 			CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value BLOB, source TEXT, updated_at INTEGER);
 			CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
+			CREATE TABLE IF NOT EXISTS reading_positions (doc_id TEXT PRIMARY KEY, title TEXT, source TEXT, location TEXT,
+				chapter INTEGER, paragraph INTEGER, finished INTEGER DEFAULT 0, updated_at INTEGER);
+			CREATE TABLE IF NOT EXISTS reminders (reminder_id TEXT PRIMARY KEY, text TEXT, due_at INTEGER, recurrence TEXT,
+				timezone TEXT, status TEXT, created_at INTEGER, last_fired_at INTEGER);
+			CREATE TABLE IF NOT EXISTS audit (audit_id TEXT PRIMARY KEY, at INTEGER, tool TEXT, permission TEXT, summary TEXT,
+				outcome TEXT, detail TEXT);
 			"""
 		)
 		self._aes = AESGCM(base64.urlsafe_b64decode(key_b64)) if key_b64 else None
@@ -188,5 +194,102 @@ class Store:
 		with self._lock, self._db:
 			self._db.execute("INSERT OR REPLACE INTO app_settings VALUES ('ai_config',?,?)", (json.dumps(config), now_ms()))
 
+	# ---- reading positions (where each article or book was left; titles and positions only, never the text) ----
+
+	def save_reading(self, doc_id: str, title: str, source: str, location: str, chapter: int, paragraph: int, finished: bool = False) -> None:
+		with self._lock, self._db:
+			self._db.execute(
+				"INSERT OR REPLACE INTO reading_positions VALUES (?,?,?,?,?,?,?,?)",
+				(doc_id, title[:300], source, location[:2000], int(chapter), int(paragraph), int(finished), now_ms()),
+			)
+
+	def reading(self, doc_id: str) -> dict | None:
+		with self._lock:
+			row = self._db.execute("SELECT * FROM reading_positions WHERE doc_id=?", (doc_id,)).fetchone()
+		return self._reading_row(row) if row else None
+
+	def last_reading(self, unfinished_only: bool = True) -> dict | None:
+		with self._lock:
+			row = self._db.execute(
+				"SELECT * FROM reading_positions" + (" WHERE finished=0" if unfinished_only else "") + " ORDER BY updated_at DESC LIMIT 1"
+			).fetchone()
+		return self._reading_row(row) if row else None
+
+	def readings(self, limit: int = 50) -> list[dict]:
+		with self._lock:
+			rows = self._db.execute("SELECT * FROM reading_positions ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+		return [self._reading_row(row) for row in rows]
+
+	def delete_reading(self, doc_id: str) -> bool:
+		with self._lock, self._db:
+			return self._db.execute("DELETE FROM reading_positions WHERE doc_id=?", (doc_id,)).rowcount > 0
+
+	@staticmethod
+	def _reading_row(row) -> dict:
+		keys = ("doc_id", "title", "source", "location", "chapter", "paragraph", "finished", "updated_at")
+		item = dict(zip(keys, row))
+		item["finished"] = bool(item["finished"])
+		return item
+
+	# ---- reminders (local; delivered by the agent's scheduler) ----
+
+	_REMINDER_KEYS = ("reminder_id", "text", "due_at", "recurrence", "timezone", "status", "created_at", "last_fired_at")
+
+	def add_reminder(self, text: str, due_at: int, recurrence: str, timezone: str) -> dict:
+		reminder_id = new_id("rem")
+		with self._lock, self._db:
+			self._db.execute("INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)", (reminder_id, text[:500], int(due_at), recurrence, timezone, "scheduled", now_ms(), None))
+		saved = self.reminder(reminder_id)
+		if saved is None:  # read back: a reminder is only "set" once it's really in the database
+			raise RuntimeError("the reminder was not saved")
+		return saved
+
+	def reminder(self, reminder_id: str) -> dict | None:
+		with self._lock:
+			row = self._db.execute("SELECT * FROM reminders WHERE reminder_id=?", (reminder_id,)).fetchone()
+		return dict(zip(self._REMINDER_KEYS, row)) if row else None
+
+	def reminders(self, include_done: bool = False) -> list[dict]:
+		query = "SELECT * FROM reminders" + ("" if include_done else " WHERE status='scheduled'") + " ORDER BY due_at"
+		with self._lock:
+			rows = self._db.execute(query).fetchall()
+		return [dict(zip(self._REMINDER_KEYS, row)) for row in rows]
+
+	def due_reminders(self, now: int) -> list[dict]:
+		with self._lock:
+			rows = self._db.execute("SELECT * FROM reminders WHERE status='scheduled' AND due_at<=? ORDER BY due_at", (now,)).fetchall()
+		return [dict(zip(self._REMINDER_KEYS, row)) for row in rows]
+
+	def update_reminder(self, reminder_id: str, **fields) -> dict | None:
+		allowed = {k: v for k, v in fields.items() if k in ("text", "due_at", "recurrence", "status", "last_fired_at", "timezone")}
+		if allowed:
+			with self._lock, self._db:
+				self._db.execute(f"UPDATE reminders SET {', '.join(f'{k}=?' for k in allowed)} WHERE reminder_id=?", (*allowed.values(), reminder_id))
+		return self.reminder(reminder_id)
+
+	def delete_reminder(self, reminder_id: str) -> bool:
+		with self._lock, self._db:
+			return self._db.execute("DELETE FROM reminders WHERE reminder_id=?", (reminder_id,)).rowcount > 0
+
+	# ---- audit (every tool Yuna runs: what, at which permission level, and the outcome; no personal values) ----
+
+	def record_audit(self, tool: str, permission: str, summary: str, outcome: str, detail: str = "") -> None:
+		with self._lock, self._db:
+			self._db.execute("INSERT INTO audit VALUES (?,?,?,?,?,?,?)", (new_id("aud"), now_ms(), tool, permission, summary[:300], outcome, detail[:300]))
+			self._db.execute("DELETE FROM audit WHERE audit_id NOT IN (SELECT audit_id FROM audit ORDER BY at DESC LIMIT 5000)")
+
+	def audit(self, limit: int = 200) -> list[dict]:
+		with self._lock:
+			rows = self._db.execute("SELECT audit_id, at, tool, permission, summary, outcome, detail FROM audit ORDER BY at DESC LIMIT ?", (limit,)).fetchall()
+		return [dict(zip(("audit_id", "at", "tool", "permission", "summary", "outcome", "detail"), row)) for row in rows]
+
 	def export_all(self) -> dict:
-		return {"profile": self.profile(), "preferences": self.preferences(), "workflows": self.workflows(), "activity": self.activity(1000)}
+		return {
+			"profile": self.profile(),
+			"preferences": self.preferences(),
+			"workflows": self.workflows(),
+			"activity": self.activity(1000),
+			"reminders": self.reminders(include_done=True),
+			"reading": self.readings(500),
+			"audit": self.audit(1000),
+		}

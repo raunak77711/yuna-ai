@@ -22,6 +22,8 @@ export const DESKTOP_COMMANDS = {
 	'open.path': z.object({ path: short(600).min(3) }),
 	'open.known_folder': z.object({ folder: z.enum(['downloads', 'documents', 'desktop', 'pictures', 'music', 'videos', 'home']) }),
 	'files.find': z.object({ query: short(120).optional(), extensions: z.array(short(10)).max(20).optional(), limit: z.number().int().min(1).max(20).optional(), folders: z.boolean().optional() }),
+	// Read by the shell itself (path rules in paths.ts), so the agent never gets general file access.
+	'document.read': z.object({ path: short(600).min(3) }),
 	'text.type': z.object({ text: z.string().min(1).max(20_000), hwnd: hwnd.optional() }),
 	'text.selection': z.object({ hwnd: hwnd.optional() }),
 	'uia.find': z.object({
@@ -76,8 +78,8 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read']);
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder']);
-const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read']);
+const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read']);
 export function permissionRefusal(cmd: string, allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean }): string | null {
 	if (SCREEN_COMMANDS.has(cmd) && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
 	if (cmd === 'screenshot') return null; // taken by the shell itself, not the helper

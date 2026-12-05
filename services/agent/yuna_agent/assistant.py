@@ -28,6 +28,7 @@ from typing import Any
 
 from . import intents
 from .contracts import EventType
+from .browse import BrowseSkill
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .media import YouTube
@@ -73,6 +74,9 @@ class Tool:
 	handler: Callable[..., Awaitable[dict]]
 	slow: bool = False  # runs in the background; the verified outcome is announced when it's known
 	lane: str = ""  # a new action in the same lane supersedes the running one
+	# read: looks, opens or plays; change: writes text, moves things, drafts; destructive: recycles, buys, reads private
+	# data. Change and destructive tools ask for a confirmation inside the tool (confirm.py) before acting.
+	permission: str = "read"
 
 
 @dataclass
@@ -102,6 +106,7 @@ class Assistant:
 		self._lanes: dict[str, asyncio.Task] = {}
 		self._apps: list[dict] = []
 		self._apps_at = 0.0
+		self.browse = BrowseSkill(self)
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
 	# ------------------------------------------------------------------ speaking
@@ -130,7 +135,8 @@ class Assistant:
 		for task in running:
 			task.cancel()
 		self._lanes.clear()
-		return bool(running)
+		reading = self.browse.reader.stop()  # "stop" also ends reading aloud (the position is kept)
+		return bool(running) or reading
 
 	def _start_in_lane(self, lane: str, coroutine: Awaitable) -> asyncio.Task:
 		previous = self._lanes.get(lane)
@@ -190,6 +196,7 @@ class Assistant:
 			except Exception as error:  # a tool bug must never take the assistant down
 				log.exception("tool %s failed", name)
 				result = {"ok": False, "detail": type(error).__name__, "say": "Something went wrong on my side, so I stopped. Nothing else was changed."}
+			self._audit(tool, args, result)
 			if generation != self.generation:
 				return {"ok": False, "detail": "cancelled"}
 			if announce and result.get("say"):
@@ -206,6 +213,19 @@ class Assistant:
 			except asyncio.CancelledError:
 				return {"ok": False, "detail": "superseded"}
 		return await execute()
+
+	def _audit(self, tool: Tool, args: dict, result: dict) -> None:
+		"""One audit line per tool run (Settings → Activity). Read-only tools record argument names only; tools that change
+		something record what they changed (a path, a site), never typed text or personal values."""
+		if tool.permission == "read":
+			summary = ", ".join(sorted(args)) or "-"
+		else:
+			summary = "; ".join(f"{k}={str(v)[:120]}" for k, v in args.items() if k not in ("text", "body", "instructions", "prompt", "value"))
+		outcome = "cancelled" if result.get("detail") in ("cancelled", "superseded") else ("ok" if result.get("ok") else "refused" if result.get("refused") else "failed")
+		try:
+			self.store.record_audit(tool.name, tool.permission, summary or "-", outcome, str(result.get("detail", ""))[:200])
+		except Exception:  # noqa: BLE001 - auditing must never break the action itself
+			log.warning("audit write failed for %s", tool.name)
 
 	# ------------------------------------------------------------------ handling an utterance without Live
 
@@ -252,6 +272,7 @@ class Assistant:
 			f"Last music: {ctx.last_music.get('title', 'none')}",
 			f"Last files found: {[f['name'] for f in ctx.last_files[:5]]}",
 			f"Remembered preferences (user-approved): {prefs or 'none'}",
+			f"Reading aloud: {self.browse.reader.describe()}" + (f" Last read: {self.browse.last_document.title}." if self.browse.last_document else ""),
 			"Recent conversation: " + " | ".join(f"{who}: {what[:120]}" for who, what in list(ctx.history)[-6:]),
 		]
 		return "\n".join(parts)
@@ -267,6 +288,7 @@ class Assistant:
 
 	def _build_tools(self) -> list[Tool]:
 		S, N, B = "string", "number", "boolean"
+		b = self.browse
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -288,6 +310,21 @@ class Assistant:
 			Tool("remember", "Remember a preference the user explicitly asked you to remember.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS)), "value": Param(S, "The value")}, self.remember),
 			Tool("forget", "Forget a remembered preference.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS))}, self.forget),
 			Tool("hide_yuna", "Hide Yuna's on-screen capsule (Yuna keeps running and listening if wake is on).", {}, self.hide_yuna),
+			# ---- the Yuna browser and reading (browse.py)
+			Tool("browse", "Open a web page in the Yuna browser (its own profile): a URL or a site name (wikipedia, daraz, x, linkedin, gmail).", {"site": Param(S, "URL or site name")}, b.browse, lane="browser"),
+			Tool("list_tabs", "List the tabs open in the Yuna browser.", {}, b.list_tabs),
+			Tool("switch_tab", "Bring a Yuna-browser tab to the front: its number or words from its title.", {"which": Param(S, "tab number or title words")}, b.switch_tab),
+			Tool("close_tab", "Close a Yuna-browser tab: 'this' for the current one, a number, or title words.", {"which": Param(S, "'this', a number, or title words", required=False)}, b.close_tab),
+			Tool("scroll_page", "Scroll the current Yuna-browser page.", {"direction": Param(S, "direction", enum=["down", "up", "top", "bottom"])}, b.scroll_page),
+			Tool("find_on_page", "Find and highlight text on the current page.", {"text": Param(S, "text to find")}, b.find_on_page),
+			Tool("describe_page", "Say what's on the current page: title, sections, buttons and fields.", {}, b.describe_page),
+			Tool("read_page", "Read the current page's main article aloud (menus and ads removed).", {}, b.read_page, lane="reading"),
+			Tool("summarize_page", "Summarise the current page in a few sentences.", {}, b.summarize_page),
+			Tool("ask_page", "Answer a question about the current page from its text.", {"question": Param(S, "the question")}, b.ask_page),
+			Tool("read_wikipedia", "Open a Wikipedia article and read it aloud section by section, or just say its summary.", {"topic": Param(S, "article topic"), "summary": Param(B, "true for a short summary only", required=False)}, b.read_wikipedia, lane="reading"),
+			Tool("read_book", "Find one of the user's books or documents (EPUB, PDF, TXT, Markdown) by name and read it aloud from where they left off.", {"query": Param(S, "words from the file name")}, b.read_book, lane="reading"),
+			Tool("reading_control", "Control reading aloud: pause, resume (continue reading, also a book read before), skip a paragraph, go back, next chapter, stop, or say where we are.", {"action": Param(S, "action", enum=["pause", "resume", "skip", "back", "next_chapter", "stop", "where"])}, b.reading_control),
+			Tool("ask_reading", "Answer a question about the article, chapter or book being read (or just read).", {"question": Param(S, "the question")}, b.ask_reading),
 		]
 
 	# ---- apps and windows
@@ -653,6 +690,21 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(resume|unpause|continue)( the)? (music|song|video|playback)\b|^(play|resume) (it )?again$|^resume$|(गीत|गाना|music).*(फेरि|चलाऊ|resume)"), lambda m: ("media_control", {"action": "resume"})),
 	(re.compile(r"^play (?P<q>(?!it\b|again\b|the next\b|next\b|previous\b).+?)(?: on youtube| in youtube)?$"), lambda m: ("play_music", {"query": m.group("q")})),
 	(re.compile(r"^(?P<q>.+?)\s+(बजाऊ|बजाउ|बजाइदेऊ|बजाइदिनु|bajau|bajaideu|play गर)"), lambda m: ("play_music", {"query": m.group("q")})),
+	# the Yuna browser and reading
+	(re.compile(r"^(read|read out|read aloud)( me)? (this|the) (article|page|story|post|blog)( to me| aloud| out loud)?$|^read (this|it) (to me|aloud|out loud)$"), lambda m: ("read_page", {})),
+	(re.compile(r"^read (me )?(the )?wikipedia (page|article|entry) (on|about|for) (?P<t>.+)$|^read (me )?(?P<t2>.+?) (on|from) wikipedia$"), lambda m: ("read_wikipedia", {"topic": m.group("t") or m.group("t2")})),
+	(re.compile(r"^(what does wikipedia say about|wikipedia summary (of|for)|summari[sz]e the wikipedia (page|article) (on|about|for)) (?P<t>.+)$"), lambda m: ("read_wikipedia", {"topic": m.group("t"), "summary": True})),
+	(re.compile(r"^(summari[sz]e|give me a summary of) (this|the) (page|article)$|^what('s| is) this (page|article) about$"), lambda m: ("summarize_page", {})),
+	(re.compile(r"^(continue|keep|resume) reading\b|^read on$|^continue (my|the) book$"), lambda m: ("reading_control", {"action": "resume"})),
+	(re.compile(r"^(read|open and read|start reading) (me )?(my |the )?(book|document|pdf|epub|file|novel|text file) (called |named |titled )?(?P<q>.+)$"), lambda m: ("read_book", {"query": m.group("q")})),
+	(re.compile(r"^(close|shut) (this|that|the current|the) tab$"), lambda m: ("close_tab", {"which": "this"})),
+	(re.compile(r"^close the (?P<w>.+?) tab$"), lambda m: ("close_tab", {"which": m.group("w")})),
+	(re.compile(r"^scroll (?P<d>down|up)( a bit| more)?$|^(scroll|go|jump) to the (?P<d2>top|bottom)( of the page)?$"), lambda m: ("scroll_page", {"direction": m.group("d") or m.group("d2")})),
+	(re.compile(r"^(find|search for|look for) (?P<t>.+?) (on|in) (this|the) page$|^search (this|the) page for (?P<t2>.+)$"), lambda m: ("find_on_page", {"text": m.group("t") or m.group("t2")})),
+	(re.compile(r"^(switch|go) to tab (?P<n>\d+)$|^(switch|go) to the (?P<w>.+?) tab$"), lambda m: ("switch_tab", {"which": m.group("n") or m.group("w")})),
+	(re.compile(r"^(what|which) tabs (are|do i have) open$|^list (the |my )?tabs$"), lambda m: ("list_tabs", {})),
+	(re.compile(r"^what('s| is) on (this|the) page$|^what can i do (here|on this page)$"), lambda m: ("describe_page", {})),
+	(re.compile(r"^open (?P<s>wikipedia|daraz|x|twitter|linkedin|gmail)( in the yuna browser)?$"), lambda m: ("browse", {"site": m.group("s")})),
 	# windows and apps
 	(re.compile(r"\b(switch|go) (back )?to (the )?(previous|last) (app|application|window|one)\b|अघिल्लो (app|window|एप)"), lambda m: ("switch_window", {"target": "previous"})),
 	(re.compile(r"^(take|grab) a screenshot\b|^screenshot\b|screenshot (लेऊ|लिनु|खिच)"), lambda m: ("take_screenshot", {})),
