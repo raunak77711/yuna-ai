@@ -35,3 +35,11 @@ test('the shortcut maps to the keys the helper polls', () => {
 	assert.deepEqual(acceleratorKeys('Control+Alt+Y'), [0x11, 0x12, 0x59]);
 	assert.equal(acceleratorKeys('Control+F13'), null);
 });
+
+test('local OCR of a window is allowed, typed, and takes nothing else', () => {
+	assert.deepEqual(validateDesktopRequest({ request_id: id, cmd: 'ocr.read', args: { hwnd: 1234 } }), { ok: true, id, cmd: 'ocr.read', args: { hwnd: 1234 } });
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'ocr.read', args: { hwnd: -1 } }).ok, false);
+	const extra = validateDesktopRequest({ request_id: id, cmd: 'ocr.read', args: { path: 'C:/secret.png' } });
+	assert.ok(extra.ok);
+	assert.deepEqual(extra.ok && extra.args, {});
+});

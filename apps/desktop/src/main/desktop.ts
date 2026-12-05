@@ -33,6 +33,7 @@ export const DESKTOP_COMMANDS = {
 		index: z.number().int().min(0).max(50).optional(),
 		max: z.number().int().min(1).max(50).optional(),
 	}),
+	'ocr.read': z.object({ hwnd: hwnd.optional() }), // Windows' own OCR of one window, on this PC
 	'keys.press': z.object({ key: z.enum(['enter', 'escape', 'tab', 'up', 'down', 'left', 'right']), hwnd: hwnd.optional() }),
 	// Handled by the shell itself, not the helper.
 	screenshot: z.object({}),

@@ -47,6 +47,7 @@ from .contracts import (
 )
 from .events import EventBus
 from .matcher import CONSENT, best_option, express_value, normalize, option_for_label, place_field
+from .screen_find import ocr_match
 from .permissions import PermissionGate, origin_of, params_hash
 from .store import Store
 
@@ -1128,11 +1129,32 @@ class Controller:
 				)
 				self.say(f"It's here: “{found['text']}”.", "result")
 				return
+		if await self._find_by_ocr(query):
+			return
 		if self._vision_ready():
 			# Native apps: the shell captures the original window (Yuna's own overlay is excluded) for the vision model.
 			self._emit(EventType.notice, {"kind": "need_screen", "query": query})
 			return
 		self.say(f"I couldn't find “{query}” on this page. Finding things in other apps needs a vision model: choose one in Settings → AI.")
+
+	async def _find_by_ocr(self, query: str) -> bool:
+		"""Read the user's window with Windows' own OCR (on this PC) and point at the matching text, if it's there."""
+		desktop = getattr(self.assistant, "desktop", None)
+		if not query or desktop is None or not desktop.available:
+			return False
+		hwnd = int((self.assistant.context.foreground or {}).get("hwnd") or 0)
+		try:
+			result = await desktop.call("ocr.read", hwnd=hwnd) if hwnd else await desktop.call("ocr.read")
+		except Exception as error:  # noqa: BLE001 - OCR is an optional fast path; the vision model is next
+			log.info("ocr unavailable: %s", error)
+			return False
+		found = ocr_match(query, (result or {}).get("lines", []))
+		if not found:
+			return False
+		rect = {key: int(found[key]) for key in ("x", "y", "w", "h")}
+		self._emit(EventType.highlight, {"screen_rect": rect, "label": found["text"], "style": "point"})
+		self.say(f"It's here: “{found['text']}”.", "result")
+		return True
 
 	async def locate_on_screen(self, query: str, image_png: bytes, display: dict) -> None:
 		if not self._vision_ready():

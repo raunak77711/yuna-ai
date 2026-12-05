@@ -37,6 +37,7 @@ COMMANDS = {
 	"text.type",
 	"text.selection",
 	"uia.find",
+	"ocr.read",  # Windows.Media.Ocr on this PC: text and positions in one window
 	"keys.press",
 	"screenshot",
 	"ui.hide",

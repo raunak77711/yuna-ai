@@ -88,6 +88,7 @@ static class Program
 		"keys.held" => Keys.Held(a.IntList("vks"), (int)a.Num("ms", 250)),
 		"keys.wait_release" => Keys.WaitRelease(a.IntList("vks"), (int)a.Num("timeout_ms", 60000)),
 		"uia.find" => Ui.Find(a),
+		"ocr.read" => Ocr.Read(a.Long("hwnd")),
 		"keys.press" => Run(() => Keys.Press(a.Str("key"), a.Long("hwnd"))),
 		_ => throw new UserFacing($"unknown command {cmd}"),
 	};
@@ -1082,5 +1083,80 @@ static class Ui
 			response["invoked"] = Windows.Clip(element.Current.Name, 160);
 		}
 		return response;
+	}
+}
+
+
+// ------------------------------------------------------------------------------------------------ OCR
+
+// Reads the text in one window with Windows' built-in OCR (Windows.Media.Ocr): on this PC, no model, no network.
+// Coordinates are physical screen pixels (this process is per-monitor DPI aware). Yuna's own windows are excluded from
+// screen capture by the shell, so they never appear in the result.
+static class Ocr
+{
+	[StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+	[StructLayout(LayoutKind.Sequential)]
+	struct BITMAPINFOHEADER { public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount; public uint biCompression, biSizeImage; public int biXPelsPerMeter, biYPelsPerMeter; public uint biClrUsed, biClrImportant; }
+	[DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
+	[DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+	[DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+	[DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+	[DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+	[DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr dc, int w, int h);
+	[DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+	[DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+	[DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr dc, IntPtr bmp, uint start, uint lines, byte[] bits, ref BITMAPINFOHEADER info, uint usage);
+	[DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+	[DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+	const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+	const uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
+
+	public static async Task<JsonNode?> Read(long hwndValue)
+	{
+		var hwnd = hwndValue != 0 ? new IntPtr(hwndValue) : Native.GetForegroundWindow();
+		if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd) || Native.IsIconic(hwnd)) throw new UserFacing("That window isn't showing, so I can't read it.");
+		if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out var r, Marshal.SizeOf<RECT>()) != 0) GetWindowRect(hwnd, out r);
+		int w = Math.Clamp(r.Right - r.Left, 1, 8000), h = Math.Clamp(r.Bottom - r.Top, 1, 8000);
+		var engine = global::Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages() ?? throw new UserFacing("Windows OCR isn't available for your language.");
+		var pixels = Capture(r.Left, r.Top, w, h);
+		var scale = Math.Min(1.0, global::Windows.Media.Ocr.OcrEngine.MaxImageDimension / (double)Math.Max(w, h));
+		using var bitmap = global::Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(
+			System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(pixels),
+			global::Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, global::Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+		if (scale < 1.0) throw new UserFacing("That window is too large to read.");
+		var result = await engine.RecognizeAsync(bitmap);
+		var lines = new JsonArray();
+		foreach (var line in result.Lines.Take(400))
+		{
+			if (line.Words.Count == 0) continue;
+			double left = line.Words.Min(x => x.BoundingRect.X), top = line.Words.Min(x => x.BoundingRect.Y);
+			double right = line.Words.Max(x => x.BoundingRect.X + x.BoundingRect.Width), bottom = line.Words.Max(x => x.BoundingRect.Y + x.BoundingRect.Height);
+			lines.Add(new JsonObject { ["text"] = line.Text.Length > 300 ? line.Text[..300] : line.Text, ["x"] = (int)(r.Left + left), ["y"] = (int)(r.Top + top), ["w"] = (int)(right - left), ["h"] = (int)(bottom - top) });
+		}
+		return new JsonObject { ["lines"] = lines, ["window"] = new JsonObject { ["x"] = r.Left, ["y"] = r.Top, ["w"] = w, ["h"] = h } };
+	}
+
+	static byte[] Capture(int x, int y, int w, int h)
+	{
+		var screen = GetDC(IntPtr.Zero);
+		var memory = CreateCompatibleDC(screen);
+		var bmp = CreateCompatibleBitmap(screen, w, h);
+		var old = SelectObject(memory, bmp);
+		try
+		{
+			if (!BitBlt(memory, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT)) throw new UserFacing("I couldn't capture that window.");
+			var info = new BITMAPINFOHEADER { biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(), biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+			var bits = new byte[w * h * 4];
+			SelectObject(memory, old);
+			if (GetDIBits(memory, bmp, 0, (uint)h, bits, ref info, 0) == 0) throw new UserFacing("I couldn't capture that window.");
+			for (var i = 3; i < bits.Length; i += 4) bits[i] = 255; // opaque
+			return bits;
+		}
+		finally
+		{
+			DeleteObject(bmp);
+			DeleteDC(memory);
+			ReleaseDC(IntPtr.Zero, screen);
+		}
 	}
 }

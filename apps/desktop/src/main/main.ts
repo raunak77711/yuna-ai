@@ -293,6 +293,14 @@ function clearHighlights(): void {
 function handleHighlight(payload: Record<string, unknown>): void {
 	const style = (payload.style as HighlightMessage['style']) || 'focus';
 	const label = String(payload.label || '');
+	if (payload.screen_rect) {
+		// Local OCR: physical screen pixels from yuna-winhost -> Electron's device-independent pixels.
+		const r = payload.screen_rect as { x: number; y: number; w: number; h: number };
+		const rect = screen.screenToDipRect(null, { x: r.x, y: r.y, width: r.w, height: r.h });
+		const display = screen.getDisplayMatching(rect);
+		showHighlight({ rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, display: display.bounds, label, style }, display);
+		return;
+	}
 	if (payload.screen_box) {
 		const box = payload.screen_box as { box_2d: number[] };
 		const capturedDisplay = payload.display as { id?: number; bounds?: HighlightMessage['display'] };
