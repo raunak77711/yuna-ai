@@ -72,3 +72,16 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 	}
 	return keys;
 }
+
+// Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
+// of a window) is screen access.
+const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder']);
+const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open']);
+export function permissionRefusal(cmd: string, allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean }): string | null {
+	if (SCREEN_COMMANDS.has(cmd) && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
+	if (cmd === 'screenshot') return null; // taken by the shell itself, not the helper
+	if (FILE_COMMANDS.has(cmd) && !allow.allowFiles) return 'File access is off in Settings → Permissions.';
+	if (!SHELL_COMMANDS.has(cmd) && !allow.allowDesktop) return 'Windows actions are off in Settings → Permissions.';
+	return null;
+}

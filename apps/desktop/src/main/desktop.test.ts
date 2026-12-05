@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, validateDesktopRequest } from './desktop.ts';
+import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop.ts';
 
 const id = 'dsk_0123456789ab';
 
@@ -42,4 +42,14 @@ test('local OCR of a window is allowed, typed, and takes nothing else', () => {
 	const extra = validateDesktopRequest({ request_id: id, cmd: 'ocr.read', args: { path: 'C:/secret.png' } });
 	assert.ok(extra.ok);
 	assert.deepEqual(extra.ok && extra.args, {});
+});
+
+test('reading the screen with OCR is screen access: refused when Screen access is off', () => {
+	const off = { allowDesktop: true, allowFiles: true, allowScreen: false };
+	assert.match(String(permissionRefusal('ocr.read', off)), /Screen access is off/);
+	assert.match(String(permissionRefusal('screenshot', off)), /Screen access is off/);
+	assert.equal(permissionRefusal('ocr.read', { ...off, allowScreen: true }), null);
+	assert.equal(permissionRefusal('volume.set', off), null);
+	assert.match(String(permissionRefusal('files.find', { ...off, allowFiles: false })), /File access is off/);
+	assert.match(String(permissionRefusal('volume.set', { ...off, allowDesktop: false })), /Windows actions are off/);
 });

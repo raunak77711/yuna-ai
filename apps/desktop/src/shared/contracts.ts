@@ -113,7 +113,7 @@ export interface Settings {
 	launchAtLogin: boolean; // mirrored to Windows' login items by the shell
 	allowDesktop: boolean; // Windows actions through yuna-winhost (apps, windows, volume, media, typing)
 	allowFiles: boolean; // finding and opening files and folders
-	allowScreen: boolean; // screenshots and Yuna's screen look (Gemini vision)
+	allowScreen: boolean; // screenshots, local OCR of a window, and the vision model's look at the screen
 	capsuleSize: 'compact' | 'regular' | 'large';
 	speakerDeviceId: string; // output for Gemini Live's voice and Yuna's sounds ('default' = Windows default)
 }

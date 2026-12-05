@@ -22,7 +22,7 @@ import {
 import { type AgentEvent, type AppInfo, type AssistantState, defaultSettings, type HighlightMessage, idleAssistant, RendererCommand, type Settings, type Status } from '../shared/contracts';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import { AgentConnection } from './agent';
-import { acceleratorKeys, validateDesktopRequest } from './desktop';
+import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
 
@@ -413,7 +413,7 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		agent?.send({ type: 'desktop_result', request_id: request.id, ok: false, error: request.error });
 		return;
 	}
-	const refusal = permissionRefusal(request.cmd);
+	const refusal = permissionRefusal(request.cmd, settings);
 	if (refusal) {
 		log(`desktop ${request.cmd} refused by settings`);
 		agent?.send({ type: 'desktop_result', request_id: request.id, ok: false, error: refusal });
@@ -448,15 +448,6 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 }
 
 // The user's permission switches (Settings → Permissions), enforced here in the shell: the agent can ask, the shell says no.
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder']);
-const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open']);
-function permissionRefusal(cmd: string): string | null {
-	if (cmd === 'screenshot') return settings.allowScreen ? null : 'Screen access is off in Settings → Permissions.';
-	if (FILE_COMMANDS.has(cmd) && !settings.allowFiles) return 'File access is off in Settings → Permissions.';
-	if (!SHELL_COMMANDS.has(cmd) && !settings.allowDesktop) return 'Windows actions are off in Settings → Permissions.';
-	return null;
-}
-
 async function saveScreenshot(): Promise<WinHostReply> {
 	// Yuna's own windows are content-protected, so they are not in the picture.
 	const display = activeDisplay();
