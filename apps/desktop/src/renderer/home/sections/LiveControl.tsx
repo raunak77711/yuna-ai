@@ -43,6 +43,7 @@ export function LiveControl({ onSettings, theme }: { onSettings: (tab?: string) 
 		answer: (id, choice) => void yuna.answer(id, choice),
 		approve: (id, approve) => void yuna.approve(id, approve),
 		consent: (id, approve) => void yuna.consent(id, approve),
+		confirm: (id, approve) => void yuna.confirm(id, approve),
 		submitText: (text) => void yuna.say(text),
 		continueTask: () => void yuna.continueTask(),
 		openBrowser: () => yuna.openBrowser(),

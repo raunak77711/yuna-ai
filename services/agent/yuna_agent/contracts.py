@@ -250,6 +250,7 @@ class EventType(str, Enum):
 	ui = "ui"  # agent -> shell: show/hide the capsule ("Hide Yuna")
 	cloud_consent = "cloud_consent"  # agent -> shell: may this screenshot / page text go to Gemini? (and its outcome)
 	ai_status = "ai_status"  # agent -> shell: provider mode and per-job readiness changed
+	confirm = "confirm"  # agent -> shell: yes/no for a non-form action (recycle a file, add to cart…) and its outcome
 
 
 class Event(BaseModel):
@@ -285,6 +286,7 @@ class ClientCommand(BaseModel):
 		"desktop_result",  # shell -> agent: outcome of a desktop_request
 		"desktop_hello",  # shell -> agent: the Windows layer is available
 		"cloud_consent",  # shell -> agent: the owner answered a cloud-transfer question
+		"confirm",  # shell -> agent: the owner answered a confirmation card
 	]
 	command_id: str = Field(default_factory=lambda: new_id("cmd"))
 	text: str = ""
@@ -297,6 +299,7 @@ class ClientCommand(BaseModel):
 	input_mode: Literal["voice", "keyboard"] = "voice"
 	audio_b64: str | None = None
 	consent_id: str | None = None
+	confirm_id: str | None = None
 	last_sequence: int | None = None
 	voice: str | None = None  # live_start: Yuna's voice for this session
 	greet: bool | None = None  # live_start: greet the user (wake phrase without a command)

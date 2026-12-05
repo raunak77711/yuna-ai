@@ -62,6 +62,12 @@ export function General({ openTab }: { openTab: (tab: string) => void }) {
 				<Row id="listen-on-open" label="Start listening when opened" hint="Off: the shortcut opens a typed command box only.">
 					<Toggle label="Start listening when opened" checked={settings.listenOnActivate} onChange={(v) => void update({ listenOnActivate: v })} />
 				</Row>
+				<Row id="resting" label="When Yuna is idle" hint="A tiny logo you can drag anywhere (click it to talk), or nothing at all. Say “go into the shadows” for the logo, “invisible” for nothing, “arise” to bring her back.">
+					<Segmented id="resting-state" label="When Yuna is idle" value={settings.restingState} onChange={(v) => void update({ restingState: v })} options={[['tiny', 'Tiny logo'], ['hidden', 'Hidden']]} />
+				</Row>
+				<Row id="idle-seconds" label="Shrink back after" hint="How long Yuna stays open after she's done, before returning to the resting state. She stays while she asks, waits for approval, works or reads.">
+					<Slider label="Shrink back after" min={3} max={60} step={1} value={settings.idleSeconds} onChange={(v) => void update({ idleSeconds: v })} format={(v) => `${v} s`} />
+				</Row>
 			</Group>
 			<Group
 				title="Keyboard shortcut"
@@ -232,6 +238,20 @@ export function Voice() {
 				</Row>
 				<Row id="sounds" label="Soft sounds" hint="Short tones for open, question and done.">
 					<Toggle label="Soft sounds" checked={settings.sounds} onChange={(v) => void update({ sounds: v })} />
+				</Row>
+				<Row id="speech-muted" label="Yuna’s voice muted" hint="Say “be quiet” or “mute yourself” to turn it on, “unmute” or “speak again” to turn it off. Captions still show. Separate from the microphone.">
+					<Toggle label="Yuna’s voice muted" checked={settings.speechMuted} onChange={(v) => void update({ speechMuted: v })} />
+				</Row>
+			</Group>
+			<Group title="Pauses and silence" note="Silence only ever ends listening or shortens speech. It never answers a question, approves anything or starts a task.">
+				<Row id="end-of-speech" label="End of what you say" hint="A pause this long means you've finished. Raise it if Yuna cuts you off mid-sentence.">
+					<Slider label="End of what you say" min={400} max={2500} step={50} value={settings.endOfSpeechMs} onChange={(v) => void update({ endOfSpeechMs: v })} format={(v) => `${(v / 1000).toFixed(2)} s`} />
+				</Row>
+				<Row id="follow-up" label="Keep listening for a follow-up" hint="After Yuna answers, she listens this long for more, then stops listening. She doesn't ask whether you're still there.">
+					<Slider label="Keep listening for a follow-up" min={2} max={60} step={1} value={settings.followUpSeconds} onChange={(v) => void update({ followUpSeconds: v })} format={(v) => `${v} s`} />
+				</Row>
+				<Row id="quiet-after" label="Stop a long reply when you're quiet" hint="If you haven't said anything for this long, a long spoken reply ends after the current sentence (the full text stays on screen). Reading aloud, which you asked for, isn't cut. 0 = never.">
+					<Slider label="Stop a long reply when you're quiet" min={0} max={180} step={5} value={settings.quietAfterSeconds} onChange={(v) => void update({ quietAfterSeconds: v })} format={(v) => (v === 0 ? 'Never' : `${v} s`)} />
 				</Row>
 			</Group>
 		</>
@@ -698,6 +718,7 @@ export function ActivityPanel() {
 			answer: (id, choice) => void yuna.answer(id, choice),
 			approve: (id, approve) => void yuna.approve(id, approve),
 			consent: (id, approve) => void yuna.consent(id, approve),
+			confirm: (id, approve) => void yuna.confirm(id, approve),
 			submitText: (text) => void yuna.say(text),
 			continueTask: () => void yuna.continueTask(),
 			openBrowser: () => yuna.openBrowser(),

@@ -97,6 +97,7 @@ class Assistant:
 		self.youtube = YouTube(browser)
 		self.nexus = Nexus()
 		self.context = Context()
+		self.confirmations = None  # set by app: yes/no before files, carts, clipboard (confirm.py)
 		self.generation = 0
 		self._lanes: dict[str, asyncio.Task] = {}
 		self._apps: list[dict] = []

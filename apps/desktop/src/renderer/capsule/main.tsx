@@ -7,13 +7,13 @@ import { AudioManager, LivePlayer, type Route } from '../lib/audio';
 import { applyAppearance } from '../lib/appearance';
 import { sounds } from '../lib/sounds';
 import { Speaker } from '../lib/speech';
+import { QuietBudget } from '../lib/speech-plan';
 import '../styles/tokens.css';
 import '../styles/capsule.css';
 import '../styles/capsule-page.css';
 
 const yuna = (window as any).yuna;
 const BUSY_THRESHOLD_MS = 450; // the loading loop appears only for work that is actually taking a while
-const FOLLOW_UP_MS = 8000;
 const BARS = 11; // levels kept; the waveform mirrors them into 21 pills
 
 function App() {
@@ -28,6 +28,9 @@ function App() {
 	const [palette, setPalette] = useState(false);
 	const [reply, setReply] = useState<string>('');
 	const [consent, setConsent] = useState<Extract<CardModel, { kind: 'consent' }> | null>(null); // "send this to Gemini?" (Hybrid only)
+	const [confirmCard, setConfirmCard] = useState<Extract<CardModel, { kind: 'confirm' }> | null>(null); // yes/no before a file, cart or clipboard action
+	const [readingCard, setReadingCard] = useState<Extract<CardModel, { kind: 'reading' }> | null>(null);
+	const [leaving, setLeaving] = useState(false);
 	const [caption, setCaption] = useState('');
 	const [transcript, setTranscript] = useState('');
 	const [micOn, setMicOn] = useState(false);
@@ -42,6 +45,8 @@ function App() {
 	const hideTimer = useRef<number | null>(null);
 	const hovering = useRef(false);
 	const mirror = useRef(false); // the home window is open: stream the real levels to it too
+	// Reading aloud: a window of paragraphs from the agent, spoken one by one; the agent saves the position.
+	const reading = useRef<{ docId: string; title: string; paragraphs: string[]; offset: number; index: number; total: number; paused: boolean } | null>(null);
 	settingsRef.current = settings;
 	statusRef.current = status;
 	taskRef.current = task;
@@ -54,6 +59,8 @@ function App() {
 				level: (rms) => (levelRef.current = rms),
 				speechStart: () => {
 					if (audio.route === 'wake') return;
+					speaker.budget.heardUser();
+					if (reading.current && !reading.current.paused) pauseReading(); // the owner talks over a reading: hold it there
 					// Barge-in: the user gets the turn immediately, and no new browser action starts meanwhile.
 					speaker.cancel();
 					livePlayer.flush();
@@ -113,18 +120,67 @@ function App() {
 		yuna.show();
 	}, []);
 
+	// Back into the shadow: the stage sinks (blur, dark, small), then the window goes and the tiny logo returns.
+	const sink = useCallback((delay: number) => {
+		setLeaving(true);
+		setTimeout(() => {
+			setShown(false);
+			setLeaving(false);
+			setExpanded(false);
+			setPalette(false);
+			yuna.hide();
+		}, delay);
+	}, []);
+
 	const scheduleHide = useCallback((ms: number) => {
 		if (hideTimer.current) clearTimeout(hideTimer.current);
 		hideTimer.current = window.setTimeout(() => {
 			const current = taskRef.current;
 			const waitingOnUser = current && ['needs_input', 'needs_approval', 'running', 'blocked', 'outcome_unknown'].includes(current.status);
-			if (hovering.current || waitingOnUser || speaker.speaking) return scheduleHide(2500);
-			setShown(false);
-			setExpanded(false);
-			setPalette(false);
-			setTimeout(() => yuna.hide(), 260); // after the collapse motion
+			if (hovering.current || waitingOnUser || speaker.speaking || reading.current) return scheduleHide(2500);
+			sink(240);
 		}, ms);
 	}, []);
+
+	const idleMs = () => Math.max(2, settingsRef.current?.idleSeconds ?? 7) * 1000;
+
+	// ---------- reading aloud (long-form speech the owner asked for; not cut by the quiet budget)
+	function showReading() {
+		const r = reading.current;
+		setReadingCard(r ? { kind: 'reading', title: r.title, index: r.index, total: r.total, paused: r.paused } : null);
+	}
+
+	function readNext() {
+		const r = reading.current;
+		if (!r || r.paused) return;
+		const local = r.index - r.offset;
+		if (local < 0 || local >= r.paragraphs.length) return; // the agent sends the next part, or says it's the end
+		const index = r.index;
+		speaker.read(r.paragraphs[local], (completed) => {
+			const current = reading.current;
+			if (!current || current.docId !== r.docId) return;
+			if (!completed) {
+				if (!current.paused) {
+					current.paused = true;
+					void yuna.readingProgress(current.docId, index, 'interrupted');
+					showReading();
+				}
+				return;
+			}
+			void yuna.readingProgress(current.docId, index, 'spoken');
+			current.index = index + 1;
+			showReading();
+			readNext();
+		});
+	}
+
+	function pauseReading() {
+		const r = reading.current;
+		if (!r) return;
+		r.paused = true;
+		speaker.cancel();
+		showReading();
+	}
 
 	function clearFollowUp() {
 		if (followUp.current) clearTimeout(followUp.current);
@@ -185,6 +241,8 @@ function App() {
 
 	async function beginPtt() {
 		speaker.cancel();
+		speaker.budget.heardUser();
+		if (reading.current && !reading.current.paused) pauseReading();
 		livePlayer.flush(); // the user has the turn
 		const opening = performance.now();
 		try {
@@ -236,25 +294,24 @@ function App() {
 		if (result.mode === 'dictation' || result.mode === 'rewrite') setCaption(result.mode === 'dictation' ? 'Typing it…' : 'Rewriting…');
 		setInteraction((audio.route as Route) === 'live' ? 'listening' : 'idle');
 		console.debug(`ptt ${Math.round(recording.durationMs)} ms audio -> ${result.mode} (stt ${result.stt} ${result.stt_ms} ms, total ${result.total_ms} ms)`);
-		scheduleHide(6000);
+		scheduleHide(idleMs());
 	}
 
 	function hideNow() {
 		void stopListening();
 		if (hideTimer.current) clearTimeout(hideTimer.current);
-		setShown(false);
-		setExpanded(false);
-		setPalette(false);
-		setTimeout(() => yuna.hide(), 200);
+		sink(200);
 	}
 
+	// After Yuna answers she keeps listening for a follow-up for a while (Settings → Voice), then stops listening.
+	// Silence only ends listening: it never answers a question or approves anything.
 	function armFollowUp() {
 		clearFollowUp();
 		followUp.current = window.setTimeout(() => {
 			const current = taskRef.current;
 			if (current && ['needs_input', 'needs_approval'].includes(current.status)) return armFollowUp();
 			void stopListening();
-		}, FOLLOW_UP_MS);
+		}, Math.max(2, settingsRef.current?.followUpSeconds ?? 8) * 1000);
 	}
 
 	async function onUtterance(wav: ArrayBuffer, route: Route) {
@@ -300,7 +357,7 @@ function App() {
 								sounds.done();
 								show();
 								setExpanded(true);
-								scheduleHide(7000);
+								scheduleHide(idleMs());
 							} else if (['blocked', 'failed', 'outcome_unknown'].includes(next.status)) {
 								sounds.error();
 								show();
@@ -335,6 +392,44 @@ function App() {
 							setExpanded(true);
 						} else setConsent((current) => (current?.consentId === payload.consent_id ? null : current));
 						break;
+					case 'confirm':
+						if (payload.state === 'pending') {
+							setConfirmCard({ kind: 'confirm', confirmId: payload.confirm_id, title: payload.title, details: (payload.details ?? []).map((row: string[]) => [String(row[0]), String(row[1])] as [string, string]), danger: !!payload.danger, expiresAt: Date.now() + (payload.ttl_s ?? 120) * 1000 });
+							sounds.attention();
+							show();
+							setExpanded(true);
+						} else setConfirmCard((current) => (current?.confirmId === payload.confirm_id ? null : current));
+						break;
+					case 'reading': {
+						const r = reading.current;
+						if (payload.action === 'start') {
+							speaker.cancel();
+							reading.current = { docId: payload.doc_id, title: payload.title, paragraphs: payload.paragraphs ?? [], offset: payload.offset ?? 0, index: payload.index ?? 0, total: payload.total ?? 0, paused: false };
+							if (settingsRef.current?.speechMuted) {
+								reading.current.paused = true;
+								setCaption('My voice is muted. Say “unmute”, then “continue reading”.');
+							}
+							show();
+							setExpanded(true);
+							showReading();
+							readNext();
+						} else if (!r || r.docId !== payload.doc_id) {
+							break;
+						} else if (payload.action === 'pause') pauseReading();
+						else if (payload.action === 'resume' || payload.action === 'seek') {
+							speaker.cancel();
+							if (typeof payload.index === 'number') r.index = payload.index;
+							r.paused = false;
+							showReading();
+							readNext();
+						} else if (payload.action === 'stop') {
+							reading.current = null;
+							speaker.cancel();
+							setReadingCard(null);
+							scheduleHide(idleMs());
+						}
+						break;
+					}
 					case 'busy':
 						setBusy((previous) => {
 							const next = new Map(previous);
@@ -352,6 +447,7 @@ function App() {
 						break;
 					case 'live_audio':
 						if (audio.route === 'ptt') break; // the user is holding to talk: Yuna doesn't talk over them
+						if (settingsRef.current?.speechMuted) break; // "be quiet" covers Gemini Live's voice too
 						livePlayer.play(payload.pcm16_b64, payload.rate);
 						break;
 					case 'live_state':
@@ -399,6 +495,11 @@ function App() {
 				livePlayer.flush();
 				setCaption('Stopped.');
 			}),
+			// Stop: what's being said ends now. Yuna's voice is not muted by this.
+			yuna.on.speechStop(() => {
+				speaker.cancel();
+				livePlayer.flush();
+			}),
 			yuna.on.power((state: string) => {
 				if (state === 'suspend') void audio.close().then(() => setMicOn(false)); // release the mic on sleep
 				if (state === 'resume' && settingsRef.current?.ambientWake) void startAmbient();
@@ -425,6 +526,10 @@ function App() {
 		setSettings(next);
 		applyAppearance(next);
 		speaker.enabled = next.speech === 'voice';
+		speaker.setMuted(!!next.speechMuted);
+		if (next.speechMuted) livePlayer.flush();
+		if (next.quietAfterSeconds !== previous?.quietAfterSeconds) speaker.budget = new QuietBudget(Math.max(0, next.quietAfterSeconds ?? 45) * 1000);
+		audio.endOfSpeechMs = next.endOfSpeechMs ?? 750;
 		speaker.rate = next.speechRate;
 		speaker.voiceName = next.voiceName;
 		speaker.volume = next.volume;
@@ -494,7 +599,7 @@ function App() {
 
 	const connection = status?.connection ?? 'connecting';
 	const taskCard = cardForTask(task);
-	let card: CardModel | null = consent ?? taskCard;
+	let card: CardModel | null = consent ?? confirmCard ?? taskCard ?? readingCard;
 	if (connection === 'offline' || connection === 'unauthorized') {
 		card = { kind: 'problem', title: connection === 'offline' ? 'Offline' : 'Setup needed', message: status?.agentDetail || "I can't reach the Yuna service. Your page is untouched.", actions: ['retry', 'settings'] };
 	} else if (localProblem) {
@@ -535,6 +640,10 @@ function App() {
 		hide: () => scheduleHide(0),
 		answer: (questionId, choice) => yuna.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
 		approve: (approvalId, approve) => yuna.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
+		confirm: (confirmId, approve) => {
+			setConfirmCard(null);
+			void yuna.command({ type: 'confirm', confirm_id: confirmId, approve });
+		},
 		consent: (consentId, approve) => {
 			setConsent(null);
 			void yuna.command({ type: 'cloud_consent', consent_id: consentId, approve });
@@ -553,7 +662,7 @@ function App() {
 
 	if (!shown) return <div aria-live="polite" className="sr-only" id="announcer" />;
 	return (
-		<div className="stage" data-edge={settings?.edge ?? 'bottom'}>
+		<div className={`stage${leaving ? ' leaving' : ' arising'}`} data-edge={settings?.edge ?? 'bottom'}>
 			{view.captionsOn && caption && !(expanded && card) && <div className="caption interactive" role="status">{caption}</div>}
 			{expanded && card && <CardView key={card.kind + ((card as any).questionId ?? (card as any).approvalId ?? (card as any).consentId ?? '')} card={card} view={view} actions={actions} />}
 			{/* The voice stage carries its own mic, stop and status: showing the capsule under it too would be redundant. */}

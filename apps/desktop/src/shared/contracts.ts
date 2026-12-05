@@ -65,7 +65,7 @@ export const AgentEvent = z.object({
 	task_id: z.string().nullable().optional(),
 	task_revision: z.number().nullable().optional(),
 	execution_generation: z.number().nullable().optional(),
-	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui', 'cloud_consent', 'ai_status']),
+	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui', 'cloud_consent', 'ai_status', 'confirm', 'reading', 'reminder']),
 	payload: z.record(z.string(), z.unknown()),
 	source: z.string(),
 });
@@ -82,6 +82,10 @@ export const RendererCommand = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('live_audio'), audio_b64: z.string().max(200_000) }),
 	// The owner's answer to "send this screenshot / page text to Gemini?" (Hybrid only; the agent asks per transfer).
 	z.object({ type: z.literal('cloud_consent'), consent_id: z.string().regex(/^consent_[a-f0-9]{12}$/), approve: z.boolean() }),
+	// The owner's answer to a confirmation card (recycle a file, add to cart, read the clipboard…).
+	z.object({ type: z.literal('confirm'), confirm_id: z.string().regex(/^confirm_[a-f0-9]{12}$/), approve: z.boolean() }),
+	// Reading aloud: which paragraph the capsule finished (the agent saves the position), or that it was interrupted.
+	z.object({ type: z.literal('reading_progress'), doc_id: z.string().regex(/^[a-z0-9_:-]{1,80}$/), index: z.number().int().min(0).max(1_000_000), state: z.enum(['spoken', 'interrupted']) }),
 ]);
 export type RendererCommand = z.infer<typeof RendererCommand>;
 
@@ -118,6 +122,14 @@ export interface Settings {
 	allowScreen: boolean; // screenshots, local OCR of a window, and the vision model's look at the screen
 	capsuleSize: 'compact' | 'regular' | 'large';
 	speakerDeviceId: string; // output for Gemini Live's voice and Yuna's sounds ('default' = Windows default)
+	speechMuted: boolean; // "be quiet": Yuna speaks nothing (captions stay) until "unmute". Not the microphone, not the task
+	endOfSpeechMs: number; // pause that ends what the owner is saying (normal pauses shorter than this don't cut them off)
+	followUpSeconds: number; // after Yuna answers, keep listening this long for a follow-up, then stop listening
+	quietAfterSeconds: number; // stop a long spoken reply between sentences when the owner has said nothing this long (0 = never)
+	restingState: 'tiny' | 'hidden'; // what Yuna returns to when idle: the tiny floating logo, or nothing on screen
+	idleSeconds: number; // inactivity before the capsule shrinks back to the resting state
+	orbX: number | null; // where the owner dragged the tiny logo (screen DIPs); null = bottom-right corner
+	orbY: number | null;
 }
 
 export const defaultSettings: Settings = {
@@ -152,6 +164,14 @@ export const defaultSettings: Settings = {
 	allowScreen: true,
 	capsuleSize: 'regular',
 	speakerDeviceId: 'default',
+	speechMuted: false,
+	endOfSpeechMs: 750,
+	followUpSeconds: 8,
+	quietAfterSeconds: 45,
+	restingState: 'tiny',
+	idleSeconds: 7,
+	orbX: null,
+	orbY: null,
 };
 
 // What the floating assistant is doing right now. The capsule owns the microphone and speech, so it reports this to

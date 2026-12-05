@@ -20,6 +20,7 @@ import {
 	type Display,
 } from 'electron';
 import { type AgentEvent, type AppInfo, type AssistantState, defaultSettings, type HighlightMessage, idleAssistant, RendererCommand, type Settings, type Status } from '../shared/contracts';
+import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import { AgentConnection } from './agent';
 import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
@@ -95,6 +96,9 @@ function saveSettings(): void {
 
 let capsule: BrowserWindow | null = null;
 let homeWindow: BrowserWindow | null = null; // the unified home: overview, live control and settings in one window
+let orb: BrowserWindow | null = null; // the tiny floating logo: Yuna at rest
+let orbSuppressed = false; // "hide" / "invisible": nothing on screen until she's called again
+const pendingCards = new Set<string>(); // confirmation and cloud-consent cards waiting on the owner
 let tray: Tray | null = null;
 let agent: AgentConnection | null = null;
 let winhost: WinHost | null = null;
@@ -132,6 +136,7 @@ function broadcast(channel: string, payload: unknown): void {
 function sendStatus(): void {
 	broadcast('yuna:status', status);
 	updateTray();
+	refreshOrb();
 }
 
 // ---------------------------------------------------------------- capsule
@@ -190,7 +195,106 @@ function createCapsule(): void {
 	positionCapsule();
 }
 
-type ActivationSource = 'hotkey' | 'wake' | 'tray' | 'ptt' | 'home';
+// ---------------------------------------------------------------- the tiny floating logo
+
+const ORB_SIZE = 56;
+
+function orbHome(): { x: number; y: number } {
+	const saved = settings.orbX !== null && settings.orbY !== null ? { x: settings.orbX, y: settings.orbY } : null;
+	if (saved) {
+		// Keep it on a display that still exists (a monitor may have been unplugged since).
+		const area = screen.getDisplayNearestPoint(saved).workArea;
+		return { x: Math.min(Math.max(saved.x, area.x), area.x + area.width - ORB_SIZE), y: Math.min(Math.max(saved.y, area.y), area.y + area.height - ORB_SIZE) };
+	}
+	const area = screen.getPrimaryDisplay().workArea;
+	return { x: area.x + area.width - ORB_SIZE - 16, y: area.y + area.height - ORB_SIZE - 16 };
+}
+
+function createOrb(): void {
+	orb = new BrowserWindow({
+		width: ORB_SIZE,
+		height: ORB_SIZE,
+		...orbHome(),
+		show: false,
+		frame: false,
+		transparent: true,
+		backgroundColor: '#00000000',
+		resizable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		focusable: false, // never steals the keyboard from the app the owner is in
+		skipTaskbar: true,
+		hasShadow: false,
+		alwaysOnTop: true,
+		title: 'Yuna',
+		webPreferences: secureWebPreferences,
+	});
+	orb.setAlwaysOnTop(true, 'floating');
+	orb.setContentProtection(settings.hideFromCapture);
+	orb.loadFile(join(RENDERER, 'orb.html'));
+	orb.on('close', (event) => {
+		if (!quitting) {
+			event.preventDefault();
+			orb?.hide();
+		}
+	});
+}
+
+let orbLeaving: NodeJS.Timeout | null = null;
+/** The logo shows whenever the capsule is down and the resting state is "tiny", unless the owner hid Yuna by voice. */
+function refreshOrb(): void {
+	if (!orb || orb.isDestroyed()) return;
+	const look = orbLook({
+		interaction: assistant.interaction,
+		micOn: assistant.micOn,
+		busy: !!assistant.busyLabel,
+		taskStatus: (lastTask as { status?: string } | null)?.status ?? null,
+		pendingConfirm: pendingCards.size > 0,
+		micMuted: status.micMuted,
+		speechMuted: settings.speechMuted,
+	});
+	orb.webContents.send('yuna:orb', look);
+	const wanted = settings.restingState === 'tiny' && !settings.invisible && !orbSuppressed && !assistant.shown;
+	if (wanted) {
+		if (orbLeaving) clearTimeout(orbLeaving);
+		orbLeaving = null;
+		orb.webContents.send('yuna:orb-leave', false);
+		if (!orb.isVisible()) orb.showInactive();
+	} else if (orb.isVisible() && !orbLeaving) {
+		orb.webContents.send('yuna:orb-leave', true); // sink back into the shadow, then go
+		orbLeaving = setTimeout(() => {
+			orbLeaving = null;
+			orb?.hide();
+		}, 230);
+	}
+}
+
+function setOrbVisible(visible: boolean): void {
+	orbSuppressed = !visible;
+	refreshOrb();
+}
+
+function registerOrbIpc(): void {
+	const fromOrb = (sender: Electron.WebContents) => !!orb && !orb.isDestroyed() && orb.webContents.id === sender.id;
+	ipcMain.on('yuna:orb:ready', (event) => fromOrb(event.sender) && refreshOrb());
+	ipcMain.on('yuna:orb:click', (event) => {
+		if (fromOrb(event.sender)) void activate('hotkey');
+	});
+	let grab = { dx: 0, dy: 0 };
+	ipcMain.on('yuna:orb:drag', (event, phase: unknown, x: unknown, y: unknown) => {
+		if (!fromOrb(event.sender) || !orb || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return;
+		const [left, top] = orb.getPosition();
+		if (phase === 'start') grab = { dx: x - left, dy: y - top };
+		else if (phase === 'move') orb.setPosition(Math.round(x - grab.dx), Math.round(y - grab.dy));
+		else if (phase === 'end') {
+			const [nx, ny] = orb.getPosition();
+			updateSettings({ orbX: nx, orbY: ny });
+		}
+	});
+}
+
+type ActivationSource = 'hotkey' | 'wake' | 'tray' | 'ptt' | 'home' | 'arise';
 
 async function activate(source: ActivationSource, extra: Record<string, unknown> = {}): Promise<void> {
 	if (!capsule) return;
@@ -200,6 +304,7 @@ async function activate(source: ActivationSource, extra: Record<string, unknown>
 		setTimeout(done, 350);
 	});
 	agent?.send({ type: 'activate' });
+	orbSuppressed = false; // being called brings Yuna back from "invisible"
 	// 2. Show without taking focus: the user's app keeps the keyboard (dictation types there). Voice-only mode shows nothing.
 	if (!settings.invisible) {
 		if (!capsule.isVisible()) positionCapsule();
@@ -216,6 +321,12 @@ async function activate(source: ActivationSource, extra: Record<string, unknown>
 function dismiss(): void {
 	// Hiding is never cancelling: running actions continue and still report back.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:dismiss');
+}
+
+/** "Hide"/"Invisible" (nothing on screen) or "Go into the shadows" (back to the tiny logo). Never cancels anything. */
+function hideYuna(to: 'tiny' | 'hidden'): void {
+	dismiss();
+	setOrbVisible(to === 'tiny' && !settings.invisible);
 }
 
 // Ctrl+Space: a tap shows or hides Yuna; holding it is push-to-talk (speak, release, done). The helper polls the key
@@ -331,7 +442,7 @@ function rebuildOverlays(): void {
 
 // ---------------------------------------------------------------- agent
 
-const HOME_EVENTS = new Set(['hello', 'ai_status', 'cloud_consent', 'task_updated', 'say', 'busy', 'notice', 'transcript', 'live_state', 'error']);
+const HOME_EVENTS = new Set(['hello', 'ai_status', 'cloud_consent', 'confirm', 'reminder', 'reading', 'task_updated', 'say', 'busy', 'notice', 'transcript', 'live_state', 'error']);
 
 function onAgentEvent(event: AgentEvent): void {
 	const payload = event.payload;
@@ -367,15 +478,41 @@ function onAgentEvent(event: AgentEvent): void {
 			void runDesktopRequest(payload);
 			return; // shell-internal: renderers never see Windows requests
 		case 'ui':
-			if (payload.action === 'hide') dismiss();
-			if (payload.action === 'show') void activate('hotkey');
+			handleUiAction(payload);
 			return;
 	}
 	if (event.event_type === 'task_updated') lastTask = payload.task ?? null;
+	if (event.event_type === 'confirm' || event.event_type === 'cloud_consent') {
+		const id = String(payload.confirm_id ?? payload.consent_id ?? '');
+		if (payload.state === 'pending') pendingCards.add(id);
+		else pendingCards.delete(id);
+	}
+	if (['task_updated', 'confirm', 'cloud_consent'].includes(event.event_type)) refreshOrb();
 	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
 	// The home window mirrors the same task, words and progress (never Live audio, which only the capsule plays).
 	if (homeWindow && !homeWindow.isDestroyed() && HOME_EVENTS.has(event.event_type)) homeWindow.webContents.send('yuna:event', event);
+}
+
+// Yuna's voice and visibility, asked for by voice ("be quiet", "arise", "go into the shadows"). Speech output, the
+// microphone and the task stay separate: none of these cancels a task, and Stop only cuts what is being said.
+function handleUiAction(payload: Record<string, unknown>): void {
+	switch (payload.action) {
+		case 'speech_mute':
+		case 'speech_unmute':
+			log(`voice ${payload.action === 'speech_mute' ? 'muted' : 'unmuted'} by voice command`);
+			updateSettings({ speechMuted: payload.action === 'speech_mute' });
+			break;
+		case 'stop_speech':
+			if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:speech-stop');
+			break;
+		case 'hide':
+			hideYuna(payload.to === 'hidden' ? 'hidden' : 'tiny');
+			break;
+		case 'show':
+			void activate('arise');
+			break;
+	}
 }
 
 async function captureScreenFor(query: string): Promise<void> {
@@ -609,6 +746,12 @@ function updateTray(): void {
 			{ label: `Talk to Yuna${status.hotkey.accelerator ? `  (${status.hotkey.accelerator.replace('Control', 'Ctrl')})` : ''}`, click: () => void activate('tray') },
 			{ label: 'Hide Yuna', enabled: !!capsule?.isVisible(), click: () => dismiss() },
 			{ label: 'Cancel what Yuna is doing', click: () => cancelEverything('tray') },
+			{
+				label: 'Mute Yuna’s voice',
+				type: 'checkbox',
+				checked: settings.speechMuted,
+				click: (item) => updateSettings({ speechMuted: item.checked }),
+			},
 			{ type: 'separator' },
 			{
 				label: 'Mute microphone',
@@ -755,8 +898,10 @@ function updateSettings(patch: Partial<Settings>): Settings {
 		for (const window of [capsule, ...overlays.values()]) if (window && !window.isDestroyed()) window.setContentProtection(settings.hideFromCapture);
 		log(`screen-capture protection ${settings.hideFromCapture ? 'on' : 'off'}`);
 	}
+	if (patch.hideFromCapture !== undefined && orb && !orb.isDestroyed()) orb.setContentProtection(settings.hideFromCapture);
 	broadcast('yuna:settings', settings);
 	updateTray();
+	refreshOrb();
 	return settings;
 }
 
@@ -853,6 +998,7 @@ function registerIpc(): void {
 			shown: !!s.shown,
 		};
 		if (homeWindow && !homeWindow.isDestroyed()) homeWindow.webContents.send('yuna:assistant', assistant);
+		refreshOrb();
 	});
 	ipcMain.on('yuna:levels', (event, levels: unknown) => {
 		if (!capsule || event.sender.id !== capsule.webContents.id || !Array.isArray(levels) || !mirroring) return;
@@ -1084,6 +1230,8 @@ app.whenReady().then(async () => {
 	}
 	log(`start v${app.getVersion()} electron ${process.versions.electron}; displays: ${screen.getAllDisplays().map((d) => `${d.id} ${d.bounds.width}x${d.bounds.height}@${d.bounds.x},${d.bounds.y} scale ${d.scaleFactor}`).join('; ')}`);
 	createCapsule();
+	createOrb();
+	registerOrbIpc();
 	capsule?.on('show', updateTray);
 	capsule?.on('hide', updateTray);
 	startWinHost();

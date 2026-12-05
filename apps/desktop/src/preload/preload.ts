@@ -41,6 +41,12 @@ const api = {
 	install: (what: 'ollama' | 'docker') => ipcRenderer.invoke('yuna:startup:install', what),
 	gpu: () => ipcRenderer.invoke('yuna:gpu'),
 	pullModel: (model: string) => ipcRenderer.invoke('yuna:ai:pull', model),
+	// the tiny floating logo
+	orbReady: () => ipcRenderer.send('yuna:orb:ready'),
+	orbClick: () => ipcRenderer.send('yuna:orb:click'),
+	orbDrag: (phase: 'start' | 'move' | 'end', x: number, y: number) => ipcRenderer.send('yuna:orb:drag', phase, x, y),
+	// reading aloud: the agent saves the position; the capsule reports what it finished
+	readingProgress: (docId: string, index: number, state: 'spoken' | 'interrupted') => ipcRenderer.invoke('yuna:command', { type: 'reading_progress', doc_id: docId, index, state }),
 	on: {
 		event: (listener: Listener) => subscribe('yuna:event', listener),
 		status: (listener: Listener) => subscribe('yuna:status', listener),
@@ -59,6 +65,9 @@ const api = {
 		levels: (listener: Listener) => subscribe('yuna:levels', listener),
 		startup: (listener: Listener) => subscribe('yuna:startup', listener),
 		pullProgress: (listener: Listener) => subscribe('yuna:ai:pull-progress', listener),
+		orb: (listener: Listener) => subscribe('yuna:orb', listener),
+		orbLeave: (listener: Listener) => subscribe('yuna:orb-leave', listener),
+		speechStop: (listener: Listener) => subscribe('yuna:speech-stop', listener),
 	},
 };
 

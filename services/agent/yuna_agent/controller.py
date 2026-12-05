@@ -68,6 +68,7 @@ class Controller:
 		self.settings = settings
 		self.brain = brain  # local model by default; Gemini only for jobs the owner switched on (brain.py)
 		self.consents = None  # CloudConsent: pending "send this to Gemini?" questions
+		self.confirmations = None  # yes/no for non-form actions (confirm.py)
 		self.assistant = None  # set by app.py: the desktop assistant shares this controller's stop
 		self.task: Task | None = None
 		self.last_completed: Task | None = None
@@ -141,6 +142,8 @@ class Controller:
 			task = self.task
 			if task and task.question and command.question_id == task.question.question_id and command.choice:
 				self._resolve_waiter("answer", command.choice)
+		elif command.type == "confirm" and command.confirm_id and self.confirmations is not None:
+			self.confirmations.resolve(command.confirm_id, bool(command.approve))
 		elif command.type == "approval":
 			task = self.task
 			if task and task.approval and command.approval_id == task.approval.approval_id and task.approval.state == "pending":
@@ -183,6 +186,12 @@ class Controller:
 			self.consents.resolve_latest(answer == "approve")
 			if answer in ("approve", "deny"):
 				return
+		if self.confirmations is not None and self.confirmations.pending:
+			# The same rule for "move this to the Recycle Bin?" / "add to cart?": yes or no; anything else is a no.
+			answer = intents.classify(text, question_pending=False, approval_pending=True).kind
+			self.confirmations.resolve_latest(answer == "approve")
+			if answer in ("approve", "deny"):
+				return
 		self._final_answer_heard = text
 		for segment in intents.segments(text):
 			task = self.task
@@ -209,6 +218,12 @@ class Controller:
 			return
 		if kind == "stop":
 			await self.stop()
+		elif kind in VOICE_UI:
+			self._emit(EventType.ui, VOICE_UI[kind])
+			if kind == "speech_mute":
+				self.say("Muted. I'll stay quiet until you say unmute.", "info")
+			elif kind == "speech_unmute":
+				self.say("I can talk again.", "info")
 		elif kind == "pause":
 			self.pause()
 		elif kind == "continue":
@@ -284,8 +299,11 @@ class Controller:
 		caller = " < ".join(frame.function for frame in inspect.stack()[1:4])
 		log.info("stop requested (task %s, status %s) via %s", task.task_id if task else None, task.status if task else None, caller)
 		self._emit(EventType.clear_highlight, {})
+		self._emit(EventType.ui, {"action": "stop_speech"})  # what Yuna is saying stops now; her voice isn't muted
 		if self.consents is not None:
 			self.consents.deny_all()  # nothing goes to the cloud after a stop
+		if self.confirmations is not None:
+			self.confirmations.deny_all()  # and no pending file/cart/clipboard action goes ahead
 		if self.assistant is not None:
 			self.assistant.cancel_all()  # desktop actions in flight (opening an app, finding a song) end here too
 		if task is None or task.status in TERMINAL_STATUSES:
@@ -1181,6 +1199,16 @@ class Controller:
 		async with self.busy("Thinking"):
 			reply = await self.brain.answer(text, context, self.describe_status())
 		self.say(reply, "result")
+
+
+# Yuna's voice and visibility: told to the shell, which owns the speakers and windows. None of these touch the task.
+VOICE_UI = {
+	"speech_mute": {"action": "speech_mute"},
+	"speech_unmute": {"action": "speech_unmute"},
+	"ui_hide": {"action": "hide", "to": "hidden"},
+	"ui_shadow": {"action": "hide", "to": "tiny"},
+	"ui_arise": {"action": "show"},
+}
 
 
 def spell_reference(reference: str) -> str:

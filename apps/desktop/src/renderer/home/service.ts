@@ -82,6 +82,7 @@ export const yuna = {
 	answer: (questionId: string, choice: string) => bridge?.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
 	approve: (approvalId: string, approve: boolean) => bridge?.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
 	consent: (consentId: string, approve: boolean) => bridge?.command({ type: 'cloud_consent', consent_id: consentId, approve }),
+	confirm: (confirmId: string, approve: boolean) => bridge?.command({ type: 'confirm', confirm_id: confirmId, approve }),
 	continueTask: () => bridge?.command({ type: 'control', control: 'continue' }),
 	on: {
 		event: (l: Listener<AgentEvent>) => (bridge?.on.event ?? noop)(l),

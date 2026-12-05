@@ -4,3 +4,14 @@ html, body, #root { height: 100%; background: transparent; overflow: hidden; }
 .stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px; }
 .stage[data-edge='top'] { flex-direction: column-reverse; justify-content: flex-end; }
 .stage[data-edge='left'], .stage[data-edge='right'] { justify-content: center; }
+
+/* Arise: Yuna emerges from the shadow (dark, slightly blurred and small, then herself). Leaving is the reverse. Quick and
+   quiet: no bounce, no particles, no overlay. Reduced motion keeps only a short fade. */
+.stage.arising { animation: yuna-arise .30s cubic-bezier(.2, .7, .2, 1) both; }
+.stage.leaving { animation: yuna-sink .22s ease-in both; }
+@keyframes yuna-arise { from { opacity: 0; filter: blur(8px) brightness(0); transform: scale(.96) translateY(6px); } to { filter: none; } }
+@keyframes yuna-sink { to { opacity: 0; filter: blur(8px) brightness(0); transform: scale(.96) translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+	.stage.arising, .stage.leaving { animation: none; transition: opacity .12s; }
+	.stage.leaving { opacity: 0; }
+}

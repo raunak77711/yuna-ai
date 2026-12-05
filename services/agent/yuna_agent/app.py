@@ -28,6 +28,7 @@ from .events import EventBus
 from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
+from .confirm import Confirmations
 from .permissions import PermissionGate
 from .store import Store
 
@@ -47,8 +48,11 @@ consents = CloudConsent(bus)
 brain = Brain(settings, store, OllamaProvider(settings.ollama_url, settings.ollama_timeout_s), gemini, consent=consents.ask)
 controller = Controller(bus, browser, gate, store, settings, brain)
 controller.consents = consents
+confirmations = Confirmations(bus)
+controller.confirmations = confirmations
 desktop = DesktopBridge(bus)
 assistant = Assistant(bus, controller, desktop, brain, store, browser)
+assistant.confirmations = confirmations
 controller.assistant = assistant
 stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
 started_at = time.time()
@@ -497,6 +501,8 @@ async def websocket(socket: WebSocket):
 				desktop.hello(command.text or "unknown")
 			elif command.type == "cloud_consent":
 				consents.resolve(command.consent_id or "", bool(command.approve))
+			elif command.type == "confirm":
+				confirmations.resolve(command.confirm_id or "", bool(command.approve))
 			elif command.type == "live_start":
 				if not brain.allows_cloud("voice"):
 					bus.emit(EventType.live_state, {"state": "unavailable", "detail": "Voice conversation with Gemini is off. Yuna listens with local Whisper."}, source="system")

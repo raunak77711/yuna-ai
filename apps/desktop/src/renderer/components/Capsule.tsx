@@ -10,6 +10,7 @@ export interface Actions {
 	answer(questionId: string, choice: string): void;
 	approve(approvalId: string, approve: boolean): void;
 	consent(consentId: string, approve: boolean): void;
+	confirm(confirmId: string, approve: boolean): void;
 	submitText(text: string): void;
 	continueTask(): void;
 	openBrowser(): void;
@@ -78,6 +79,8 @@ export function CardView({ card, view, actions }: { card: CardModel; view: View;
 			{card.kind === 'question' && <QuestionCard card={card} actions={actions} />}
 			{card.kind === 'approval' && <ApprovalCard card={card} actions={actions} />}
 			{card.kind === 'consent' && <ConsentCard card={card} actions={actions} />}
+			{card.kind === 'confirm' && <ConfirmCard card={card} actions={actions} />}
+			{card.kind === 'reading' && <ReadingCard card={card} actions={actions} />}
 			{card.kind === 'working' && <WorkingCard card={card} busy={view.busyLabel} />}
 			{card.kind === 'receipt' && <ReceiptCard card={card} actions={actions} />}
 			{card.kind === 'problem' && <ProblemCard card={card} actions={actions} />}
@@ -147,6 +150,55 @@ function ConsentCard({ card, actions }: { card: Extract<CardModel, { kind: 'cons
 				</button>
 			</div>
 			<p className="hint">Say “yes” or “no”. {remaining > 0 ? `No answer in ${remaining}s means no.` : 'Not sent.'}</p>
+		</>
+	);
+}
+
+// Yes/no for an action outside a form (Recycle Bin, cart, clipboard): exactly what will happen, then the choice. The safe
+// answer has the focus; silence is a no.
+function ConfirmCard({ card, actions }: { card: Extract<CardModel, { kind: 'confirm' }>; actions: Actions }) {
+	const remaining = useCountdown(card.expiresAt);
+	const no = useRef<HTMLButtonElement>(null);
+	useEffect(() => no.current?.focus({ preventScroll: true }), [card.confirmId]);
+	return (
+		<>
+			<p className="eyebrow">{card.danger ? 'Please check carefully' : 'Needs your yes'}</p>
+			<h2 className="card-title">{card.title}</h2>
+			{card.details.length > 0 && (
+				<dl className="review">
+					{card.details.map(([label, value]) => (
+						<div key={label} className="review-row">
+							<dt>{label}</dt>
+							<dd>{value}</dd>
+						</div>
+					))}
+				</dl>
+			)}
+			<div className="card-actions">
+				<button ref={no} className="button primary" onClick={() => actions.confirm(card.confirmId, false)}>
+					No
+				</button>
+				<button className="button" onClick={() => actions.confirm(card.confirmId, true)}>
+					Yes
+				</button>
+			</div>
+			<p className="hint">Say “yes” or “no”. {remaining > 0 ? `No answer in ${remaining}s means no.` : 'Not done.'}</p>
+		</>
+	);
+}
+
+function ReadingCard({ card, actions }: { card: Extract<CardModel, { kind: 'reading' }>; actions: Actions }) {
+	return (
+		<>
+			<p className="eyebrow">Reading aloud · {Math.min(card.index + 1, card.total)} of {card.total}</p>
+			<h2 className="card-title">{card.title}</h2>
+			<div className="card-actions">
+				<button className="button" onClick={() => actions.say('previous paragraph')}>Back</button>
+				<button className="button primary" onClick={() => actions.say(card.paused ? 'continue reading' : 'pause reading')}>{card.paused ? 'Resume' : 'Pause'}</button>
+				<button className="button" onClick={() => actions.say('skip')}>Skip</button>
+				<button className="button" onClick={() => actions.say('stop reading')}>Stop</button>
+			</div>
+			<p className="hint">Or say “pause”, “continue reading”, “skip”, “go back” or “stop reading”.</p>
 		</>
 	);
 }

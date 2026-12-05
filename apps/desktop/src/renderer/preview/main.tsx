@@ -13,7 +13,7 @@ import '../styles/preview.css';
 
 const params = new URLSearchParams(location.search);
 const noop = () => undefined;
-const actions: Actions = { stop: noop, toggleMic: noop, toggleExpand: noop, hide: noop, answer: noop, approve: noop, consent: noop, submitText: noop, continueTask: noop, openBrowser: noop, openSettings: noop, retry: noop, say: noop };
+const actions: Actions = { stop: noop, toggleMic: noop, toggleExpand: noop, hide: noop, answer: noop, approve: noop, consent: noop, confirm: noop, submitText: noop, continueTask: noop, openBrowser: noop, openSettings: noop, retry: noop, say: noop };
 
 function task(status: Task['status'], extra: Partial<Task> = {}): Task {
 	return {

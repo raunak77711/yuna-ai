@@ -6,6 +6,8 @@ export type CardModel =
 	| { kind: 'question'; questionId: string; prompt: string; choices: string[] }
 	| { kind: 'approval'; approvalId: string; summary: Array<[string, string]>; expiresAt: number }
 	| { kind: 'consent'; consentId: string; what: 'screenshot' | 'page_text' | 'selected_text'; summary: string; expiresAt: number }
+	| { kind: 'confirm'; confirmId: string; title: string; details: Array<[string, string]>; danger: boolean; expiresAt: number }
+	| { kind: 'reading'; title: string; index: number; total: number; paused: boolean }
 	| { kind: 'working'; detail: string; done: number; total: number }
 	| { kind: 'receipt'; reference: string; outcome: string; evidence: string[] }
 	| { kind: 'problem'; title: string; message: string; actions: Array<'continue' | 'open-browser' | 'settings' | 'retry'> }

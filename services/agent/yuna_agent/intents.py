@@ -29,6 +29,16 @@ FILL = re.compile(
 )
 WHERE = re.compile(r"^(where('s| is| are| do i| can i)|show me where|how do i find|point (to|at)|find the)\b(?P<rest>.*)")
 CORRECTION = re.compile(r"^(actually|change|switch|make (it|that)|set|choose|pick|select|use|instead)\b")
+# Yuna's own voice and visibility. Separate from the task: muting her voice never cancels anything, and "stop" never
+# mutes her. "Mute the sound/volume" is the system volume (the assistant's set_volume), not these.
+SPEECH_MUTE = re.compile(
+	r"^(mute (yourself|yuna|your voice)|be quiet|quiet( please| now)?$|stop talking|stop speaking|shut up|hush|silence( please)?$"
+	r"|don'?t (talk|speak)|चुप|चुप लाग|chup|chup laga)"
+)
+SPEECH_UNMUTE = re.compile(r"^(unmute( yourself| yuna)?$|speak again|talk again|you can (talk|speak)( again| now)?|start (talking|speaking) again)")
+UI_SHADOW = re.compile(r"^(go (in|into|to) the shadows?|into the shadows?|shadows?$|become small|go small)")
+UI_HIDE = re.compile(r"^(hide( yourself| yuna)?$|invisible$|go invisible|become invisible|disappear|vanish|लुक)")
+UI_ARISE = re.compile(r"^(arise|rise|show yourself|appear|come back|come out|reveal yourself|देखा)")
 DISMISS = re.compile(r"^(dismiss|close|hide|that'?s all|thanks?( you)?|thank you)\b")
 
 # Wake phrases, checked locally on Whisper text. A greeting is required ("Hey/Eh Yuna"); bare "Yuna" is BARE_WAKE and
@@ -74,6 +84,9 @@ def classify(segment: str, *, question_pending: bool, approval_pending: bool) ->
 	text = clean(strip_wake(segment))
 	if not text:
 		return Intent("empty", text)
+	for pattern, kind in ((SPEECH_MUTE, "speech_mute"), (SPEECH_UNMUTE, "speech_unmute"), (UI_SHADOW, "ui_shadow"), (UI_HIDE, "ui_hide"), (UI_ARISE, "ui_arise")):
+		if pattern.search(text):
+			return Intent(kind, text)
 	if STOP.search(text) or STOP_NE.search(text):
 		return Intent("stop", text)
 	if PAUSE.search(text):

@@ -31,6 +31,7 @@ export class AudioManager {
 	private held: Float32Array[] = [];
 	sensitivity = 0.5;
 	outputActive = false; // Yuna is talking: require clearer speech to count as barge-in (speaker echo)
+	endOfSpeechMs = 750; // Settings → Voice: a pause this long ends what the owner is saying; shorter pauses don't
 
 	constructor(private readonly callbacks: AudioCallbacks) {}
 
@@ -156,7 +157,7 @@ export class AudioManager {
 		this.segment.push(frame);
 		this.silenceFrames = voiced ? 0 : this.silenceFrames + 1;
 		const maxMs = this.route === 'wake' ? 3500 : 15000;
-		const endSilenceMs = this.route === 'wake' ? 450 : 750;
+		const endSilenceMs = this.route === 'wake' ? 450 : Math.min(3000, Math.max(300, this.endOfSpeechMs));
 		const durationMs = this.segment.length * FRAME_MS;
 		if (this.silenceFrames * FRAME_MS >= endSilenceMs || durationMs >= maxMs) {
 			const samples = concat(this.segment);
