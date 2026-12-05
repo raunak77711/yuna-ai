@@ -1,0 +1,22 @@
+# Yuna UI preview: the real renderer components with mock data, served as a static site.
+# It is a look at the interface only: no agent, no microphone, no model calls. The live app is the Electron shell.
+FROM node:22-slim AS build
+WORKDIR /src/apps/desktop
+COPY package.json package-lock.json ./
+# --ignore-scripts: the preview needs Vite and React only, not Electron's binary download.
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY --from=brand . /src/assets/brand
+COPY . .
+RUN npx vite build
+
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY --from=build /src/apps/desktop/dist/renderer /site
+# The site root links the home page (offline: no agent behind it, so the live parts show as disconnected) and the gallery.
+RUN printf '<!doctype html><meta charset="utf-8"><title>Yuna</title><style>body{font:16px system-ui;background:#080808;color:#F5F3EE;padding:48px}a{color:#D9C7A3}</style><h1>Yuna UI preview</h1><p><a href="home.html">Home page</a>: offline, nothing here talks to an agent</p><p><a href="preview.html">Floating assistant states</a>: mock data</p>\n' > /site/index.html \
+ && useradd --uid 10003 web
+USER web
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/preview.html',timeout=2).status==200 else 1)"
+CMD ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0", "--directory", "/site"]

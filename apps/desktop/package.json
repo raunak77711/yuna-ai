@@ -1,0 +1,68 @@
+{
+  "name": "yuna-desktop",
+  "productName": "Yuna",
+  "version": "0.1.0",
+  "description": "Yuna AI — your intention is the interface. Voice-first desktop companion.",
+  "private": true,
+  "main": "dist/main/main.js",
+  "scripts": {
+    "build:main": "node scripts/build-main.mjs",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "preview": "npm run build && electron . --preview",
+    "screenshots": "npm run build && electron . --preview --capture",
+    "test": "node --test --experimental-strip-types src/main/geometry.test.ts src/main/desktop.test.ts",
+    "package": "npm run build && electron-builder --win dir --publish never"
+  },
+  "build": {
+    "appId": "ai.yuna.desktop",
+    "productName": "Yuna",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../../assets/brand",
+        "to": "brand"
+      },
+      {
+        "from": "native/winhost/bin/Release/net10.0-windows10.0.19041.0",
+        "to": "winhost",
+        "filter": [
+          "**/*",
+          "!**/*.pdb"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "../../assets/brand/yuna-mark-256.png",
+      "signAndEditExecutable": false
+    }
+  },
+  "dependencies": {
+    "lucide-react": "1.88.0",
+    "motion": "15.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}
