@@ -127,3 +127,17 @@ def test_relevant_excerpt_keeps_matching_paragraphs_in_order_within_budget():
 	assert len(excerpt) <= 600
 	short = ["One.", "Two."]
 	assert relevant_excerpt("anything", short, budget=600) == "One.\n\nTwo."  # small texts are passed whole
+
+
+def test_epub_that_unpacks_to_too_much_is_refused_before_reading():
+	buffer = io.BytesIO()
+	with zipfile.ZipFile(io.BytesIO(epub_bytes())) as source, zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as target:
+		for item in source.infolist():
+			body = source.read(item)
+			if item.filename == "OEBPS/ch1.xhtml":
+				body = b"<html><body><p>" + b"a" * (70 * 1024 * 1024) + b"</p></body></html>"  # compresses to ~70 KB
+			target.writestr(item, body, zipfile.ZIP_DEFLATED)
+	data = buffer.getvalue()
+	assert len(data) < 1024 * 1024
+	with pytest.raises(DocumentError, match="too large"):
+		parse_document("bomb.epub", data)

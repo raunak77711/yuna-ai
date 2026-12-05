@@ -1,7 +1,7 @@
 // Yuna desktop shell (Electron main process): tray, global activation, capsule + overlay windows, the trusted agent
 // connection and the managed browser. Renderers are sandboxed; every IPC message is validated here.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
 	app,
@@ -597,12 +597,14 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 // A book or document to read aloud: only reading-format files outside protected folders (paths.ts), checked here.
 function readDocument(path: string): WinHostReply {
 	try {
-		const full = resolve(path);
-		const info = statSync(full);
+		const asked = resolve(path);
+		const real = realpathSync.native(asked); // a link or junction is judged by where it really points
+		const info = statSync(real);
 		if (!info.isFile()) return { ok: false, error: "That isn't a file." };
-		const refusal = checkDocumentPath(full, info.size, pathEnv(app.getPath('home'), app.getPath('userData')));
+		const env = pathEnv(app.getPath('home'), app.getPath('userData'));
+		const refusal = checkDocumentPath(asked, info.size, env) ?? checkDocumentPath(real, info.size, env);
 		if (refusal) return { ok: false, error: refusal };
-		return { ok: true, result: { name: basename(full), size: info.size, data_b64: readFileSync(full).toString('base64') } };
+		return { ok: true, result: { name: basename(asked), size: info.size, data_b64: readFileSync(real).toString('base64') } };
 	} catch {
 		return { ok: false, error: "I couldn't open that file." };
 	}

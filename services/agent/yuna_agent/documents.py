@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from xml.etree import ElementTree
 
+MAX_UNPACKED = 60 * 1024 * 1024  # an EPUB whose contents add up to more than this is refused unread (zip bombs)
 MAX_PARAGRAPH = 1200  # a very long paragraph is split at sentence ends so speech and progress stay granular
 
 
@@ -185,6 +186,9 @@ def _safe_xml(raw: bytes) -> ElementTree.Element:
 def _epub(name: str, data: bytes) -> tuple[str, list[Chapter]]:
 	try:
 		archive = zipfile.ZipFile(io.BytesIO(data))
+		# zipfile never yields more than an entry's declared size, so the declared sizes bound what can be unpacked.
+		if sum(info.file_size for info in archive.infolist()) > MAX_UNPACKED:
+			raise DocumentError("That EPUB is too large to read.")
 		container = _safe_xml(archive.read("META-INF/container.xml"))
 		rootfile = next(el.get("full-path") for el in container.iter() if el.tag.endswith("rootfile"))
 		opf = _safe_xml(archive.read(rootfile))
