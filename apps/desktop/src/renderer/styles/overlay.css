@@ -1,0 +1,25 @@
+html, body, #root { width: 100%; height: 100%; margin: 0; background: transparent; overflow: hidden; pointer-events: none; }
+
+/* One thin outline around the real target. Arrives with a short glide, settles, never covers the control. */
+.ring {
+	position: absolute; left: 0; top: 0;
+	border-radius: 10px;
+	border: 2px solid var(--accent);
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent);
+	transition: transform var(--t-highlight) var(--ease), width var(--t-highlight) var(--ease), height var(--t-highlight) var(--ease), opacity 220ms var(--ease);
+	animation: ring-in var(--t-highlight) var(--ease) both;
+}
+.ring-focus { border-width: 1.5px; box-shadow: none; opacity: 0.85; }
+.ring-question { animation: ring-in var(--t-highlight) var(--ease) both, ring-breathe 2.4s ease-in-out 400ms 2; }
+.ring.leaving { opacity: 0; }
+@keyframes ring-in { from { opacity: 0; scale: 1.06; } }
+@keyframes ring-breathe { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 12%, transparent); } }
+
+.ring-label {
+	position: absolute; left: -2px; bottom: calc(100% + 6px);
+	max-width: 320px; padding: 3px 9px; border-radius: 7px;
+	background: var(--accent); color: var(--accent-ink);
+	font: 600 12px/1.4 var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ring-label.below { bottom: auto; top: calc(100% + 6px); }
+:root[data-motion='reduced'] .ring { transition: opacity 120ms linear; animation: none; }
