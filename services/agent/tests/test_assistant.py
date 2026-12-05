@@ -118,7 +118,7 @@ def make(tmp_path, answers, delay=0.0):
 	bridge = DesktopBridge(bus)
 	bridge.hello("test")
 	store = Store(str(tmp_path), KEY)
-	assistant = Assistant(bus, controller=None, desktop=bridge, gemini=None, store=store, browser=None)
+	assistant = Assistant(bus, controller=None, desktop=bridge, brain=None, store=store, browser=None)
 	shell = FakeShell(bus, bridge, answers, delay)
 	_, said = bus.subscribe()
 	return assistant, shell, bus, said
@@ -364,7 +364,7 @@ async def test_music_names_heard_in_nepali_are_respelled_for_youtube(tmp_path):
 		async def music_search(self, query):
 			return "Sade Pearls" if "साडे" in query else None
 
-	assistant.gemini = FakeGemini()
+	assistant.brain = FakeGemini()
 	searched = []
 
 	async def play(query, exclude=None):

@@ -6,7 +6,7 @@ tool behaves the same however it was requested. The router prefers the most dete
   2. verified external APIs (weather, currency, encyclopedia)                 -> nexus
   3. semantic accessibility (selected text, focused field)                    -> yuna-winhost UI Automation
   4. browser DOM automation (YouTube, forms)                                   -> the Yuna browser over CDP
-  5. screenshot understanding                                                  -> Gemini vision (where_is)
+  5. screenshot understanding                                                  -> local OCR, then the vision model (where_is)
 
 Rules: nothing is reported as done unless a result says so; no tool runs shell commands; nothing is sent, bought or
 deleted (Yuna drafts, the user sends); a new action of the same kind supersedes the old one, and "stop" cancels it.
@@ -88,11 +88,11 @@ class Context:
 
 
 class Assistant:
-	def __init__(self, bus, controller, desktop: DesktopBridge, gemini, store, browser) -> None:
+	def __init__(self, bus, controller, desktop: DesktopBridge, brain, store, browser) -> None:
 		self.bus = bus
 		self.controller = controller
 		self.desktop = desktop
-		self.gemini = gemini
+		self.brain = brain  # local model by default; Gemini only for jobs the owner switched on (brain.py)
 		self.store = store
 		self.youtube = YouTube(browser)
 		self.nexus = Nexus()
@@ -209,7 +209,7 @@ class Assistant:
 	# ------------------------------------------------------------------ handling an utterance without Live
 
 	async def handle(self, text: str, source: str = "voice") -> bool:
-		"""Local fast path, then Gemini's planner. Returns False if this isn't an assistant request (forms etc.)."""
+		"""Local fast path, then the planner (local model, or Gemini if switched on). Returns False if this isn't an assistant request (forms etc.)."""
 		self.context.history.append(("user", text))
 		self.context.language = detect_language(text)
 		routed = route_locally(text)
@@ -219,9 +219,9 @@ class Assistant:
 				name, args = "next_song", {"alternative": True}  # through the runner: announced, cancellable, one lane
 			await self.run_tool(name, args)
 			return True
-		if not (self.gemini and self.gemini.available):
+		if not (self.brain and self.brain.available):
 			return False
-		plan = await self.gemini.plan(text, self.planning_context(), self.tool_catalogue())
+		plan = await self.brain.plan(text, self.planning_context(), self.tool_catalogue())
 		if plan is None:
 			return False
 		if plan.get("mode") == "form":
@@ -390,8 +390,8 @@ class Assistant:
 			search = query
 			# A Nepali speaker's song and artist names come back phonetically spelled ("Seed by Pearls", "साडेको परोस").
 			spoken_nepali = self.context.language in ("ne", "mixed") or DEVANAGARI.search(query) or ROMAN_NEPALI.search(query)
-			if spoken_nepali and self.gemini and self.gemini.available:
-				search = await self.gemini.music_search(query) or query  # -> "Sade Pearls"
+			if spoken_nepali and self.brain and self.brain.available:
+				search = await self.brain.music_search(query) or query  # -> "Sade Pearls"
 			result = await self._with_browser(lambda: self.youtube.play(search))
 			query = search
 		self.context.last_music = {"query": query, "title": result.get("title", ""), "choice": result.get("choice") or {}, "skipped": []}
@@ -534,10 +534,10 @@ class Assistant:
 		selection = await self.read_selection()
 		if not selection.get("ok"):
 			return {"ok": False, "say": "Select the text first, then ask me again."}
-		if not (self.gemini and self.gemini.available):
-			return {"ok": False, "say": "Rewriting needs Gemini connected."}
+		if not (self.brain and self.brain.available):
+			return {"ok": False, "say": getattr(self.brain, "unavailable_reason", "") or "Rewriting needs a local model."}
 		async with self.busy("Rewriting"):
-			rewritten = await self.gemini.rewrite(selection["text"], instruction)
+			rewritten = await self.brain.rewrite(selection["text"], instruction)
 		if not rewritten:
 			return {"ok": False, "say": "I couldn't rewrite that just now. Your text is unchanged."}
 		await self.desktop.call("text.type", timeout=30, text=rewritten, hwnd=self.context.foreground.get("hwnd", 0))

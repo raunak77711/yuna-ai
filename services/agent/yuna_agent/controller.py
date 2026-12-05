@@ -59,13 +59,14 @@ class Superseded(Exception):
 
 
 class Controller:
-	def __init__(self, bus: EventBus, browser: BrowserSession, gate: PermissionGate, store: Store, settings: Settings, gemini=None) -> None:
+	def __init__(self, bus: EventBus, browser: BrowserSession, gate: PermissionGate, store: Store, settings: Settings, brain=None) -> None:
 		self.bus = bus
 		self.browser = browser
 		self.gate = gate
 		self.store = store
 		self.settings = settings
-		self.gemini = gemini
+		self.brain = brain  # local model by default; Gemini only for jobs the owner switched on (brain.py)
+		self.consents = None  # CloudConsent: pending "send this to Gemini?" questions
 		self.assistant = None  # set by app.py: the desktop assistant shares this controller's stop
 		self.task: Task | None = None
 		self.last_completed: Task | None = None
@@ -175,6 +176,12 @@ class Controller:
 
 	async def utterance(self, text: str, input_mode: str = "voice") -> None:
 		self._hold_until = 0.0
+		if self.consents is not None and self.consents.pending:
+			# A spoken yes/no answers the pending "send this to Gemini?" question first; anything else means no.
+			answer = intents.classify(text, question_pending=False, approval_pending=True).kind
+			self.consents.resolve_latest(answer == "approve")
+			if answer in ("approve", "deny"):
+				return
 		self._final_answer_heard = text
 		for segment in intents.segments(text):
 			task = self.task
@@ -259,6 +266,10 @@ class Controller:
 		elif kind == "answer":
 			self.say("I wasn't waiting for an answer just now.")
 
+	def _vision_ready(self) -> bool:
+		ready = getattr(self.brain, "ready", None)
+		return bool(ready and ready("vision")[0])
+
 	def _alive(self, generation: int) -> bool:
 		task = self.task
 		return task is not None and task.execution_generation == generation and task.status not in TERMINAL_STATUSES
@@ -272,6 +283,8 @@ class Controller:
 		caller = " < ".join(frame.function for frame in inspect.stack()[1:4])
 		log.info("stop requested (task %s, status %s) via %s", task.task_id if task else None, task.status if task else None, caller)
 		self._emit(EventType.clear_highlight, {})
+		if self.consents is not None:
+			self.consents.deny_all()  # nothing goes to the cloud after a stop
 		if self.assistant is not None:
 			self.assistant.cancel_all()  # desktop actions in flight (opening an app, finding a song) end here too
 		if task is None or task.status in TERMINAL_STATUSES:
@@ -981,14 +994,14 @@ class Controller:
 	async def correct(self, intent: intents.Intent) -> None:
 		task = self.task
 		if task is None or task.kind != "form_fill" or task.status in (TaskStatus.completed, TaskStatus.cancelled):
-			if self.gemini and self.gemini.available:
+			if self.brain and self.brain.available:
 				await self.open_request(intent.text, task)
 			else:
 				self.say("There's no form in progress to change.")
 			return
 		resolved = self._resolve_correction(intent.slots)
-		if resolved is None and self.gemini and self.gemini.available:
-			resolved = await self.gemini.resolve_correction(intent.text, list(task.fields.values()))
+		if resolved is None and self.brain and self.brain.available:
+			resolved = await self.brain.resolve_correction(intent.text, list(task.fields.values()))
 		if resolved is None:
 			self.say("I couldn't tell which field you meant. Which one should I change?")
 			return
@@ -1115,17 +1128,17 @@ class Controller:
 				)
 				self.say(f"It's here: “{found['text']}”.", "result")
 				return
-		if self.gemini and self.gemini.available:
-			# Native apps: the shell captures the original window (Yuna's own overlay is excluded) and we ask Gemini.
+		if self._vision_ready():
+			# Native apps: the shell captures the original window (Yuna's own overlay is excluded) for the vision model.
 			self._emit(EventType.notice, {"kind": "need_screen", "query": query})
 			return
-		self.say(f"I couldn't find “{query}” on this page. Finding things in other apps needs Gemini connected.")
+		self.say(f"I couldn't find “{query}” on this page. Finding things in other apps needs a vision model: choose one in Settings → AI.")
 
 	async def locate_on_screen(self, query: str, image_png: bytes, display: dict) -> None:
-		if not (self.gemini and self.gemini.available):
+		if not self._vision_ready():
 			return
 		async with self.busy("Looking at your screen"):
-			box = await self.gemini.locate(image_png, query)
+			box = await self.brain.locate(image_png, query)
 		if not box or box.get("confidence", 0) < 0.6:
 			self.say(f"I can't see “{query}” clearly on screen, so I won't guess.")
 			return
@@ -1133,10 +1146,9 @@ class Controller:
 		self.say(f"Here's {box.get('label', query)}.", "result")
 
 	async def open_request(self, text: str, task: Task | None) -> None:
-		if not (self.gemini and self.gemini.available):
-			self.say(
-				"I can't answer that yet because Gemini isn't connected. I can fill a form, find something on the page, or follow your corrections."
-			)
+		if not (self.brain and self.brain.available):
+			reason = getattr(self.brain, "unavailable_reason", "") or "No reasoning model is set up yet."
+			self.say(f"{reason} Meanwhile I can fill a form, find something on the page, or follow your corrections.")
 			return
 		context = ""
 		target = self._selected_target
@@ -1145,7 +1157,7 @@ class Controller:
 				observation = await self.browser.observe(target["targetId"])
 				context = f"Page: {observation.title} — {observation.heading}. Errors shown: {'; '.join(observation.errors) or 'none'}."
 		async with self.busy("Thinking"):
-			reply = await self.gemini.answer(text, context, self.describe_status())
+			reply = await self.brain.answer(text, context, self.describe_status())
 		self.say(reply, "result")
 
 

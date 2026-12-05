@@ -15,13 +15,14 @@ Rules, enforced here rather than by any model:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from .contracts import TaskField
+from .contracts import EventType, TaskField, new_id
 from .ollama import ProviderError
 from .prompts import Correction, Plan, ScreenBox, answer_prompt, correction_prompt, locate_prompt, plan_prompt, rewrite_prompt
 
@@ -259,3 +260,49 @@ class Brain:
 		if self.allows_cloud("voice"):
 			return await self.gemini.transcribe(wav, vocabulary, models)
 		return None
+
+
+class CloudConsent:
+	"""One question per transfer: "Send a screenshot to Gemini?" Answered by the card's buttons (`cloud_consent` command)
+	or by a spoken yes/no. No answer within `ttl_s`, Stop, or a closed session all mean no."""
+
+	def __init__(self, bus, ttl_s: float = 60) -> None:
+		self.bus = bus
+		self.ttl_s = ttl_s
+		self._pending: dict[str, asyncio.Future] = {}
+
+	@property
+	def pending(self) -> bool:
+		return bool(self._pending)
+
+	async def ask(self, kind: str, summary: str) -> bool:
+		consent_id = new_id("consent")
+		future: asyncio.Future = asyncio.get_running_loop().create_future()
+		self._pending[consent_id] = future
+		self.bus.emit(EventType.cloud_consent, {"consent_id": consent_id, "kind": kind, "summary": summary, "state": "pending", "ttl_s": self.ttl_s}, source="assistant")
+		self.bus.emit(EventType.say, {"text": f"{summary}?", "kind": "approval"}, source="assistant")
+		try:
+			granted = bool(await asyncio.wait_for(future, self.ttl_s))
+		except (asyncio.TimeoutError, asyncio.CancelledError):
+			granted = False
+		finally:
+			self._pending.pop(consent_id, None)
+		self.bus.emit(EventType.cloud_consent, {"consent_id": consent_id, "kind": kind, "state": "granted" if granted else "denied"}, source="assistant")
+		log.info("cloud consent %s for %s: %s", consent_id, kind, "granted" if granted else "denied")
+		return granted
+
+	def resolve(self, consent_id: str, approve: bool) -> bool:
+		future = self._pending.get(consent_id)
+		if future is None or future.done():
+			return False
+		future.set_result(bool(approve))
+		return True
+
+	def resolve_latest(self, approve: bool) -> bool:
+		if not self._pending:
+			return False
+		return self.resolve(list(self._pending)[-1], approve)
+
+	def deny_all(self) -> None:
+		for consent_id in list(self._pending):
+			self.resolve(consent_id, False)

@@ -13,10 +13,11 @@ import time
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from . import intents
+from .brain import MODEL_NAME, Brain, CloudConsent
 from .assistant import OTHER_SCRIPT, Assistant, needs_second_opinion, route_locally
 from .browser.session import BrowserSession
 from .config import settings
@@ -26,6 +27,7 @@ from .desktop import DesktopBridge
 from .events import EventBus
 from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
+from .ollama import OllamaProvider, ProviderError
 from .permissions import PermissionGate
 from .store import Store
 
@@ -41,9 +43,12 @@ browser = BrowserSession(settings.browser_cdp_host, settings.browser_cdp_port)
 gate = PermissionGate(settings.allowed_domains)
 store = Store(settings.data_dir, __import__("os").environ.get("YUNA_DATA_KEY", ""))
 gemini = Gemini(settings)
-controller = Controller(bus, browser, gate, store, settings, gemini)
+consents = CloudConsent(bus)
+brain = Brain(settings, store, OllamaProvider(settings.ollama_url, settings.ollama_timeout_s), gemini, consent=consents.ask)
+controller = Controller(bus, browser, gate, store, settings, brain)
+controller.consents = consents
 desktop = DesktopBridge(bus)
-assistant = Assistant(bus, controller, desktop, gemini, store, browser)
+assistant = Assistant(bus, controller, desktop, brain, store, browser)
 controller.assistant = assistant
 stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
 started_at = time.time()
@@ -61,7 +66,9 @@ def spawn(coroutine) -> None:
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
 	store.seed_demo_profile_if_empty()
-	spawn(gemini.startup_check())
+	if brain.config()["mode"] == "hybrid":
+		spawn(gemini.startup_check())  # Local only never contacts Google, not even to check a key
+	spawn(_watch_models())
 	yield
 	await browser.close()
 	await stt_client.aclose()
@@ -106,10 +113,93 @@ async def diagnostics():
 		"stt": stt,
 		"allowed_domains": settings.allowed_domains,
 		"data_encryption": bool(store._aes),
-		"mode": "gemini" if gemini.available else "local",
+		"mode": brain.config()["mode"],
+		"ai": brain.status,
 		"desktop": {"connected": desktop.available, "winhost": desktop.version or None, "tools": len(assistant.tools)},
 		"live_voice": settings.gemini_live_voice,
 	}
+
+
+async def _watch_models() -> None:
+	"""Keep per-job readiness current (Ollama started later, a model downloaded or removed) and tell the shell."""
+	last = None
+	while True:
+		with contextlib.suppress(Exception):
+			await brain.refresh()
+			snapshot = json.dumps(brain.status, sort_keys=True)
+			if snapshot != last:
+				last = snapshot
+				bus.emit(EventType.ai_status, brain.status, source="system")
+		await asyncio.sleep(30)
+
+
+@app.get("/v1/ai/status")
+async def ai_status():
+	return await brain.refresh()
+
+
+@app.get("/v1/ai/models")
+async def ai_models():
+	return await brain.ollama.status()
+
+
+@app.put("/v1/ai/config")
+async def ai_config(request: Request):
+	try:
+		config = await brain.set_config(dict(await request.json()))
+	except (ValueError, TypeError) as error:
+		raise HTTPException(400, str(error)) from error
+	if config["mode"] == "hybrid" and not gemini.status.get("checked"):
+		spawn(gemini.startup_check())
+	bus.emit(EventType.ai_status, brain.status, source="system")
+	return brain.status
+
+
+def _model_name(body: dict) -> str:
+	name = str(body.get("model", ""))
+	if not MODEL_NAME.match(name):
+		raise HTTPException(400, "invalid model name")
+	return name
+
+
+@app.post("/v1/ai/models/pull")
+async def ai_pull(request: Request):
+	"""Download a model. Only the Download button in Settings calls this; nothing downloads by itself."""
+	model = _model_name(await request.json())
+	log.info("model download requested by the owner: %s", model)
+
+	async def progress():
+		try:
+			async for event in brain.ollama.pull(model):
+				yield json.dumps(event) + "\n"
+		except ProviderError as error:
+			yield json.dumps({"status": "error", "error": str(error)}) + "\n"
+		with contextlib.suppress(Exception):
+			await brain.refresh()
+			bus.emit(EventType.ai_status, brain.status, source="system")
+
+	return StreamingResponse(progress(), media_type="application/x-ndjson")
+
+
+@app.post("/v1/ai/models/unload")
+async def ai_unload(request: Request):
+	try:
+		await brain.ollama.unload(_model_name(await request.json()))
+	except ProviderError as error:
+		raise HTTPException(503, str(error)) from error
+	return {"ok": True}
+
+
+@app.delete("/v1/ai/models/{name:path}")
+async def ai_delete(name: str):
+	if not MODEL_NAME.match(name):
+		raise HTTPException(400, "invalid model name")
+	try:
+		await brain.ollama.delete(name)
+	except ProviderError as error:
+		raise HTTPException(503, str(error)) from error
+	await brain.refresh()
+	return {"ok": True}
 
 
 @app.get("/v1/nexus")
@@ -205,8 +295,8 @@ async def voice_ptt(request: Request, verbatim: bool = False):
 	if not body or len(body) > 8_000_000:
 		raise HTTPException(400, "audio missing or too large")
 	vocabulary = [a["name"] for a in assistant._apps[:30]]
-	transcript = await gemini.transcribe(body, vocabulary) if gemini.available else None
-	if transcript and transcript.get("text") and needs_second_opinion(transcript["text"], assistant.context.foreground.get("editable", False)):
+	transcript = await brain.transcribe(body, vocabulary)  # None unless the voice job is switched on for Gemini
+	if transcript and brain.allows_cloud("voice") and transcript.get("text") and needs_second_opinion(transcript["text"], assistant.context.foreground.get("editable", False)):
 		# Measured on Nepali and mixed clips: the fast recogniser is exact for dictation but can return another script
 		# (Bengali) or mishear a loanword ("भोल्युम" -> "भोलि") in short commands, where the general model is right.
 		second = await gemini.transcribe(body, vocabulary, models=[gemini.reasoning_model])
@@ -229,12 +319,12 @@ async def voice_ptt(request: Request, verbatim: bool = False):
 	bus.emit(EventType.transcript, {"role": "user", "text": text, "final": True}, source="stt")
 	mode = "assistant"
 	starts_like_command = bool(intents.WAKE.match(text) or intents.BARE_WAKE.match(text) or intents.STOP.search(intents.clean(text)) or intents.STOP_NE.search(intents.clean(text)))
-	if foreground.get("editable") and not starts_like_command and gemini.available:
+	if foreground.get("editable") and not starts_like_command and brain.available:
 		if verbatim:
 			mode = "dictation"
 			spawn(assistant.run_tool("type_text", {"text": text}))
 		else:
-			plan = await gemini.plan(text, assistant.planning_context(), assistant.tool_catalogue(), push_to_talk=True)
+			plan = await brain.plan(text, assistant.planning_context(), assistant.tool_catalogue(), push_to_talk=True)
 			mode = (plan or {}).get("mode", "assistant")
 			if plan is None:
 				# Planning failed: held-to-talk into a text field with no command words is dictation. Type exactly what
@@ -367,7 +457,8 @@ async def websocket(socket: WebSocket):
 	bus.emit(
 		EventType.hello,
 		{
-			"mode": "gemini" if gemini.available else "local",
+			"mode": brain.config()["mode"],
+			"ai": brain.status,
 			"gemini": gemini.status,
 			"task": controller.task.model_dump(mode="json") if controller.task else None,
 		},
@@ -391,8 +482,12 @@ async def websocket(socket: WebSocket):
 			elif command.type == "desktop_hello":
 				said_hello = True
 				desktop.hello(command.text or "unknown")
+			elif command.type == "cloud_consent":
+				consents.resolve(command.consent_id or "", bool(command.approve))
 			elif command.type == "live_start":
-				if live is None:
+				if not brain.allows_cloud("voice"):
+					bus.emit(EventType.live_state, {"state": "unavailable", "detail": "Voice conversation with Gemini is off. Yuna listens with local Whisper."}, source="system")
+				elif live is None:
 					live = LiveBridge(gemini, controller, assistant)
 					live_session = live
 					try:

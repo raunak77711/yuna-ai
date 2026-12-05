@@ -1,0 +1,188 @@
+"""The agent's AI surface: settings routes, local-mode wiring and the per-transfer cloud consent."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fakes import FakeBrowser
+from yuna_agent import app as agent_app
+from yuna_agent.assistant import Assistant
+from yuna_agent.brain import CloudConsent
+from yuna_agent.config import Settings
+from yuna_agent.contracts import ClientCommand, EventType
+from yuna_agent.controller import Controller
+from yuna_agent.desktop import DesktopBridge
+from yuna_agent.events import EventBus
+from yuna_agent.permissions import PermissionGate
+from yuna_agent.store import Store
+
+AUTH = {"Authorization": "Bearer test-token"}
+
+
+class FakeOllama:
+	def __init__(self):
+		self.pulled: list[str] = []
+
+	async def status(self):
+		return {"ok": True, "version": "t", "installed": ["qwen3:8b"], "sizes": {"qwen3:8b": 5}, "loaded": [], "detail": ""}
+
+	async def pull(self, model):
+		self.pulled.append(model)
+		for event in ({"status": "pulling manifest"}, {"status": "downloading", "total": 10, "completed": 5}, {"status": "success"}):
+			yield event
+
+	async def unload(self, model):
+		self.unloaded = model
+
+	async def delete(self, model):
+		self.deleted = model
+
+
+@pytest.fixture
+def client(monkeypatch):
+	fake = FakeOllama()
+	monkeypatch.setattr(agent_app.brain, "ollama", fake)
+	agent_app.store.set_ai_config({})
+	return TestClient(agent_app.app, base_url="http://127.0.0.1:8765"), fake
+
+
+def test_ai_status_route_requires_token(client):
+	http, _ = client
+	assert http.get("/v1/ai/status").status_code == 401
+	status = http.get("/v1/ai/status", headers=AUTH).json()
+	assert status["mode"] == "local" and "roles" in status
+
+
+def test_ai_config_roundtrip(client):
+	http, _ = client
+	reply = http.put("/v1/ai/config", headers=AUTH, json={"mode": "hybrid", "gemini_roles": ["main"], "models": {"main": "qwen3:8b"}})
+	assert reply.status_code == 200
+	status = http.get("/v1/ai/status", headers=AUTH).json()
+	assert status["mode"] == "hybrid" and status["gemini_roles"] == ["main"] and status["models"]["main"] == "qwen3:8b"
+	assert http.get("/v1/diagnostics", headers=AUTH).json()["mode"] == "hybrid"
+
+
+def test_ai_config_rejects_bad_values(client):
+	http, _ = client
+	assert http.put("/v1/ai/config", headers=AUTH, json={"mode": "cloud"}).status_code == 400
+	assert http.put("/v1/ai/config", headers=AUTH, json={"models": {"main": "x; rm"}}).status_code == 400
+
+
+def test_pull_route_streams_progress(client):
+	http, fake = client
+	reply = http.post("/v1/ai/models/pull", headers=AUTH, json={"model": "qwen3:8b"})
+	lines = [line for line in reply.text.splitlines() if line]
+	assert reply.status_code == 200 and fake.pulled == ["qwen3:8b"]
+	assert '"success"' in lines[-1]
+	assert http.post("/v1/ai/models/pull", headers=AUTH, json={"model": "bad name!"}).status_code == 400
+
+
+def test_models_route_lists_installed(client):
+	http, _ = client
+	models = http.get("/v1/ai/models", headers=AUTH).json()
+	assert models["installed"] == ["qwen3:8b"]
+
+
+class FakeBrain:
+	available = True
+	unavailable_reason = ""
+
+	def __init__(self):
+		self.calls: list[str] = []
+
+	async def plan(self, utterance, context, catalogue, push_to_talk=False):
+		self.calls.append("plan")
+		return {"mode": "conversation", "steps": [], "reply": "Local reply."}
+
+	async def rewrite(self, text, instruction):
+		self.calls.append("rewrite")
+		return "Rewritten locally."
+
+	async def answer(self, question, page_context, task_status):
+		self.calls.append("answer")
+		return "Local answer."
+
+
+async def test_assistant_plans_with_the_brain(tmp_path):
+	bus = EventBus()
+	brain = FakeBrain()
+	assistant = Assistant(bus, controller=None, desktop=DesktopBridge(bus), brain=brain, store=Store(str(tmp_path), ""), browser=None)
+	_, queue = bus.subscribe()
+	assert await assistant.handle("tell me something interesting about owls") is True
+	assert brain.calls == ["plan"]
+	said = []
+	while not queue.empty():
+		event = queue.get_nowait()
+		if event.event_type == EventType.say:
+			said.append(event.payload["text"])
+	assert said == ["Local reply."]
+
+
+async def test_open_request_local_mode_uses_brain(tmp_path):
+	bus = EventBus()
+	settings = Settings(local_token="t", allowed_domains=["localhost"], data_dir=str(tmp_path))
+	brain = FakeBrain()
+	controller = Controller(bus, FakeBrowser([[]]), PermissionGate(["localhost"]), Store(str(tmp_path), ""), settings, brain)
+	_, queue = bus.subscribe()
+	await controller.open_request("why is the sky blue?", None)
+	said = []
+	while not queue.empty():
+		event = queue.get_nowait()
+		if event.event_type == EventType.say:
+			said.append(event.payload["text"])
+	assert brain.calls == ["answer"] and said[-1] == "Local answer."
+
+
+async def test_open_request_says_why_when_no_local_model(tmp_path):
+	bus = EventBus()
+	settings = Settings(local_token="t", allowed_domains=["localhost"], data_dir=str(tmp_path))
+	brain = FakeBrain()
+	brain.available = False
+	brain.unavailable_reason = "The local model qwen3:8b isn't downloaded yet. Download it in Settings → AI."
+	controller = Controller(bus, FakeBrowser([[]]), PermissionGate(["localhost"]), Store(str(tmp_path), ""), settings, brain)
+	_, queue = bus.subscribe()
+	await controller.open_request("why is the sky blue?", None)
+	said = []
+	while not queue.empty():
+		event = queue.get_nowait()
+		if event.event_type == EventType.say:
+			said.append(event.payload["text"])
+	assert brain.calls == [] and "isn't downloaded" in said[-1] and "Gemini" not in said[-1]
+
+
+async def test_cloud_consent_button_and_timeout():
+	bus = EventBus()
+	consent = CloudConsent(bus, ttl_s=0.2)
+	_, queue = bus.subscribe()
+	asking = asyncio.create_task(consent.ask("screenshot", "Send a screenshot to Gemini?"))
+	await asyncio.sleep(0.01)
+	event = next(e for e in iter_events(queue) if e.event_type == EventType.cloud_consent)
+	assert consent.resolve(event.payload["consent_id"], True) is True
+	assert await asking is True
+	assert await consent.ask("page_text", "Send page text?") is False  # nobody answered: no
+
+
+async def test_cloud_consent_spoken_yes_resolves(tmp_path):
+	bus = EventBus()
+	settings = Settings(local_token="t", allowed_domains=["localhost"], data_dir=str(tmp_path))
+	controller = Controller(bus, FakeBrowser([[]]), PermissionGate(["localhost"]), Store(str(tmp_path), ""), settings, FakeBrain())
+	controller.consents = CloudConsent(bus, ttl_s=2)
+	asking = asyncio.create_task(controller.consents.ask("screenshot", "Send a screenshot to Gemini?"))
+	await asyncio.sleep(0.01)
+	await controller.utterance("yes", "voice")
+	assert await asking is True
+	asking = asyncio.create_task(controller.consents.ask("screenshot", "Send a screenshot to Gemini?"))
+	await asyncio.sleep(0.01)
+	await controller.stop()
+	assert await asking is False  # stop answers every pending question with no
+
+
+def test_cloud_consent_command_is_accepted():
+	command = ClientCommand.model_validate({"type": "cloud_consent", "consent_id": "consent_1", "approve": True})
+	assert command.consent_id == "consent_1"
+
+
+def iter_events(queue):
+	while not queue.empty():
+		yield queue.get_nowait()
