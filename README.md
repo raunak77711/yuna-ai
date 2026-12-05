@@ -84,12 +84,6 @@ With a text box focused, push-to-talk **types** your words there instead (filler
 </tr>
 </table>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/assistant-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/assistant-light.png" />
-  <img src="docs/media/assistant-dark.png" width="100%" alt="Four assistant states side by side: listening, asking a question, ready to submit, and a confirmed receipt" />
-</picture>
-
 <br/>
 
 ## What Yuna can do
