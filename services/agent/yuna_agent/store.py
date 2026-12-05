@@ -53,6 +53,7 @@ class Store:
 			CREATE TABLE IF NOT EXISTS activity (activity_id TEXT PRIMARY KEY, task_id TEXT, kind TEXT, status TEXT,
 				summary TEXT, evidence TEXT, at INTEGER);
 			CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value BLOB, source TEXT, updated_at INTEGER);
+			CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
 			"""
 		)
 		self._aes = AESGCM(base64.urlsafe_b64decode(key_b64)) if key_b64 else None
@@ -175,6 +176,17 @@ class Store:
 	def delete_preference(self, key: str) -> None:
 		with self._lock, self._db:
 			self._db.execute("DELETE FROM preferences WHERE key=?", (key,))
+
+	# ---- app settings (Yuna's own configuration, e.g. which AI provider handles which job; not personal memory) ----
+
+	def ai_config(self) -> dict:
+		with self._lock:
+			row = self._db.execute("SELECT value FROM app_settings WHERE key='ai_config'").fetchone()
+		return json.loads(row[0]) if row else {}
+
+	def set_ai_config(self, config: dict) -> None:
+		with self._lock, self._db:
+			self._db.execute("INSERT OR REPLACE INTO app_settings VALUES ('ai_config',?,?)", (json.dumps(config), now_ms()))
 
 	def export_all(self) -> dict:
 		return {"profile": self.profile(), "preferences": self.preferences(), "workflows": self.workflows(), "activity": self.activity(1000)}

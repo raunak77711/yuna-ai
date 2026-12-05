@@ -1,0 +1,261 @@
+"""Which provider handles each reasoning job.
+
+Jobs ("roles"): main (planning, choosing tools, answers, rewriting), fast (form corrections), vision (finding things in a
+screenshot), embedding (configured for the memory phase, not used yet) and voice (Gemini Live and Gemini
+transcription: cloud-only, so it is either on Gemini or off, and local Whisper is used).
+
+Rules, enforced here rather than by any model:
+- Local only (the default): every job runs on Ollama on this PC. Gemini is never called, not even when the local model
+  fails or isn't downloaded.
+- Hybrid: Gemini handles only the jobs the owner switched on. Switching a job on is consent for that job, except for
+  private content: a screenshot, or page text inside a question, is sent only after `consent` returns True for that
+  one transfer (no handler, "no" or no answer = nothing is sent).
+- No fallback in either direction. A failed call says it failed.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from .contracts import TaskField
+from .ollama import ProviderError
+from .prompts import Correction, Plan, ScreenBox, answer_prompt, correction_prompt, locate_prompt, plan_prompt, rewrite_prompt
+
+log = logging.getLogger("yuna.brain")
+
+ROLES = ("main", "fast", "vision", "embedding")
+CLOUD_ROLES = ("main", "fast", "vision", "voice")  # voice: Gemini Live and Gemini transcription; no local model
+MODES = ("local", "hybrid")
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
+ROLE_LABELS = {"main": "reasoning", "fast": "quick decisions", "vision": "screen understanding", "embedding": "memory search", "voice": "voice conversation"}
+
+Consent = Callable[[str, str], Awaitable[bool]]
+
+
+class Brain:
+	def __init__(self, settings, store, ollama, gemini, consent: Consent | None = None) -> None:
+		self.settings = settings
+		self.store = store
+		self.ollama = ollama
+		self.gemini = gemini
+		self.consent = consent
+		self.last_provenance: dict[str, Any] = {}
+		self._ollama_status: dict[str, Any] = {"ok": False, "installed": [], "loaded": [], "detail": "Not checked yet."}
+
+	# ------------------------------------------------------------------ configuration
+
+	def config(self) -> dict:
+		saved = {}
+		try:
+			saved = self.store.ai_config()
+		except Exception:  # noqa: BLE001 - a broken settings row must not take reasoning down
+			log.warning("ai config unreadable; using defaults")
+		s = self.settings
+		models = {"main": s.model_main, "fast": s.model_fast, "vision": s.model_vision, "embedding": s.model_embedding}
+		models.update({role: name for role, name in (saved.get("models") or {}).items() if role in ROLES})
+		mode = saved.get("mode") or (s.ai_mode if s.ai_mode in MODES else "local")
+		return {"mode": mode, "models": models, "gemini_roles": [r for r in saved.get("gemini_roles", []) if r in CLOUD_ROLES]}
+
+	async def set_config(self, patch: dict) -> dict:
+		current = self.config()
+		if "mode" in patch:
+			if patch["mode"] not in MODES:
+				raise ValueError("mode must be local or hybrid")
+			current["mode"] = patch["mode"]
+		if "gemini_roles" in patch:
+			roles = list(patch["gemini_roles"])
+			if any(role not in CLOUD_ROLES for role in roles):
+				raise ValueError(f"Gemini can only be enabled for {', '.join(CLOUD_ROLES)}")
+			current["gemini_roles"] = sorted(set(roles))
+		for role, name in (patch.get("models") or {}).items():
+			if role not in ROLES or (name and not MODEL_NAME.match(name)):
+				raise ValueError(f"invalid model for {role}")
+			current["models"][role] = name
+		self.store.set_ai_config(current)
+		log.info("ai config: mode=%s gemini_roles=%s models=%s", current["mode"], current["gemini_roles"], current["models"])
+		await self.refresh()
+		return current
+
+	async def refresh(self) -> dict:
+		self._ollama_status = await self.ollama.status()
+		return self.status
+
+	# ------------------------------------------------------------------ routing
+
+	def provider_for(self, role: str) -> str:
+		config = self.config()
+		if config["mode"] == "hybrid" and role in config["gemini_roles"]:
+			return "gemini"
+		return "local"
+
+	def model_for(self, role: str) -> str:
+		models = self.config()["models"]
+		if role == "fast":
+			return models.get("fast") or models.get("main", "")
+		return models.get(role, "")
+
+	def _installed(self, model: str) -> bool:
+		names = set(self._ollama_status.get("installed", []))
+		return model in names or f"{model}:latest" in names
+
+	def ready(self, role: str) -> tuple[bool, str]:
+		if self.provider_for(role) == "gemini":
+			if self.gemini and self.gemini.available:
+				return True, ""
+			return False, "Gemini is switched on for this job but isn't connected."
+		model = self.model_for(role)
+		if not model:
+			return False, f"Choose a local model for {ROLE_LABELS[role]} in Settings → AI."
+		if not self._ollama_status.get("ok"):
+			return False, "The local model server (Ollama) isn't running."
+		if not self._installed(model):
+			return False, f"The local model {model} isn't downloaded yet. Download it in Settings → AI."
+		return True, ""
+
+	@property
+	def available(self) -> bool:
+		return self.ready("main")[0]
+
+	@property
+	def unavailable_reason(self) -> str:
+		return self.ready("main")[1]
+
+	def allows_cloud(self, role: str) -> bool:
+		return self.provider_for(role) == "gemini" and bool(self.gemini and self.gemini.available)
+
+	@property
+	def status(self) -> dict:
+		config = self.config()
+		roles = {}
+		for role in ROLES:
+			ok, detail = self.ready(role)
+			provider = self.provider_for(role)
+			roles[role] = {
+				"provider": provider,
+				"model": (getattr(self.gemini, "reasoning_model", "") or "gemini") if provider == "gemini" else self.model_for(role),
+				"ready": ok,
+				"detail": detail,
+			}
+		roles["voice"] = {"provider": "gemini" if self.allows_cloud("voice") else "local", "model": "Gemini Live" if self.allows_cloud("voice") else "Whisper (local)", "ready": True, "detail": ""}
+		return {"mode": config["mode"], "gemini_roles": config["gemini_roles"], "models": config["models"], "roles": roles, "ollama": self._ollama_status}
+
+	def _record(self, role: str, started: float) -> None:
+		provider = self.provider_for(role)
+		model = (getattr(self.gemini, "reasoning_model", "") or "gemini") if provider == "gemini" else self.model_for(role)
+		self.last_provenance = {"provider": provider, "model": model, "role": role, "ms": round((time.perf_counter() - started) * 1000)}
+
+	async def _consented(self, kind: str, summary: str) -> bool:
+		if self.consent is None:
+			return False
+		try:
+			return bool(await self.consent(kind, summary))
+		except Exception:  # noqa: BLE001 - a failed or cancelled question is a no
+			return False
+
+	# ------------------------------------------------------------------ jobs (same names as the Gemini class)
+
+	async def plan(self, utterance: str, context: str, catalogue: str, push_to_talk: bool = False) -> dict | None:
+		started = time.perf_counter()
+		if self.provider_for("main") == "gemini":
+			result = await self.gemini.plan(utterance, context, catalogue, push_to_talk=push_to_talk) if self.gemini.available else None
+			self._record("main", started)
+			return result
+		if not self.ready("main")[0]:
+			return None
+		try:
+			result = await self.ollama.structured(self.model_for("main"), plan_prompt(utterance, context, catalogue, push_to_talk), Plan)
+		except ProviderError as error:
+			log.warning("local plan failed: %s", error)
+			return None
+		self._record("main", started)
+		return result.model_dump() if isinstance(result, Plan) else None
+
+	async def answer(self, question: str, page_context: str, task_status: str) -> str:
+		started = time.perf_counter()
+		if self.provider_for("main") == "gemini":
+			if not self.gemini.available:
+				return "Gemini is switched on for answers but isn't connected."
+			if page_context and not await self._consented("page_text", f"Send what's on this page to Gemini to answer: {question[:80]}"):
+				return "OK, I didn't send the page to Gemini."
+			reply = await self.gemini.answer(question, page_context, task_status)
+			self._record("main", started)
+			return reply
+		ok, reason = self.ready("main")
+		if not ok:
+			return reason
+		try:
+			reply = await self.ollama.text(self.model_for("main"), answer_prompt(question, page_context, task_status), max_tokens=400, temperature=0.3)
+		except ProviderError as error:
+			return f"The local model couldn't answer: {error}"
+		self._record("main", started)
+		return reply or "I don't have an answer for that."
+
+	async def rewrite(self, text: str, instruction: str) -> str:
+		started = time.perf_counter()
+		if self.provider_for("main") == "gemini":
+			result = await self.gemini.rewrite(text, instruction) if self.gemini.available else ""
+			self._record("main", started)
+			return result
+		if not self.ready("main")[0]:
+			return ""
+		try:
+			result = await self.ollama.text(self.model_for("main"), rewrite_prompt(text, instruction), max_tokens=2000, temperature=0.3)
+		except ProviderError as error:
+			log.warning("local rewrite failed: %s", error)
+			return ""
+		self._record("main", started)
+		return result
+
+	async def resolve_correction(self, utterance: str, fields: list[TaskField]) -> tuple[str, str] | None:
+		started = time.perf_counter()
+		if self.provider_for("fast") == "gemini":
+			result = await self.gemini.resolve_correction(utterance, fields) if self.gemini.available else None
+			self._record("fast", started)
+			return result
+		if not self.ready("fast")[0]:
+			return None
+		try:
+			result = await self.ollama.structured(self.model_for("fast"), correction_prompt(utterance, fields), Correction)
+		except ProviderError as error:
+			log.warning("local correction failed: %s", error)
+			return None
+		self._record("fast", started)
+		if not isinstance(result, Correction) or not result.confident:
+			return None
+		return result.field_label, result.value
+
+	async def locate(self, image_png: bytes, query: str) -> dict | None:
+		started = time.perf_counter()
+		if self.provider_for("vision") == "gemini":
+			if not self.gemini.available or not await self._consented("screenshot", f"Send a screenshot to Gemini to find “{query[:60]}”"):
+				return None
+			result = await self.gemini.locate(image_png, query)
+			self._record("vision", started)
+			return result
+		if not self.ready("vision")[0]:
+			return None
+		try:
+			result = await self.ollama.structured(self.model_for("vision"), locate_prompt(query), ScreenBox, images=[image_png])
+		except ProviderError as error:
+			log.warning("local locate failed: %s", error)
+			return None
+		self._record("vision", started)
+		if not isinstance(result, ScreenBox) or not result.found or len(result.box_2d) != 4:
+			return None
+		return result.model_dump()
+
+	async def music_search(self, query: str) -> str | None:
+		"""Nepali song-name respelling is a Gemini-only helper; locally the query is used as heard."""
+		if self.provider_for("main") == "gemini" and self.gemini.available:
+			return await self.gemini.music_search(query)
+		return None
+
+	async def transcribe(self, wav: bytes, vocabulary: list[str] | None = None, models: list[str] | None = None) -> dict | None:
+		"""Audio goes to Gemini only when the voice job is switched on for it; local Whisper is used otherwise."""
+		if self.allows_cloud("voice"):
+			return await self.gemini.transcribe(wav, vocabulary, models)
+		return None

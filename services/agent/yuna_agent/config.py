@@ -58,6 +58,17 @@ class Settings:
 	allowed_domains: list[str] = field(
 		default_factory=lambda: _env_list("YUNA_ALLOWED_DOMAINS", "localhost,127.0.0.1,host.docker.internal")
 	)
+	# Reasoning: "local" (default; no AI request leaves this PC) or "hybrid" (Gemini only for jobs switched on in Settings).
+	# Settings saved from the app override these defaults at runtime.
+	ai_mode: str = field(default_factory=lambda: _env("YUNA_AI_MODE", "local").lower())
+	# Ollama runs natively on the Windows host (GPU); from inside this container the host is host.docker.internal.
+	ollama_url: str = field(default_factory=lambda: _env("OLLAMA_URL", "http://host.docker.internal:11434"))
+	ollama_timeout_s: float = field(default_factory=lambda: float(_env("OLLAMA_TIMEOUT_SECONDS", "60")))
+	# Local model per job. Empty = not chosen yet (Settings → AI shows the choices; nothing downloads by itself).
+	model_main: str = field(default_factory=lambda: _env("YUNA_MODEL_MAIN"))
+	model_fast: str = field(default_factory=lambda: _env("YUNA_MODEL_FAST"))
+	model_vision: str = field(default_factory=lambda: _env("YUNA_MODEL_VISION"))
+	model_embedding: str = field(default_factory=lambda: _env("YUNA_MODEL_EMBEDDING"))
 	stt_url: str = field(default_factory=lambda: _env("YUNA_STT_URL", "http://stt:8790"))
 	data_dir: str = field(default_factory=lambda: _env("YUNA_DATA_DIR", "/data"))
 	approval_ttl_seconds: int = field(default_factory=lambda: int(_env("YUNA_APPROVAL_TTL_SECONDS", "120")))
