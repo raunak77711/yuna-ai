@@ -1,0 +1,422 @@
+"""HTTP + WebSocket surface of the agent service. Bound to loopback by docker-compose; every route but /health needs
+the local token, and requests from web pages (an Origin header) or with a foreign Host header are refused."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import json
+import logging
+import re
+import time
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+
+from . import intents
+from .assistant import OTHER_SCRIPT, Assistant, needs_second_opinion, route_locally
+from .browser.session import BrowserSession
+from .config import settings
+from .contracts import ClientCommand, EventType
+from .controller import Controller
+from .desktop import DesktopBridge
+from .events import EventBus
+from .gemini import Gemini, LiveBridge
+from .nexus import registry as nexus_registry
+from .permissions import PermissionGate
+from .store import Store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("yuna.app")
+
+ALLOWED_HOSTS = re.compile(r"^(127\.0\.0\.1|localhost|agent|\[::1\])(:\d+)?$")
+WAKE, BARE_WAKE = intents.WAKE, intents.BARE_WAKE
+WHISPER_HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "thank you for watching", "subtitles by"}
+
+bus = EventBus()
+browser = BrowserSession(settings.browser_cdp_host, settings.browser_cdp_port)
+gate = PermissionGate(settings.allowed_domains)
+store = Store(settings.data_dir, __import__("os").environ.get("YUNA_DATA_KEY", ""))
+gemini = Gemini(settings)
+controller = Controller(bus, browser, gate, store, settings, gemini)
+desktop = DesktopBridge(bus)
+assistant = Assistant(bus, controller, desktop, gemini, store, browser)
+controller.assistant = assistant
+stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
+started_at = time.time()
+_background: set[asyncio.Task] = set()
+live_session: LiveBridge | None = None  # the shell's current Gemini Live session (one shell at a time)
+
+
+def spawn(coroutine) -> None:
+	"""Fire-and-forget with a strong reference, so the task isn't garbage-collected mid-flight."""
+	task = asyncio.create_task(coroutine)
+	_background.add(task)
+	task.add_done_callback(_background.discard)
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app: FastAPI):
+	store.seed_demo_profile_if_empty()
+	spawn(gemini.startup_check())
+	yield
+	await browser.close()
+	await stt_client.aclose()
+
+
+app = FastAPI(title="Yuna agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _authorized(token_header: str | None) -> bool:
+	if not settings.local_token or not token_header:
+		return False
+	token = token_header.removeprefix("Bearer ").strip()
+	return hmac.compare_digest(token.encode(), settings.local_token.encode())
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+	if not ALLOWED_HOSTS.match(request.headers.get("host", "")):
+		return JSONResponse({"error": "bad host"}, status_code=403)  # DNS-rebinding defence
+	if request.url.path != "/health":
+		if request.headers.get("origin"):
+			return JSONResponse({"error": "web pages may not call Yuna"}, status_code=403)
+		if not _authorized(request.headers.get("authorization")):
+			return JSONResponse({"error": "unauthorized"}, status_code=401)
+	return await call_next(request)
+
+
+@app.get("/health")
+async def health():
+	return {"ok": True, "uptime_s": round(time.time() - started_at)}
+
+
+@app.get("/v1/diagnostics")
+async def diagnostics():
+	stt = {"ok": False}
+	with contextlib.suppress(Exception):
+		stt = (await stt_client.get("/health", timeout=2)).json()
+	return {
+		"agent": {"ok": True, "session_id": bus.session_id, "uptime_s": round(time.time() - started_at)},
+		"browser": await browser.status(),
+		"gemini": gemini.status,
+		"stt": stt,
+		"allowed_domains": settings.allowed_domains,
+		"data_encryption": bool(store._aes),
+		"mode": "gemini" if gemini.available else "local",
+		"desktop": {"connected": desktop.available, "winhost": desktop.version or None, "tools": len(assistant.tools)},
+		"live_voice": settings.gemini_live_voice,
+	}
+
+
+@app.get("/v1/nexus")
+async def nexus():
+	return nexus_registry()
+
+
+@app.get("/v1/preferences")
+async def get_preferences():
+	return store.preferences()
+
+
+@app.put("/v1/preferences/{key}")
+async def put_preference(key: str, request: Request):
+	body = await request.json()
+	try:
+		store.set_preference(key, str(body["value"]), source="edited by you")
+	except ValueError as error:
+		raise HTTPException(400, str(error)) from error
+	return {"ok": True}
+
+
+@app.delete("/v1/preferences/{key}")
+async def delete_preference(key: str):
+	store.delete_preference(key)
+	return {"ok": True}
+
+
+@app.post("/v1/assistant/run")
+async def assistant_run(request: Request):
+	"""Run one assistant tool directly (diagnostics and the desktop e2e suite; the shell never exposes it to pages)."""
+	body = await request.json()
+	return await assistant.run_tool(str(body.get("tool", "")), dict(body.get("args") or {}), announce=bool(body.get("announce", True)))
+
+
+@app.post("/v1/assistant/say")
+async def assistant_say(request: Request):
+	"""A typed or test utterance through the same path as finalized speech (local router, planner, form controller)."""
+	body = await request.json()
+	spawn(controller.utterance(str(body.get("text", ""))[:2000], "keyboard"))
+	return {"accepted": True}
+
+
+@app.post("/v1/diagnostics/gemini")
+async def recheck_gemini():
+	return await gemini.startup_check()
+
+
+async def _transcribe(request: Request, prompt: str, role: str = "command") -> dict:
+	body = await request.body()
+	if not body or len(body) > 8_000_000:
+		raise HTTPException(400, "audio missing or too large")
+	try:
+		response = await stt_client.post("/transcribe", content=body, params={"prompt": prompt, "role": role}, headers={"content-type": "audio/wav"})
+		response.raise_for_status()
+	except httpx.HTTPError as error:
+		raise HTTPException(503, "Local speech recognition isn't running.") from error
+	return response.json()
+
+
+def _reliable(result: dict) -> tuple[bool, str]:
+	text = (result.get("text") or "").strip()
+	if not text:
+		return False, "no speech"
+	if result.get("no_speech_prob", 0) > 0.6:
+		return False, "probably not speech"
+	if result.get("avg_logprob", 0) < -1.1:
+		return False, "unclear audio"
+	if intents.clean(text) in WHISPER_HALLUCINATIONS and result.get("no_speech_prob", 0) > 0.2:
+		return False, "probably not speech"
+	return True, ""
+
+
+@app.post("/v1/voice/utterance")
+async def voice_utterance(request: Request):
+	"""Whisper fallback: a finalized utterance (WAV) -> text -> the controller, in one round trip."""
+	started = time.perf_counter()
+	result = await _transcribe(request, "Yuna. Fill the form. Computer Science. Spring intake. Submit.")
+	ok, reason = _reliable(result)
+	text = result.get("text", "").strip()
+	if ok:
+		bus.emit(EventType.transcript, {"role": "user", "text": text, "final": True}, source="stt")
+		spawn(controller.utterance(text, "voice"))
+	return {"accepted": ok, "reason": reason, "text": text if ok else "", "stt_ms": result.get("latency_ms"), "total_ms": round((time.perf_counter() - started) * 1000)}
+
+
+@app.post("/v1/voice/ptt")
+async def voice_ptt(request: Request, verbatim: bool = False):
+	"""Push-to-talk (hold Ctrl+Space): one finished utterance -> accurate multilingual transcript -> dictation into the
+	user's app, or a command (to Gemini Live when a voice session is open, else the local router/planner)."""
+	started = time.perf_counter()
+	body = await request.body()
+	if not body or len(body) > 8_000_000:
+		raise HTTPException(400, "audio missing or too large")
+	vocabulary = [a["name"] for a in assistant._apps[:30]]
+	transcript = await gemini.transcribe(body, vocabulary) if gemini.available else None
+	if transcript and transcript.get("text") and needs_second_opinion(transcript["text"], assistant.context.foreground.get("editable", False)):
+		# Measured on Nepali and mixed clips: the fast recogniser is exact for dictation but can return another script
+		# (Bengali) or mishear a loanword ("भोल्युम" -> "भोलि") in short commands, where the general model is right.
+		second = await gemini.transcribe(body, vocabulary, models=[gemini.reasoning_model])
+		if second and second.get("text") and (route_locally(second["text"]) or OTHER_SCRIPT.search(transcript["text"])):
+			second["ms"] = (transcript.get("ms") or 0) + (second.get("ms") or 0)
+			transcript = {**second, "model": f"{transcript['model']} -> {second['model']}"}
+	if transcript is None or not transcript.get("text"):
+		# Offline fallback: local Whisper (English model).
+		result = await stt_client.post("/transcribe", content=body, params={"prompt": "Yuna.", "role": "command"}, headers={"content-type": "audio/wav"})
+		whisper = result.json()
+		ok, reason = _reliable(whisper)
+		if not ok:
+			return {"accepted": False, "reason": reason}
+		transcript = {"text": whisper.get("text", "").strip(), "model": "whisper " + str(whisper.get("model", "")), "ms": whisper.get("latency_ms")}
+	text = transcript["text"].strip()
+	if not text:
+		return {"accepted": False, "reason": "no speech"}
+	stt_ms = transcript.get("ms")
+	foreground = assistant.context.foreground
+	bus.emit(EventType.transcript, {"role": "user", "text": text, "final": True}, source="stt")
+	mode = "assistant"
+	starts_like_command = bool(intents.WAKE.match(text) or intents.BARE_WAKE.match(text) or intents.STOP.search(intents.clean(text)) or intents.STOP_NE.search(intents.clean(text)))
+	if foreground.get("editable") and not starts_like_command and gemini.available:
+		if verbatim:
+			mode = "dictation"
+			spawn(assistant.run_tool("type_text", {"text": text}))
+		else:
+			plan = await gemini.plan(text, assistant.planning_context(), assistant.tool_catalogue(), push_to_talk=True)
+			mode = (plan or {}).get("mode", "assistant")
+			if plan is None:
+				# Planning failed: held-to-talk into a text field with no command words is dictation. Type exactly what
+				# was heard rather than lose the user's words.
+				mode = "dictation"
+				spawn(assistant.run_tool("type_text", {"text": text}))
+			elif mode in ("dictation", "rewrite"):
+				steps = plan.get("steps", [])[:2]
+				for step in steps:
+					with contextlib.suppress(json.JSONDecodeError):
+						spawn(assistant.run_tool(step.get("tool", ""), json.loads(step.get("args_json") or "{}")))
+				if mode == "dictation" and not any(step.get("tool") == "type_text" for step in steps):
+					spawn(assistant.run_tool("type_text", {"text": text}))  # the plan forgot the words: type what was said
+			elif plan and mode == "clarify" and plan.get("reply"):
+				assistant.say(plan["reply"], "info")
+	if mode not in ("dictation", "rewrite", "clarify"):
+		if live_session is not None and live_session.session is not None:
+			spawn(live_session.send_user_text(text))  # Live hears the user's own words and acts/speaks
+		else:
+			spawn(controller.utterance(text, "voice"))
+	return {"accepted": True, "text": text, "mode": mode, "stt": transcript.get("model"), "stt_ms": stt_ms, "total_ms": round((time.perf_counter() - started) * 1000)}
+
+
+@app.post("/v1/voice/wake")
+async def voice_wake(request: Request, allow_bare: bool = False, test: bool = False, defer: bool = False):
+	"""Local wake-phrase check on a short speech segment. Audio never leaves this machine."""
+	# The small wake model answers "was that Hey Yuna?" fast; it runs on every speech segment while wake is on.
+	result = await _transcribe(request, "Hey Yuna.", role="wake")
+	ok, _ = _reliable(result)
+	text = result.get("text", "").strip()
+	match = WAKE.search(text) or (BARE_WAKE.search(text) if allow_bare else None)
+	stt_ms = result.get("latency_ms") or 0
+	if not ok or not match:
+		return {"wake": False, "stt_ms": stt_ms}
+	rest = text[match.end():].strip(" ,.!?")
+	if len(rest.split()) >= 2:
+		# "Hey Yuna, fill this form" in one breath. The wake model is too rough to act on: re-read the same audio
+		# with the command model, and act only on what that one heard after the wake phrase.
+		full = await _transcribe(request, "Hey Yuna. Fill the form. Computer Science. Spring intake. Submit.")
+		stt_ms += full.get("latency_ms") or 0
+		heard = full.get("text", "").strip()
+		command_match = WAKE.search(heard) or BARE_WAKE.search(heard)
+		rest = heard[command_match.end():].strip(" ,.!?") if command_match else heard
+		if _reliable(full)[0] and len(rest.split()) >= 2 and not test and not defer:
+			# defer=true: the shell hands the command to the Gemini Live session it opens, in Yuna's own voice.
+			bus.emit(EventType.transcript, {"role": "user", "text": rest, "final": True}, source="stt")
+			spawn(controller.utterance(rest, "voice"))
+	return {"wake": True, "command": rest, "stt_ms": stt_ms}
+
+
+@app.post("/v1/screen")
+async def screen(request: Request, query: str, display: str = "{}"):
+	image = await request.body()
+	if not image or len(image) > 12_000_000:
+		raise HTTPException(400, "image missing or too large")
+	spawn(controller.locate_on_screen(query, image, json.loads(display)))
+	return {"accepted": True}
+
+
+@app.get("/v1/profile")
+async def get_profile():
+	return store.profile()
+
+
+@app.put("/v1/profile/{key}")
+async def put_profile(key: str, request: Request):
+	body = await request.json()
+	store.set_profile_fact(key, str(body.get("label", key))[:80], str(body["value"])[:500], source="edited by you", review_status="approved")
+	return {"ok": True}
+
+
+@app.delete("/v1/profile/{key}")
+async def delete_profile(key: str):
+	store.delete_profile_fact(key)
+	return {"ok": True}
+
+
+@app.get("/v1/workflows")
+async def get_workflows():
+	return store.workflows()
+
+
+@app.delete("/v1/workflows/{workflow_id}")
+async def delete_workflow(workflow_id: str):
+	store.delete_workflow(workflow_id)
+	return {"ok": True}
+
+
+@app.get("/v1/activity")
+async def get_activity():
+	return store.activity()
+
+
+@app.delete("/v1/activity")
+async def clear_activity():
+	store.clear_activity()
+	return {"ok": True}
+
+
+@app.get("/v1/export")
+async def export():
+	return store.export_all()
+
+
+@app.websocket("/ws")
+async def websocket(socket: WebSocket):
+	if socket.headers.get("origin") or not ALLOWED_HOSTS.match(socket.headers.get("host", "")):
+		await socket.close(code=4403)
+		return
+	await socket.accept()
+	try:
+		first = json.loads(await asyncio.wait_for(socket.receive_text(), 5))
+	except (asyncio.TimeoutError, json.JSONDecodeError, WebSocketDisconnect):
+		await socket.close(code=4401)
+		return
+	if first.get("type") != "auth" or not _authorized(first.get("token")):
+		await socket.close(code=4401)
+		return
+	global live_session
+	subscriber_id, queue = bus.subscribe(first.get("last_sequence"))
+	live: LiveBridge | None = None
+	said_hello = False
+
+	async def pump():
+		while True:
+			event = await queue.get()
+			await socket.send_text(event.model_dump_json())
+
+	pump_task = asyncio.create_task(pump())
+	bus.emit(
+		EventType.hello,
+		{
+			"mode": "gemini" if gemini.available else "local",
+			"gemini": gemini.status,
+			"task": controller.task.model_dump(mode="json") if controller.task else None,
+		},
+		source="system",
+	)
+	try:
+		while True:
+			raw = await socket.receive_text()
+			try:
+				command = ClientCommand.model_validate_json(raw)
+			except ValidationError:
+				await socket.send_text(json.dumps({"event_type": "error", "payload": {"message": "invalid command"}}))
+				continue
+			if command.type == "live_audio":
+				if live is not None and command.audio_b64:
+					import base64
+
+					await live.send_audio(base64.b64decode(command.audio_b64))
+			elif command.type == "desktop_result":
+				desktop.resolve(command.request_id or "", bool(command.ok), command.result, command.error)
+			elif command.type == "desktop_hello":
+				said_hello = True
+				desktop.hello(command.text or "unknown")
+			elif command.type == "live_start":
+				if live is None:
+					live = LiveBridge(gemini, controller, assistant)
+					live_session = live
+					try:
+						await live.start(voice=command.voice or "", greet=bool(command.greet), text=command.text or "")
+					except Exception as error:
+						live = live_session = None
+						bus.emit(EventType.live_state, {"state": "unavailable", "detail": str(error)[:200]}, source="gemini")
+				elif command.text:
+					await live.send_user_text(command.text)
+			elif command.type == "live_stop":
+				if live is not None:
+					await live.stop()
+					live = live_session = None
+					bus.emit(EventType.live_state, {"state": "closed"}, source="gemini")
+			else:
+				spawn(controller.handle_command(command))
+	except WebSocketDisconnect:
+		pass
+	finally:
+		pump_task.cancel()
+		bus.unsubscribe(subscriber_id)
+		if said_hello:
+			desktop.gone()
+		if live is not None:
+			await live.stop()
+			if live_session is live:
+				live_session = None

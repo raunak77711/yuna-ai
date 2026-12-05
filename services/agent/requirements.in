@@ -1,0 +1,9 @@
+# Direct dependencies of the Yuna agent service. Resolved versions live in requirements.lock.
+# google-genai and pydantic match the pins in the vendored browser-use 1.0.11 so both resolve to one copy.
+fastapi
+uvicorn[standard]
+httpx
+websockets
+pydantic==2.14.3
+google-genai==2.34.0
+cryptography
