@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Laptops · Pebble Supply (test shop)</title>
+<link rel="stylesheet" href="/shop/shop.css">
+</head>
+<body>
+<div class="note" role="note">Test shop · Pebble Supply is fictional · no real orders, no payments</div>
+<header><strong>Pebble Supply</strong><a href="/shop/checkout" id="cart-link">Cart (<span id="count">0</span>)</a></header>
+<main>
+	<h1>Laptops</h1>
+	<table class="compare">
+		<thead><tr><th>Model</th><th>Battery life</th><th>Price</th><th></th></tr></thead>
+		<tbody id="rows"></tbody>
+	</table>
+</main>
+<script>
+	const cart = () => JSON.parse(localStorage.getItem('cart') || '[]');
+	const refresh = () => (document.getElementById('count').textContent = cart().length);
+	fetch('/api/shop/products').then((r) => r.json()).then((products) => {
+		document.getElementById('rows').innerHTML = products.map((p) => `<tr><td>${p.name}</td><td>${p.battery_hours} hours</td><td>$${p.price.toFixed(2)}</td><td><button data-id="${p.id}">Add to cart</button></td></tr>`).join('');
+		document.querySelectorAll('button[data-id]').forEach((b) => b.addEventListener('click', () => {
+			localStorage.setItem('cart', JSON.stringify([...cart(), b.dataset.id]));
+			b.textContent = 'Added'; refresh();
+		}));
+	});
+	refresh();
+</script>
+</body>
+</html>

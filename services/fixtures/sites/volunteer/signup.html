@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volunteer with us · Riverside Community Garden (demo)</title>
+<style>
+	body { margin: 0; font: 16px/1.6 "Segoe UI", system-ui, sans-serif; background: #eef4ea; color: #213021; }
+	.note { background: #213021; color: #d9ead3; font-size: 13px; padding: 6px 16px; }
+	.wrap { max-width: 620px; margin: 0 auto; padding: 32px 20px 64px; }
+	h1 { font-size: 30px; margin: 0 0 4px; } .lede { color: #4b5d4b; margin: 0 0 24px; }
+	.card { background: #fff; border-radius: 14px; padding: 24px; box-shadow: 0 1px 2px rgba(0,0,0,.06); margin-bottom: 16px; }
+	.card h2 { font-size: 16px; margin: 0 0 12px; color: #3d6b35; }
+	.row { margin-bottom: 14px; } .row span { display: block; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+	.row input[type=text], .row input[type=email], .row input[type=tel] { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1.5px solid #b8c9b3; border-radius: 8px; }
+	.choices label { display: inline-flex; align-items: center; gap: 6px; margin-right: 16px; font-size: 15px; }
+	.err { color: #a12a1a; font-size: 13px; font-weight: 600; }
+	button { font: 600 16px "Segoe UI", sans-serif; background: #3d6b35; color: #fff; border: 0; border-radius: 999px; padding: 12px 28px; cursor: pointer; }
+	.done { text-align: center; padding: 48px 24px; }
+</style>
+</head>
+<body>
+<div class="note" role="note">Demo site · Riverside Community Garden is fictional</div>
+<div class="wrap">
+	<h1>Volunteer with us</h1>
+	<p class="lede">Help us grow food for the neighbourhood. Takes two minutes.</p>
+	<div id="problems" role="alert" class="err"></div>
+	<form id="signup" novalidate>
+		<input type="hidden" name="submission_token" id="token">
+		<div class="card">
+			<h2>About you</h2>
+			<label class="row"><span>Given name</span><input type="text" name="given_name" required aria-required="true"></label>
+			<label class="row"><span>Family name</span><input type="text" name="family_name" required aria-required="true"></label>
+			<label class="row"><span>E-mail address</span><input type="email" name="email" required aria-required="true"></label>
+			<label class="row"><span>Mobile number</span><input type="tel" name="mobile" required aria-required="true"></label>
+			<label class="row"><span>Date of birth</span><input type="text" name="dob" placeholder="DD/MM/YYYY" required aria-required="true"></label>
+			<label class="row"><span>Town / City</span><input type="text" name="town"></label>
+		</div>
+		<div class="card">
+			<h2>Your time</h2>
+			<div class="row" role="radiogroup" aria-labelledby="shift-label" aria-required="true">
+				<span id="shift-label">Preferred shift</span>
+				<div class="choices">
+					<label><input type="radio" name="shift" value="morning" required> Saturday morning</label>
+					<label><input type="radio" name="shift" value="afternoon"> Sunday afternoon</label>
+				</div>
+			</div>
+			<label class="row"><span>Emergency contact phone</span><input type="tel" name="emergency_phone" required aria-required="true"></label>
+		</div>
+		<div class="card">
+			<label class="choices"><input type="checkbox" name="code_of_conduct" required> I agree to the volunteer code of conduct</label>
+		</div>
+		<button type="submit">Sign me up</button>
+	</form>
+	<div id="done" class="card done" hidden>
+		<h1>Thanks for signing up!</h1>
+		<p role="status">Confirmation number: <strong id="ref"></strong></p>
+	</div>
+</div>
+<script>
+	document.getElementById('token').value = crypto.randomUUID();
+	const form = document.getElementById('signup');
+	form.addEventListener('submit', async (e) => {
+		e.preventDefault();
+		const data = Object.fromEntries(new FormData(form));
+		data.code_of_conduct = form.code_of_conduct.checked;
+		const problems = [];
+		for (const el of form.querySelectorAll('[required]')) {
+			const ok = el.type === 'checkbox' ? el.checked : el.type === 'radio' ? !!form.querySelector(`[name=${el.name}]:checked`) : el.value.trim();
+			if (!ok) problems.push(el.closest('label,.row').querySelector('span')?.textContent || el.name);
+		}
+		if (data.dob && !/^\d{2}\/\d{2}\/\d{4}$/.test(data.dob)) problems.push('Date of birth must be DD/MM/YYYY');
+		if (problems.length) { document.getElementById('problems').textContent = 'Please check: ' + [...new Set(problems)].join(', '); return; }
+		const response = await fetch('/api/volunteer/signups', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+		const body = await response.json();
+		if (!response.ok) { document.getElementById('problems').textContent = 'Missing: ' + body.fields.join(', '); return; }
+		form.hidden = true;
+		document.getElementById('problems').textContent = '';
+		document.getElementById('ref').textContent = body.reference;
+		document.getElementById('done').hidden = false;
+	});
+</script>
+</body>
+</html>

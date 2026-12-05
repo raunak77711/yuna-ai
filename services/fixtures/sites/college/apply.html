@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apply · Halden College (demo)</title>
+<link rel="stylesheet" href="/college/college.css">
+</head>
+<body>
+<div class="demo-banner" role="note">Demo site · Halden College is fictional · nothing here is a real application</div>
+<header class="masthead">
+	<div class="crest" aria-hidden="true">H</div>
+	<div><div class="college">Halden College</div><div class="sub">Undergraduate admissions · 2027–28</div></div>
+</header>
+<main>
+	<ol class="stepper" aria-label="Application progress">
+		<li data-step="1" aria-current="step">Personal details</li>
+		<li data-step="2">Academic &amp; program</li>
+		<li data-step="3">Review &amp; submit</li>
+	</ol>
+	<div id="error-summary" class="error-summary" role="alert" hidden></div>
+
+	<form id="application" novalidate>
+		<input type="hidden" name="submission_token" id="submission_token">
+		<section data-step="1">
+			<p class="step-label">Step 1 of 3</p>
+			<h1>Personal details</h1>
+			<div class="grid">
+				<div class="field"><label for="first_name">First name *</label><input id="first_name" name="first_name" required autocomplete="off"></div>
+				<div class="field"><label for="last_name">Last name *</label><input id="last_name" name="last_name" required autocomplete="off"></div>
+				<div class="field"><label for="email">Email *</label><input id="email" name="email" type="email" required autocomplete="off"></div>
+				<div class="field"><label for="phone">Phone *</label><input id="phone" name="phone" type="tel" required autocomplete="off" aria-describedby="phone-hint"><small id="phone-hint">Include your country code.</small></div>
+				<div class="field"><label for="dob">Date of birth *</label><input id="dob" name="dob" type="date" required></div>
+				<div class="field"><label for="country">Country of residence *</label>
+					<select id="country" name="country" required>
+						<option value="">Select…</option><option value="US">United States</option><option value="CA">Canada</option><option value="GB">United Kingdom</option><option value="IN">India</option><option value="NP">Nepal</option><option value="NG">Nigeria</option>
+					</select></div>
+				<div class="field"><label for="nationality">Nationality</label>
+					<select id="nationality" name="nationality">
+						<option value="">Select…</option><option>American</option><option>Canadian</option><option>British</option><option>Indian</option><option>Nepali</option><option>Nigerian</option>
+					</select></div>
+				<div class="field wide"><label for="street">Street address</label><input id="street" name="street" autocomplete="off"></div>
+				<div class="field"><label for="city">City</label><input id="city" name="city" autocomplete="off"></div>
+				<div class="field"><label for="postal">Postal code</label><input id="postal" name="postal" autocomplete="off"></div>
+				<div class="field wide"><label for="emergency_phone">Emergency contact phone</label><input id="emergency_phone" name="emergency_phone" type="tel" autocomplete="off"></div>
+			</div>
+		</section>
+
+		<section data-step="2" hidden>
+			<p class="step-label">Step 2 of 3</p>
+			<h1>Academic &amp; program</h1>
+			<div class="grid">
+				<div class="field wide"><label for="school">High school *</label><input id="school" name="school" required autocomplete="off"></div>
+				<div class="field"><label for="grad_year">Graduation year *</label>
+					<select id="grad_year" name="grad_year" required><option value="">Select…</option><option>2024</option><option>2025</option><option>2026</option><option>2027</option></select></div>
+				<div class="field"><label for="gpa">GPA *</label><input id="gpa" name="gpa" type="number" step="0.01" min="0" max="4" required aria-describedby="gpa-hint"><small id="gpa-hint">On a 4.0 scale.</small></div>
+				<fieldset class="field wide">
+					<legend>English proficiency test</legend>
+					<label><input type="radio" name="english" value="ielts"> IELTS</label>
+					<label><input type="radio" name="english" value="toefl"> TOEFL</label>
+					<label><input type="radio" name="english" value="det"> Duolingo English Test</label>
+					<label><input type="radio" name="english" value="none"> None yet</label>
+				</fieldset>
+				<div class="field"><label for="major">Intended major *</label>
+					<select id="major" name="major" required>
+						<option value="">Select…</option><option>Computer Science</option><option>Business Administration</option><option>Biology</option><option>Mechanical Engineering</option><option>Psychology</option><option>Economics</option>
+					</select></div>
+				<div class="field"><label for="intake">Intake *</label>
+					<select id="intake" name="intake" required><option value="">Select…</option><option>Fall 2027</option><option>Spring 2028</option></select></div>
+				<fieldset class="field wide">
+					<legend>Program level *</legend>
+					<label><input type="radio" name="level" value="ug" required> Undergraduate</label>
+					<label><input type="radio" name="level" value="pg"> Graduate</label>
+				</fieldset>
+			</div>
+		</section>
+
+		<section data-step="3" hidden>
+			<p class="step-label">Step 3 of 3</p>
+			<h1>Review &amp; submit</h1>
+			<dl class="review-summary" data-review id="review"></dl>
+			<label class="declaration"><input type="checkbox" id="declaration" name="declaration" required> I confirm the information above is accurate</label>
+		</section>
+
+		<div class="actions">
+			<button type="button" id="back" class="secondary" hidden>Back</button>
+			<button type="button" id="next">Next</button>
+			<button type="submit" id="submit" hidden>Submit application</button>
+		</div>
+	</form>
+
+	<section id="receipt" class="receipt" hidden>
+		<h1>Application received</h1>
+		<p data-receipt>Thank you. Your reference number: <strong id="reference"></strong></p>
+		<p class="muted">This is a demo receipt from a fictional college. No real application was made.</p>
+	</section>
+</main>
+<script src="/college/college.js"></script>
+</body>
+</html>

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Checkout · Pebble Supply (test shop)</title>
+<link rel="stylesheet" href="/shop/shop.css">
+</head>
+<body>
+<div class="note" role="note">Test shop · Pebble Supply is fictional · no real orders, no payments</div>
+<header><strong>Pebble Supply</strong><a href="/shop/">Keep shopping</a></header>
+<main>
+	<h1>Checkout</h1>
+	<div id="problems" role="alert" class="err"></div>
+	<form id="checkout" novalidate>
+		<input type="hidden" id="token" name="submission_token">
+		<p><label for="full_name">Full name</label><input id="full_name" name="full_name" required></p>
+		<p><label for="email">Email</label><input id="email" name="email" type="email" required></p>
+		<p><label for="address">Street address</label><input id="address" name="address" required></p>
+		<p><label for="shipping">Delivery</label>
+			<select id="shipping" name="shipping" required><option value="">Choose…</option><option value="standard">Standard (5–7 days) · free</option><option value="express">Express (1–2 days) · $24.00</option></select></p>
+		<section class="summary" data-review>
+			<h2>Order summary</h2>
+			<ul id="items"></ul>
+			<p data-total>Total: <strong id="total">$0.00</strong> USD</p>
+		</section>
+		<button type="submit">Place test order</button>
+	</form>
+	<section id="done" hidden><h1>Test order placed</h1><p role="status">Order number: <strong id="ref"></strong></p><p>No payment was taken. This is a test shop.</p></section>
+</main>
+<script>
+	document.getElementById('token').value = crypto.randomUUID();
+	const ship = { standard: 0, express: 24 };
+	const ids = JSON.parse(localStorage.getItem('cart') || '[]');
+	let products = [];
+	const render = () => {
+		const chosen = products.filter((p) => ids.includes(p.id));
+		document.getElementById('items').innerHTML = chosen.map((p) => `<li>${p.name} · qty 1 · $${p.price.toFixed(2)} · sold by ${p.seller}</li>`).join('') || '<li>Your cart is empty</li>';
+		const total = chosen.reduce((s, p) => s + p.price, 0) + (ship[document.getElementById('shipping').value] || 0);
+		document.getElementById('total').textContent = '$' + total.toFixed(2);
+	};
+	fetch('/api/shop/products').then((r) => r.json()).then((p) => { products = p; render(); });
+	document.getElementById('shipping').addEventListener('change', render);
+	document.getElementById('checkout').addEventListener('submit', async (e) => {
+		e.preventDefault();
+		const data = Object.fromEntries(new FormData(e.target));
+		data.items = ids;
+		const r = await fetch('/api/shop/orders', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+		const body = await r.json();
+		if (!r.ok) { document.getElementById('problems').textContent = 'Missing: ' + body.fields.join(', '); return; }
+		localStorage.removeItem('cart');
+		e.target.hidden = true;
+		document.getElementById('ref').textContent = body.reference;
+		document.getElementById('done').hidden = false;
+	});
+</script>
+</body>
+</html>
