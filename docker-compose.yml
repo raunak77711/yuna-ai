@@ -1,0 +1,92 @@
+# Yuna AI — backend stack. The desktop shell (apps/desktop) runs on the Windows host and talks to `agent` on loopback.
+#   deploy:  powershell -File scripts/deploy.ps1      (builds, starts, waits for health)
+#   tests:   docker compose --profile test run --rm agent-tests
+name: yuna
+
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  read_only: true
+  tmpfs: ["/tmp"]
+  logging:
+    driver: local
+    options: { max-size: "5m", max-file: "3" }
+
+services:
+  agent:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: services/agent/Dockerfile
+      target: base
+    image: yuna-agent:latest
+    env_file: .env
+    environment:
+      YUNA_STT_URL: http://stt:8790
+      YUNA_DATA_DIR: /data
+      BROWSER_USE_SETUP_LOGGING: "false"
+    ports:
+      - "127.0.0.1:8765:8765" # loopback only: never reachable from the network
+    volumes:
+      - yuna-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # reach the managed Chrome's DevTools port on the host
+    depends_on:
+      stt:
+        condition: service_started
+
+  stt:
+    <<: *hardening
+    build:
+      context: services/stt
+      args:
+        WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+        WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-tiny.en}
+    image: yuna-stt:latest
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
+      WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-tiny.en}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
+      WHISPER_THREADS: ${WHISPER_THREADS:-4}
+      WHISPER_CHUNK_SECONDS: ${WHISPER_CHUNK_SECONDS:-10}
+      WHISPER_COMPUTE_TYPE: int8
+    expose: ["8790"] # internal to the compose network; only the agent calls it
+    deploy:
+      resources:
+        limits: { cpus: "4", memory: 2g }
+
+  fixtures:
+    <<: *hardening
+    build: services/fixtures
+    image: yuna-fixtures:latest
+    ports:
+      - "127.0.0.1:${YUNA_FIXTURES_PORT:-8088}:8080" # host 8080 is often taken (e.g. Oracle XE); configurable
+
+  ui-preview:
+    <<: *hardening
+    build:
+      context: apps/desktop
+      dockerfile: Dockerfile.preview
+      additional_contexts:
+        brand: assets/brand
+    image: yuna-ui-preview:latest
+    ports:
+      - "127.0.0.1:${YUNA_PREVIEW_PORT:-8089}:8080" # the interface with mock data; the live app is the Electron shell
+
+  agent-tests:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: services/agent/Dockerfile
+      target: test
+    image: yuna-agent:test
+    environment:
+      YUNA_DATA_DIR: /tmp/yuna-test
+      YUNA_LOCAL_TOKEN: test-token
+      YUNA_DATA_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+      BROWSER_USE_SETUP_LOGGING: "false"
+    read_only: false
+
+volumes:
+  yuna-data:
