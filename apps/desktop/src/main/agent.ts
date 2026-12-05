@@ -103,6 +103,27 @@ export class AgentConnection extends EventEmitter {
 		return response.json();
 	}
 
+	/** POST and read a newline-delimited JSON stream (model download progress). */
+	async stream(path: string, body: unknown, onLine: (line: Record<string, unknown>) => void): Promise<void> {
+		const response = await fetch(`${AGENT_HTTP}${path}`, {
+			method: 'POST',
+			headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+			body: JSON.stringify(body),
+		});
+		if (!response.ok || !response.body) throw new Error(`agent ${response.status}`);
+		const decoder = new TextDecoder();
+		let buffer = '';
+		for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+			buffer += decoder.decode(chunk, { stream: true });
+			let newline: number;
+			while ((newline = buffer.indexOf('\n')) >= 0) {
+				const line = buffer.slice(0, newline).trim();
+				buffer = buffer.slice(newline + 1);
+				if (line) onLine(JSON.parse(line));
+			}
+		}
+	}
+
 	stop(): void {
 		this.closed = true;
 		if (this.timer) clearTimeout(this.timer);

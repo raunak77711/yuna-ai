@@ -35,6 +35,12 @@ const api = {
 	quit: () => ipcRenderer.send('yuna:quit'),
 	logTail: () => ipcRenderer.invoke('yuna:log-tail'),
 	appInfo: () => ipcRenderer.invoke('yuna:app-info'),
+	// startup (Docker, Yuna's services, Ollama, model) and the AI settings tab
+	startup: () => ipcRenderer.invoke('yuna:startup:get'),
+	retryStartup: () => ipcRenderer.invoke('yuna:startup:retry'),
+	install: (what: 'ollama' | 'docker') => ipcRenderer.invoke('yuna:startup:install', what),
+	gpu: () => ipcRenderer.invoke('yuna:gpu'),
+	pullModel: (model: string) => ipcRenderer.invoke('yuna:ai:pull', model),
 	on: {
 		event: (listener: Listener) => subscribe('yuna:event', listener),
 		status: (listener: Listener) => subscribe('yuna:status', listener),
@@ -51,6 +57,8 @@ const api = {
 		mirror: (listener: Listener) => subscribe('yuna:mirror', listener),
 		assistant: (listener: Listener) => subscribe('yuna:assistant', listener),
 		levels: (listener: Listener) => subscribe('yuna:levels', listener),
+		startup: (listener: Listener) => subscribe('yuna:startup', listener),
+		pullProgress: (listener: Listener) => subscribe('yuna:ai:pull-progress', listener),
 	},
 };
 

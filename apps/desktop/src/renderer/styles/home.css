@@ -488,3 +488,19 @@ button.h-key.is-space:hover:not(:disabled) { color: var(--h-ink); }
 }
 .h-demo-banner span:not(.h-demo-banner-tag) { max-width: 760px; }
 .h-demo-banner .h-link { flex: none; font-weight: 600; }
+
+/* Startup strip: whole-stack progress until everything is ready (StartupStrip.tsx). */
+.startup-strip { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 0 auto; padding: 10px 22px; background: color-mix(in srgb, var(--h-bg-2) 92%, transparent); border-bottom: 1px solid var(--h-line); backdrop-filter: blur(12px); font-size: 13px; color: var(--h-muted); }
+.startup-strip.is-blocked { border-bottom-color: color-mix(in srgb, var(--h-warn) 40%, transparent); }
+.startup-steps { display: flex; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.startup-step { display: inline-flex; align-items: center; gap: 6px; color: var(--h-faint); }
+.startup-step.is-ready { color: var(--h-ok); }
+.startup-step.is-starting { color: var(--h-ink); }
+.startup-step.is-error, .startup-step.is-action { color: var(--h-warn); }
+.startup-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: 0.6; }
+.startup-message { margin: 0; flex: 1 1 260px; color: var(--h-ink); }
+.ai-progress { height: 4px; border-radius: 2px; background: var(--h-line); overflow: hidden; margin-top: 8px; }
+.ai-progress > span { display: block; height: 100%; background: var(--h-silver); transition: width 0.3s ease; }
+.ai-choices { display: grid; gap: 8px; margin-top: 10px; }
+.ai-choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--h-line); border-radius: 12px; }
+.ai-choice small { color: var(--h-faint); display: block; margin-top: 2px; }

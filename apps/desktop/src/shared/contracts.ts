@@ -65,7 +65,7 @@ export const AgentEvent = z.object({
 	task_id: z.string().nullable().optional(),
 	task_revision: z.number().nullable().optional(),
 	execution_generation: z.number().nullable().optional(),
-	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui']),
+	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui', 'cloud_consent', 'ai_status']),
 	payload: z.record(z.string(), z.unknown()),
 	source: z.string(),
 });
@@ -80,6 +80,8 @@ export const RendererCommand = z.discriminatedUnion('type', [
 	z.object({ type: z.literal('live_start'), voice: z.string().max(40).optional(), greet: z.boolean().optional(), text: z.string().max(2000).optional() }),
 	z.object({ type: z.literal('live_stop') }),
 	z.object({ type: z.literal('live_audio'), audio_b64: z.string().max(200_000) }),
+	// The owner's answer to "send this screenshot / page text to Gemini?" (Hybrid only; the agent asks per transfer).
+	z.object({ type: z.literal('cloud_consent'), consent_id: z.string().regex(/^consent_[a-f0-9]{12}$/), approve: z.boolean() }),
 ]);
 export type RendererCommand = z.infer<typeof RendererCommand>;
 

@@ -24,6 +24,7 @@ import { PREVIEW_STATES } from '../shared/previewStates';
 import { AgentConnection } from './agent';
 import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
+import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
 
 const PREVIEW = process.argv.includes('--preview');
@@ -330,15 +331,20 @@ function rebuildOverlays(): void {
 
 // ---------------------------------------------------------------- agent
 
-const HOME_EVENTS = new Set(['hello', 'task_updated', 'say', 'busy', 'notice', 'transcript', 'live_state', 'error']);
+const HOME_EVENTS = new Set(['hello', 'ai_status', 'cloud_consent', 'task_updated', 'say', 'busy', 'notice', 'transcript', 'live_state', 'error']);
 
 function onAgentEvent(event: AgentEvent): void {
 	const payload = event.payload;
 	switch (event.event_type) {
 		case 'hello':
-			status.mode = payload.mode === 'gemini' ? 'gemini' : 'local';
+		case 'ai_status': {
+			// status.mode says who carries the voice conversation: Gemini Live only when the owner switched the voice job
+			// to Gemini (Hybrid); otherwise local Whisper and Windows voices.
+			const ai = (event.event_type === 'hello' ? payload.ai : payload) as { roles?: { voice?: { provider?: string } } } | undefined;
+			status.mode = ai?.roles?.voice?.provider === 'gemini' ? 'gemini' : 'local';
 			sendStatus();
 			break;
+		}
 		case 'highlight':
 			handleHighlight(payload);
 			break;
@@ -761,6 +767,10 @@ const AGENT_ROUTES: Array<[string, RegExp]> = [
 	['PUT', /^\/v1\/(profile|preferences)\/[a-z_]{1,40}$/],
 	['DELETE', /^\/v1\/(profile\/[a-z_]{1,40}|preferences\/[a-z_]{1,40}|workflows\/wf_[a-f0-9]{12}|activity)$/],
 	['POST', /^\/v1\/diagnostics\/gemini$/],
+	['GET', /^\/v1\/ai\/(status|models)$/],
+	['PUT', /^\/v1\/ai\/config$/],
+	['POST', /^\/v1\/ai\/models\/unload$/],
+	['DELETE', /^\/v1\/ai\/models\/[A-Za-z0-9][A-Za-z0-9._:\/-]{0,120}$/],
 ];
 
 function fromOurWindow(sender: Electron.WebContents): boolean {
@@ -895,6 +905,128 @@ function registerIpc(): void {
 	});
 }
 
+// ---------------------------------------------------------------- startup: Docker, Yuna's services, Ollama, model
+
+const REPO_ROOT = resolve(app.getAppPath(), '../..');
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$/;
+let supervisor: Supervisor | null = null;
+
+/** Runs a program with no window and collects its output. Never through a shell. */
+function runHidden(cmd: string, args: string[], timeoutMs = 60_000): Promise<RunResult> {
+	return new Promise((done) => {
+		let stdout = '';
+		let stderr = '';
+		const child = spawn(cmd, args, { windowsHide: true, shell: false });
+		const timer = setTimeout(() => child.kill(), timeoutMs);
+		child.stdout?.on('data', (data) => (stdout += data));
+		child.stderr?.on('data', (data) => (stderr += data));
+		child.on('error', (error) => {
+			clearTimeout(timer);
+			done({ code: -1, stdout, stderr: String(error) });
+		});
+		child.on('close', (code) => {
+			clearTimeout(timer);
+			done({ code: code ?? -1, stdout, stderr });
+		});
+	});
+}
+
+const supervisorDeps: SupervisorDeps = {
+	env: process.env,
+	exists: existsSync,
+	run: runHidden,
+	spawn: (cmd, args, env) => {
+		const child = spawn(cmd, args, { windowsHide: true, shell: false, stdio: 'ignore', env: { ...process.env, ...env } });
+		return {
+			pid: child.pid ?? 0,
+			// ollama serve starts runner processes that hold GPU memory: end the whole tree, and only this one.
+			kill: () => {
+				if (child.pid && child.exitCode === null) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, shell: false });
+			},
+			onExit: (callback) => child.on('exit', callback),
+		};
+	},
+	launch: (path) => {
+		const child = spawn(path, [], { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+		child.unref();
+	},
+	fetchJson: async (url, init) => {
+		const response = await fetch(url, {
+			method: init?.method ?? 'GET',
+			headers: { 'content-type': 'application/json' },
+			body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+			signal: AbortSignal.timeout(init?.timeoutMs ?? 5000),
+		});
+		if (!response.ok) throw new Error(`${response.status} ${(await response.text()).slice(0, 160)}`);
+		return response.json();
+	},
+	agentStatus: async () => {
+		try {
+			return ((await agent?.request('/v1/ai/status')) as Awaited<ReturnType<SupervisorDeps['agentStatus']>>) ?? null;
+		} catch {
+			return null;
+		}
+	},
+	sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+	now: () => Date.now(),
+};
+
+function startSupervisor(): void {
+	supervisor = new Supervisor(supervisorDeps, { repoRoot: REPO_ROOT });
+	supervisor.on('stages', (stages: StartupStage[]) => {
+		broadcast('yuna:startup', stages);
+		const changed = stages.find((stage) => stage.state === 'error' || stage.state === 'action');
+		if (changed) log(`startup ${changed.id}: ${changed.state} (${changed.action ?? ''})`);
+	});
+	void supervisor.start().then(() => log(`startup ${supervisor?.ready ? 'ready' : 'waiting on the owner'}`));
+}
+
+async function gpuInfo(): Promise<{ name: string; totalMb: number; usedMb: number } | null> {
+	const result = await runHidden('nvidia-smi', ['--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits'], 8000);
+	if (result.code !== 0) return null;
+	const [name, total, used] = result.stdout.split(/\r?\n/)[0].split(',').map((part) => part.trim());
+	return name ? { name, totalMb: Number(total) || 0, usedMb: Number(used) || 0 } : null;
+}
+
+function registerStartupIpc(): void {
+	ipcMain.handle('yuna:startup:get', (event) => (fromOurWindow(event.sender) ? (supervisor?.stages ?? []) : []));
+	ipcMain.handle('yuna:startup:retry', async (event) => {
+		if (!fromOurWindow(event.sender) || !supervisor) return false;
+		await supervisor.retry();
+		return supervisor.ready;
+	});
+	ipcMain.handle('yuna:startup:install', async (event, what: unknown) => {
+		if (!fromHome(event.sender)) return { ok: false };
+		if (what === 'docker') {
+			await shell.openExternal('https://www.docker.com/products/docker-desktop/');
+			return { ok: true, opened: true };
+		}
+		if (what !== 'ollama') return { ok: false };
+		log('installing Ollama (owner pressed Install)');
+		const result = await runHidden('winget', ['install', '--id', 'Ollama.Ollama', '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'], 900_000);
+		log(`Ollama install exit ${result.code}`);
+		if (result.code === 0) void supervisor?.retry();
+		return { ok: result.code === 0, detail: result.code === 0 ? '' : result.stdout.split(/\r?\n/).filter(Boolean).pop()?.slice(0, 200) };
+	});
+	ipcMain.handle('yuna:gpu', (event) => (fromHome(event.sender) ? gpuInfo() : null));
+	ipcMain.handle('yuna:ai:pull', async (event, model: unknown) => {
+		if (!fromHome(event.sender) || typeof model !== 'string' || !MODEL_NAME.test(model) || !agent) return { ok: false, error: 'refused' };
+		log(`model download started by the owner: ${model}`);
+		let last: Record<string, unknown> = {};
+		try {
+			await agent.stream('/v1/ai/models/pull', { model }, (line) => {
+				last = line;
+				homeWindow?.webContents.send('yuna:ai:pull-progress', { model, ...line });
+			});
+		} catch (error) {
+			return { ok: false, error: String(error) };
+		}
+		const ok = last.status === 'success';
+		if (ok) void supervisor?.retry();
+		return { ok, error: ok ? '' : String(last.error || last.status || 'download stopped') };
+	});
+}
+
 // ---------------------------------------------------------------- preview (development only, no model calls)
 
 let previewWindow: BrowserWindow | null = null;
@@ -945,6 +1077,7 @@ app.whenReady().then(async () => {
 	});
 	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => permission === 'media' && (origin || '').startsWith('file://'));
 	registerIpc();
+	registerStartupIpc();
 	if (PREVIEW) {
 		await runPreview();
 		return;
@@ -958,6 +1091,7 @@ app.whenReady().then(async () => {
 	tray.on('click', () => void activate('tray'));
 	registerHotkey();
 	connectAgent();
+	startSupervisor();
 	updateTray();
 	status.browser = (await browserRunning()) ? 'running' : 'stopped';
 	log(`managed browser ${status.browser}`);
@@ -981,10 +1115,17 @@ app.whenReady().then(async () => {
 	});
 });
 
-app.on('before-quit', () => {
+let servicesStopped = false;
+app.on('before-quit', (event) => {
 	quitting = true;
 	// Stop any running task cleanly: no new browser action starts after Yuna exits.
 	agent?.send({ type: 'control', control: 'stop' });
+	if (supervisor && !servicesStopped) {
+		// Stop what Yuna started (her own Ollama, her services if she brought them up), then quit for real.
+		event.preventDefault();
+		servicesStopped = true;
+		void Promise.race([supervisor.stop(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => app.quit());
+	}
 });
 app.on('will-quit', () => {
 	globalShortcut.unregisterAll();

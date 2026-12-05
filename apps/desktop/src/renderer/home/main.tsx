@@ -15,6 +15,7 @@ import { Hero } from './sections/Hero';
 import { LiveControl } from './sections/LiveControl';
 import { Privacy } from './sections/Privacy';
 import { ShortcutSection } from './sections/Shortcut';
+import { StartupStrip } from './StartupStrip';
 import { TAB_ALIASES, TABS, type TabId } from './settings/index';
 import { REPO_URL, webDemo, yuna } from './service';
 import { useYuna, YunaProvider } from './store';
@@ -78,6 +79,7 @@ function Home() {
 			<div className="h-app" inert={sheet !== null}>
 				{webDemo && <WebDemoBanner />}
 				<Nav onSettings={openSettings} />
+				{!webDemo && <StartupStrip openSettings={openSettings} />}
 				<main>
 					<Hero theme={theme} />
 					<Demo theme={theme} />

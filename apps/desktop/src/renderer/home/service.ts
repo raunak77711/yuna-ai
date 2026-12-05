@@ -23,7 +23,12 @@ interface Bridge {
 	quit(): void;
 	logTail(): Promise<string[]>;
 	appInfo(): Promise<AppInfo | null>;
-	on: Record<'event' | 'status' | 'settings' | 'activated' | 'settingsTab' | 'assistant' | 'levels', (listener: Listener<any>) => Off>;
+	startup(): Promise<StartupStage[]>;
+	retryStartup(): Promise<boolean>;
+	install(what: 'ollama' | 'docker'): Promise<{ ok: boolean; detail?: string }>;
+	gpu(): Promise<Gpu | null>;
+	pullModel(model: string): Promise<{ ok: boolean; error?: string }>;
+	on: Record<'event' | 'status' | 'settings' | 'activated' | 'settingsTab' | 'assistant' | 'levels' | 'startup' | 'pullProgress', (listener: Listener<any>) => Off>;
 }
 
 const bridge: Bridge | undefined = (window as unknown as { yuna?: Bridge }).yuna;
@@ -67,10 +72,16 @@ export const yuna = {
 	openBrowser: () => bridge?.openBrowser(),
 	logTail: () => bridge?.logTail() ?? Promise.resolve([] as string[]),
 	appInfo: () => bridge?.appInfo() ?? Promise.resolve(null),
+	startup: () => bridge?.startup() ?? Promise.resolve([] as StartupStage[]),
+	retryStartup: () => bridge?.retryStartup() ?? Promise.resolve(false),
+	install: (what: 'ollama' | 'docker') => bridge?.install(what) ?? Promise.resolve({ ok: false }),
+	gpu: () => bridge?.gpu() ?? Promise.resolve(null),
+	pullModel: (model: string) => bridge?.pullModel(model) ?? Promise.resolve({ ok: false, error: 'not connected' }),
 	wakeTest: (wav: ArrayBuffer) => bridge?.voice('wake-test', wav) ?? Promise.resolve(null),
 	say: (text: string) => bridge?.command({ type: 'utterance', text, input_mode: 'keyboard' }) ?? Promise.resolve(false),
 	answer: (questionId: string, choice: string) => bridge?.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
 	approve: (approvalId: string, approve: boolean) => bridge?.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
+	consent: (consentId: string, approve: boolean) => bridge?.command({ type: 'cloud_consent', consent_id: consentId, approve }),
 	continueTask: () => bridge?.command({ type: 'control', control: 'continue' }),
 	on: {
 		event: (l: Listener<AgentEvent>) => (bridge?.on.event ?? noop)(l),
@@ -80,8 +91,39 @@ export const yuna = {
 		settingsTab: (l: Listener<string>) => (bridge?.on.settingsTab ?? noop)(l),
 		assistant: (l: Listener<AssistantState>) => (bridge?.on.assistant ?? noop)(l),
 		levels: (l: Listener<number[]>) => (bridge?.on.levels ?? noop)(l),
+		startup: (l: Listener<StartupStage[]>) => (bridge?.on.startup ?? noop)(l),
+		pullProgress: (l: Listener<PullProgress>) => (bridge?.on.pullProgress ?? noop)(l),
 	},
 };
+
+export interface StartupStage {
+	id: 'docker' | 'services' | 'ollama' | 'agent' | 'model';
+	label: string;
+	state: 'waiting' | 'starting' | 'ready' | 'error' | 'action';
+	message: string;
+	action?: 'install_docker' | 'install_ollama' | 'download_model' | 'choose_model' | 'retry';
+}
+export interface Gpu {
+	name: string;
+	totalMb: number;
+	usedMb: number;
+}
+export interface PullProgress {
+	model: string;
+	status: string;
+	total?: number;
+	completed?: number;
+	error?: string;
+}
+export type Role = 'main' | 'fast' | 'vision' | 'embedding';
+export type CloudRole = 'main' | 'fast' | 'vision' | 'voice';
+export interface AiStatus {
+	mode: 'local' | 'hybrid';
+	gemini_roles: CloudRole[];
+	models: Record<Role, string>;
+	roles: Record<Role | 'voice', { provider: 'local' | 'gemini'; model: string; ready: boolean; detail: string }>;
+	ollama: { ok: boolean; version: string; installed: string[]; sizes?: Record<string, number>; loaded: Array<{ name: string; size_vram: number }>; detail: string };
+}
 
 // ---- the Yuna service's local HTTP API (through main's allowlist; tokens never reach this page)
 
@@ -119,7 +161,8 @@ export interface Diagnostics {
 	stt: { ok: boolean; model?: string; wake_model?: string; compute_type?: string; load_ms?: number };
 	allowed_domains: string[];
 	data_encryption: boolean;
-	mode: 'gemini' | 'local';
+	mode: 'local' | 'hybrid';
+	ai?: AiStatus;
 	desktop: { connected: boolean; winhost: string | null; tools: number };
 	live_voice: string;
 }
@@ -149,6 +192,13 @@ export const api = {
 		return data && !data.error ? (data as Diagnostics) : null;
 	},
 	recheckGemini: () => yuna_agent('POST', '/v1/diagnostics/gemini'),
+	aiStatus: async () => {
+		const data = await yuna_agent('GET', '/v1/ai/status');
+		return data && !data.error ? (data as AiStatus) : null;
+	},
+	setAiConfig: (patch: Partial<{ mode: 'local' | 'hybrid'; gemini_roles: CloudRole[]; models: Partial<Record<Role, string>> }>) => yuna_agent('PUT', '/v1/ai/config', patch),
+	unloadModel: (model: string) => yuna_agent('POST', '/v1/ai/models/unload', { model }),
+	deleteModel: (model: string) => yuna_agent('DELETE', `/v1/ai/models/${model}`),
 	nexus: () => yuna_agent('GET', '/v1/nexus'),
 };
 

@@ -30,6 +30,7 @@ export const noActions: Actions = {
 	hide() {},
 	answer() {},
 	approve() {},
+	consent() {},
 	submitText() {},
 	continueTask() {},
 	openBrowser() {},

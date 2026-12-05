@@ -27,6 +27,7 @@ function App() {
 	const [expanded, setExpanded] = useState(false);
 	const [palette, setPalette] = useState(false);
 	const [reply, setReply] = useState<string>('');
+	const [consent, setConsent] = useState<Extract<CardModel, { kind: 'consent' }> | null>(null); // "send this to Gemini?" (Hybrid only)
 	const [caption, setCaption] = useState('');
 	const [transcript, setTranscript] = useState('');
 	const [micOn, setMicOn] = useState(false);
@@ -326,6 +327,14 @@ function App() {
 						}
 						break;
 					}
+					case 'cloud_consent':
+						if (payload.state === 'pending') {
+							setConsent({ kind: 'consent', consentId: payload.consent_id, what: payload.kind === 'screenshot' ? 'screenshot' : 'page_text', summary: payload.summary, expiresAt: Date.now() + (payload.ttl_s ?? 60) * 1000 });
+							sounds.attention();
+							show();
+							setExpanded(true);
+						} else setConsent((current) => (current?.consentId === payload.consent_id ? null : current));
+						break;
 					case 'busy':
 						setBusy((previous) => {
 							const next = new Map(previous);
@@ -485,7 +494,7 @@ function App() {
 
 	const connection = status?.connection ?? 'connecting';
 	const taskCard = cardForTask(task);
-	let card: CardModel | null = taskCard;
+	let card: CardModel | null = consent ?? taskCard;
 	if (connection === 'offline' || connection === 'unauthorized') {
 		card = { kind: 'problem', title: connection === 'offline' ? 'Offline' : 'Setup needed', message: status?.agentDetail || "I can't reach the Yuna service. Your page is untouched.", actions: ['retry', 'settings'] };
 	} else if (localProblem) {
@@ -526,6 +535,10 @@ function App() {
 		hide: () => scheduleHide(0),
 		answer: (questionId, choice) => yuna.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
 		approve: (approvalId, approve) => yuna.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
+		consent: (consentId, approve) => {
+			setConsent(null);
+			void yuna.command({ type: 'cloud_consent', consent_id: consentId, approve });
+		},
 		submitText: (text) => {
 			setReply('');
 			setPalette(false);
@@ -542,7 +555,7 @@ function App() {
 	return (
 		<div className="stage" data-edge={settings?.edge ?? 'bottom'}>
 			{view.captionsOn && caption && !(expanded && card) && <div className="caption interactive" role="status">{caption}</div>}
-			{expanded && card && <CardView key={card.kind + ((card as any).questionId ?? (card as any).approvalId ?? '')} card={card} view={view} actions={actions} />}
+			{expanded && card && <CardView key={card.kind + ((card as any).questionId ?? (card as any).approvalId ?? (card as any).consentId ?? '')} card={card} view={view} actions={actions} />}
 			{/* The voice stage carries its own mic, stop and status: showing the capsule under it too would be redundant. */}
 			{!(expanded && card?.kind === 'palette') && <CapsuleView view={view} actions={actions} />}
 			<div aria-live="polite" className="sr-only" id="announcer" />

@@ -9,6 +9,7 @@ export interface Actions {
 	hide(): void;
 	answer(questionId: string, choice: string): void;
 	approve(approvalId: string, approve: boolean): void;
+	consent(consentId: string, approve: boolean): void;
 	submitText(text: string): void;
 	continueTask(): void;
 	openBrowser(): void;
@@ -76,6 +77,7 @@ export function CardView({ card, view, actions }: { card: CardModel; view: View;
 		<section className={`card interactive card-${card.kind}`} aria-label="Yuna">
 			{card.kind === 'question' && <QuestionCard card={card} actions={actions} />}
 			{card.kind === 'approval' && <ApprovalCard card={card} actions={actions} />}
+			{card.kind === 'consent' && <ConsentCard card={card} actions={actions} />}
 			{card.kind === 'working' && <WorkingCard card={card} busy={view.busyLabel} />}
 			{card.kind === 'receipt' && <ReceiptCard card={card} actions={actions} />}
 			{card.kind === 'problem' && <ProblemCard card={card} actions={actions} />}
@@ -123,6 +125,28 @@ function QuestionCard({ card, actions }: { card: Extract<CardModel, { kind: 'que
 				<input className="text-input" value={text} onChange={(e) => setText(e.target.value)} placeholder={card.choices.length ? 'Or type it…' : 'Type your answer…'} aria-label="Answer" />
 			</form>
 			<p className="hint">Or just say it.</p>
+		</>
+	);
+}
+
+function ConsentCard({ card, actions }: { card: Extract<CardModel, { kind: 'consent' }>; actions: Actions }) {
+	const remaining = useCountdown(card.expiresAt);
+	const keep = useRef<HTMLButtonElement>(null);
+	useEffect(() => keep.current?.focus({ preventScroll: true }), [card.consentId]);
+	return (
+		<>
+			<p className="eyebrow">Leaves this PC</p>
+			<h2 className="card-title">{card.what === 'screenshot' ? 'Send a screenshot to Gemini?' : 'Send this page’s text to Gemini?'}</h2>
+			<p>{card.summary}. Nothing is sent unless you say yes.</p>
+			<div className="card-actions">
+				<button ref={keep} className="button primary" onClick={() => actions.consent(card.consentId, false)}>
+					Keep it local
+				</button>
+				<button className="button" onClick={() => actions.consent(card.consentId, true)}>
+					Send once
+				</button>
+			</div>
+			<p className="hint">Say “yes” or “no”. {remaining > 0 ? `No answer in ${remaining}s means no.` : 'Not sent.'}</p>
 		</>
 	);
 }

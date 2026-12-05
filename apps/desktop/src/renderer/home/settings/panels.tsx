@@ -10,7 +10,7 @@ import { AudioManager } from '../../lib/audio';
 import { englishVoices } from '../../lib/speech';
 import { mockView } from '../mock';
 import { relative } from '../sections/LiveControl';
-import { type ActivityItem, api, type Diagnostics, type Preference, type ProfileFact, type Workflow, yuna } from '../service';
+import { type ActivityItem, type AiStatus, api, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type Workflow, yuna } from '../service';
 import { useYuna } from '../store';
 import { Confirm, Group, Pill, Row, Segmented, Select, Slider, Toggle } from './controls';
 
@@ -240,72 +240,145 @@ export function Voice() {
 
 // ------------------------------------------------------------------ AI & providers
 
+// Model choices offered for download. Sizes are Ollama's download sizes (registry, 2026-12-05); the graphics card needs a
+// little more while a model runs. None is downloaded until the owner presses Download, and none is marked as tested.
+const MODEL_CHOICES: Array<{ name: string; role: Role; size: string; note: string }> = [
+	{ name: 'qwen3:8b', role: 'main', size: '5.2 GB', note: 'Stronger planning and answers. Uses most of an 8 GB card.' },
+	{ name: 'qwen3:4b', role: 'main', size: '2.5 GB', note: 'Faster, lighter; leaves room on the card.' },
+	{ name: 'qwen3:1.7b', role: 'fast', size: '1.4 GB', note: 'Quick decisions such as form corrections. Optional: reasoning model is used if unset.' },
+	{ name: 'qwen3-vl:4b', role: 'vision', size: '3.3 GB', note: 'Finds things on screen when OCR can’t. Swaps with the reasoning model.' },
+	{ name: 'qwen3-vl:8b', role: 'vision', size: '6.2 GB', note: 'More accurate on busy screens; slower to swap in on 8 GB.' },
+	{ name: 'nomic-embed-text', role: 'embedding', size: '0.27 GB', note: 'For memory search (used from a later update).' },
+];
+const ROLE_LABEL: Record<Role, string> = { main: 'Reasoning', fast: 'Quick decisions', vision: 'Screen understanding', embedding: 'Memory search' };
+const CLOUD_LABEL: Record<CloudRole, string> = { main: 'Reasoning and answers', fast: 'Quick decisions', vision: 'Screen understanding (asks before each screenshot)', voice: 'Voice conversation (Gemini Live; your microphone audio)' };
+const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
+
 export function Ai() {
+	const [ai, setAi] = useState<AiStatus | null | undefined>(undefined);
+	const [gpu, setGpu] = useState<Gpu | null>(null);
 	const [data, setData] = useState<Diagnostics | null | undefined>(undefined);
-	const [checking, setChecking] = useState(false);
-	const load = () => void api.diagnostics().then(setData);
+	const [pulling, setPulling] = useState<{ model: string; percent: number; status: string } | null>(null);
+	const [problem, setProblem] = useState('');
+	const [custom, setCustom] = useState('');
+	const [armed, setArmed] = useState('');
+	const load = () => {
+		void api.aiStatus().then(setAi);
+		void yuna.gpu().then(setGpu);
+		void api.diagnostics().then(setData);
+	};
 	useEffect(load, []);
+	useEffect(
+		() =>
+			yuna.on.pullProgress((p) => {
+				const percent = p.total ? Math.round(((p.completed ?? 0) / p.total) * 100) : 0;
+				setPulling((current) => (current && current.model === p.model ? { model: p.model, percent: percent || current.percent, status: p.status } : current));
+			}),
+		[],
+	);
+	const installed = ai?.ollama.installed ?? [];
+	const has = (name: string) => installed.includes(name) || installed.includes(`${name}:latest`);
+	const save = async (patch: Parameters<typeof api.setAiConfig>[0]) => {
+		const result = await api.setAiConfig(patch);
+		if (result?.error) setProblem(String(result.error));
+		load();
+	};
+	const download = async (name: string, role?: Role) => {
+		setProblem('');
+		setPulling({ model: name, percent: 0, status: 'starting' });
+		const result = await yuna.pullModel(name);
+		setPulling(null);
+		if (!result.ok) {
+			setProblem(`Download of ${name} stopped: ${result.error}`);
+			return;
+		}
+		if (role && !ai?.models[role]) await save({ models: { [role]: name } });
+		else load();
+	};
+	const hybrid = ai?.mode === 'hybrid';
 	const g = data?.gemini;
-	const tone = !data ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off';
+	if (ai === undefined) return <p className="s-row-hint">Asking Yuna’s service about AI models…</p>;
+	if (ai === null) return <p className="s-row-why">Yuna’s service isn’t reachable, so AI settings can’t be shown. The startup bar at the top says what’s wrong.</p>;
 	return (
 		<>
-			<Group title="Gemini">
-				<Row
-					id="gemini"
-					label="Connection"
-					status={<Pill tone={tone}>{data === undefined ? 'checking…' : !data ? 'service offline' : g?.ok ? 'connected' : g?.configured ? 'problem' : 'no key'}</Pill>}
-					hint={data === undefined ? 'Asking Yuna’s service about Gemini…' : !data ? 'Yuna’s service isn’t reachable, so Gemini can’t be checked. Run scripts/deploy.ps1.' : g?.ok ? `Checked in ${g.check_ms ?? '?'} ms · ${g.models_visible ?? '?'} models visible to this key.` : g?.detail || 'Gemini isn’t configured. Yuna runs in local mode.'}
-				>
-					<button
-						className="h-btn is-small is-ghost"
-						disabled={!data || checking}
-						onClick={async () => {
-							setChecking(true);
-							await api.recheckGemini();
-							load();
-							setChecking(false);
-						}}
-					>
-						<RefreshCw size={13} className={checking ? 'h-spin' : ''} aria-hidden="true" /> Check again
+			<Group title="Where AI runs" note={hybrid ? 'Hybrid: Gemini handles only the jobs switched on below. If the local model fails, Yuna says so; she never falls back to Gemini.' : 'Local only: every AI job runs on this PC. Nothing is sent to Google, not even a key check.'}>
+				<Row id="ai-mode" label="Mode">
+					<Segmented id="ai-mode" label="Where AI runs" value={ai.mode} onChange={(mode) => void save({ mode })} options={[['local', 'Local only'], ['hybrid', 'Hybrid']]} />
+				</Row>
+			</Group>
+			<Group title="This PC">
+				<Row id="ollama" label="Ollama" status={<Pill tone={ai.ollama.ok ? 'ok' : 'warn'}>{ai.ollama.ok ? `running · v${ai.ollama.version}` : 'not running'}</Pill>} hint={ai.ollama.ok ? `${installed.length} model${installed.length === 1 ? '' : 's'} downloaded.` : ai.ollama.detail || 'Yuna starts Ollama by herself when she starts.'}>
+					<button className="h-btn is-small is-ghost" onClick={load}>
+						<RefreshCw size={13} aria-hidden="true" /> Check again
 					</button>
 				</Row>
-				{g?.ok && (
-					<dl className="s-kv">
-						<dt>Reasoning</dt>
-						<dd>
-							{g.reasoning_model}
-							{g.thinking ? ` · thinking ${g.thinking.toLowerCase()}` : ''}
-						</dd>
-						<dt>Vision</dt>
-						<dd>{g.vision_model ?? g.reasoning_model}</dd>
-						<dt>Live voice</dt>
-						<dd>{g.live_model ?? 'none'}</dd>
-					</dl>
-				)}
-			</Group>
-			<Group title="Credentials">
-				<Row
-					id="keys"
-					label="API keys"
-					status={<Pill tone="neutral">{data === undefined ? '…' : !data ? 'unknown' : g?.keys_configured ? `${g.keys_configured} configured` : 'none'}</Pill>}
-					hint={
-						<>
-							Keys live in <code>.env</code> on this computer (<code>GEMINI_API_KEY</code> or <code>GEMINI_API_KEY_1</code>…<code>_9</code>), read only by Yuna’s service. This window never receives them. {g?.key ? `In use: ${g.key}.` : ''} After editing, run <code>scripts/deploy.ps1</code>.
-						</>
-					}
-					disabledReason="Adding or changing keys inside the app isn’t available yet."
-				/>
-				<Row id="usage" label="Usage" disabledReason="Yuna doesn’t track Gemini usage yet. Google AI Studio shows usage for your keys." />
-			</Group>
-			<Group title="Fallback">
-				<Row id="fallback" label="When Gemini isn’t available" hint="On a quota or auth error, the next configured key takes over. With no working key, Yuna falls back to local mode: Whisper on this computer and the local router (apps, music, volume, files, forms).">
-					<Pill tone="neutral">Local mode</Pill>
+				<Row id="gpu" label="Graphics card" hint={gpu ? `${(gpu.usedMb / 1024).toFixed(1)} of ${(gpu.totalMb / 1024).toFixed(1)} GB in use right now.` : 'No NVIDIA card was found; models would run on the processor, much more slowly.'}>
+					{gpu && <Pill tone="neutral">{gpu.name}</Pill>}
 				</Row>
-				<Row id="fallback-other" label="Other AI providers" disabledReason="Only Gemini is supported. No other provider can be configured." />
+				{ai.ollama.loaded.map((model) => (
+					<Row key={model.name} id={`loaded-${model.name}`} label={model.name} hint={`Loaded · ${gb(model.size_vram)} on the graphics card`}>
+						<button className="h-btn is-small is-ghost" onClick={() => void api.unloadModel(model.name).then(load)}>
+							Unload
+						</button>
+					</Row>
+				))}
+			</Group>
+			<Group title="Model for each job" note="Choose from models already on this PC. A job with no model says so when you ask for it.">
+				{(Object.keys(ROLE_LABEL) as Role[]).map((role) => {
+					const state = ai.roles[role];
+					const options: Array<[string, string]> = [['', role === 'fast' ? 'Same as reasoning' : 'Not chosen'], ...installed.map((name): [string, string] => [name, name])];
+					const current = ai.models[role] ?? '';
+					if (current && !options.some(([value]) => value === current)) options.push([current, `${current} (not downloaded)`]);
+					return (
+						<Row key={role} id={`model-${role}`} label={ROLE_LABEL[role]} status={<Pill tone={state.provider === 'gemini' ? 'neutral' : state.ready ? 'ok' : 'off'}>{state.provider === 'gemini' ? 'Gemini' : state.ready ? 'ready' : 'not ready'}</Pill>} hint={state.provider === 'gemini' ? 'Switched to Gemini below.' : state.detail.replace(/ in Settings → AI.$/, '.') || undefined}>
+							<Select label={`${ROLE_LABEL[role]} model`} value={current} onChange={(name) => void save({ models: { [role]: name } })} options={options} />
+						</Row>
+					);
+				})}
+			</Group>
+			<Group title="Download a model" note="Downloads come from Ollama’s library and stay on this PC. Nothing downloads unless you press Download. These are suggestions for an 8 GB card and haven’t been tested on this PC yet.">
+				{problem && <p className="s-row-why">{problem}</p>}
+				<div className="ai-choices">
+					{MODEL_CHOICES.map((choice) => (
+						<div key={choice.name} className="ai-choice">
+							<div>
+								<strong>{choice.name}</strong> · {ROLE_LABEL[choice.role]} · {choice.size}
+								<small>{choice.note}</small>
+								{pulling?.model === choice.name && (
+									<div className="ai-progress" role="progressbar" aria-valuenow={pulling.percent} aria-valuemin={0} aria-valuemax={100} aria-label={`Downloading ${choice.name}`}>
+										<span style={{ width: `${pulling.percent}%` }} />
+									</div>
+								)}
+							</div>
+							{has(choice.name) ? (
+								<Confirm label="Remove" confirmLabel={`Remove ${choice.name}?`} armed={armed === choice.name} setArmed={(v) => setArmed(v ? choice.name : '')} onConfirm={() => void api.deleteModel(choice.name).then(load)} />
+							) : (
+								<button className="h-btn is-small" disabled={!ai.ollama.ok || !!pulling} onClick={() => void download(choice.name, choice.role)}>
+									{pulling?.model === choice.name ? `${pulling.percent}%` : 'Download'}
+								</button>
+							)}
+						</div>
+					))}
+				</div>
+				<Row id="ai-custom" label="Another model" hint="Any name from ollama.com/library, e.g. llama3.2:3b.">
+					<input className="s-input" value={custom} onChange={(e) => setCustom(e.target.value.trim())} placeholder="name:tag" aria-label="Model name" />
+					<button className="h-btn is-small" disabled={!custom || !ai.ollama.ok || !!pulling || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$/.test(custom)} onClick={() => void download(custom)}>
+						Download
+					</button>
+				</Row>
+			</Group>
+			<Group title="Gemini (Hybrid only)" note="Each switch sends that job’s requests to Google. Screenshots and page text still ask you each time before they leave this PC.">
+				{(Object.keys(CLOUD_LABEL) as CloudRole[]).map((role) => (
+					<Row key={role} id={`cloud-${role}`} label={CLOUD_LABEL[role]} disabledReason={hybrid ? undefined : 'Switch to Hybrid to use Gemini for this.'}>
+						<Toggle label={CLOUD_LABEL[role]} disabled={!hybrid} checked={ai.gemini_roles.includes(role)} onChange={(on) => void save({ gemini_roles: on ? [...ai.gemini_roles, role] : ai.gemini_roles.filter((r) => r !== role) })} />
+					</Row>
+				))}
+				<Row id="gemini" label="Connection" status={<Pill tone={!hybrid ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off'}>{!hybrid ? 'not used' : g?.ok ? 'connected' : g?.configured ? (g?.checked ? 'problem' : 'checking…') : 'no key'}</Pill>} hint={!hybrid ? 'Local only never contacts Google.' : g?.ok ? `${g.reasoning_model} · keys: ${g.keys_configured}` : g?.detail || 'Add GEMINI_API_KEY to .env on this PC, then run scripts/deploy.ps1.'} />
 			</Group>
 		</>
 	);
 }
+
 
 // ------------------------------------------------------------------ Permissions
 
@@ -624,6 +697,7 @@ export function ActivityPanel() {
 			hide: () => undefined,
 			answer: (id, choice) => void yuna.answer(id, choice),
 			approve: (id, approve) => void yuna.approve(id, approve),
+			consent: (id, approve) => void yuna.consent(id, approve),
 			submitText: (text) => void yuna.say(text),
 			continueTask: () => void yuna.continueTask(),
 			openBrowser: () => yuna.openBrowser(),
