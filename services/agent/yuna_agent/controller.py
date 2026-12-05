@@ -1,0 +1,1194 @@
+"""The single authoritative task controller.
+
+Conversation (voice in, speech out) and execution (browser actions) are separate: the controller turns finalized
+intents into task changes, and a task's flow runs as its own asyncio task so audio and interruptions never wait on it.
+
+Integrity rules enforced here and in PermissionGate:
+- every change to the task's goal or constraints increments `revision` and `execution_generation`;
+- a flow only acts while its generation is current, and the gate refuses anything planned for an older one;
+- "stop" bumps the generation immediately, without any model call, and reports an action already in flight;
+- approvals are bound to revision, origin, button and a hash of the material values, and expire.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import logging
+import re
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+
+from . import intents
+from .assistant import route_locally
+from .browser.cdp import CDPDisconnected, CDPError
+from .browser.session import BrowserSession, BrowserUnavailable
+from .config import Settings
+from .contracts import (
+	TERMINAL_STATUSES,
+	Action,
+	ActionKind,
+	ActionResult,
+	ApprovalRequest,
+	ClientCommand,
+	EventType,
+	FieldKind,
+	FieldStatus,
+	ObservedButton,
+	ObservedField,
+	PageObservation,
+	Question,
+	Task,
+	TaskField,
+	TaskStatus,
+	now_ms,
+)
+from .events import EventBus
+from .matcher import CONSENT, best_option, express_value, normalize, option_for_label, place_field
+from .permissions import PermissionGate, origin_of, params_hash
+from .store import Store
+
+log = logging.getLogger("yuna.controller")
+MATERIAL_LABEL = re.compile(r"\b(name|email|program|major|intake|term|course|amount|total|price|quantity|date of birth)\b", re.I)
+
+
+class Superseded(Exception):
+	"""The flow's generation is no longer current: stop quietly, the controller has already said what happened."""
+
+
+class Controller:
+	def __init__(self, bus: EventBus, browser: BrowserSession, gate: PermissionGate, store: Store, settings: Settings, gemini=None) -> None:
+		self.bus = bus
+		self.browser = browser
+		self.gate = gate
+		self.store = store
+		self.settings = settings
+		self.gemini = gemini
+		self.assistant = None  # set by app.py: the desktop assistant shares this controller's stop
+		self.task: Task | None = None
+		self.last_completed: Task | None = None
+		self._flow: asyncio.Task | None = None
+		self._waiter: asyncio.Future | None = None  # answer or approval the flow is waiting for
+		self._waiting_for: str = ""
+		self._running = asyncio.Event()
+		self._running.set()
+		self._hold_until = 0.0
+		self._in_flight: Action | None = None
+		self._selected_target: dict | None = None
+		self._seen_commands: OrderedDict[str, None] = OrderedDict()
+		self._last_spoken = ""
+		self._acks: list[str] = []
+		self._written: dict[str, str] = {}  # element id -> value Yuna last wrote (to recognise user edits)
+		self._workflow_hints: dict[str, str] = {}
+		self._back_moves = 0
+		self._final_answer_heard = ""  # last finalized user words, used to ground model-relayed approvals
+		self._submitted_tasks: set[str] = set()  # tasks whose submit click was sent (receipt = completion)
+
+	# ------------------------------------------------------------------ events and speech
+
+	def _emit(self, event_type: EventType, payload: dict | None = None, **fields) -> None:
+		task = self.task
+		if task is not None:
+			fields.setdefault("task_id", task.task_id)
+			fields.setdefault("task_revision", task.revision)
+			fields.setdefault("execution_generation", task.execution_generation)
+		self.bus.emit(event_type, payload or {}, **fields)
+
+	def say(self, text: str, kind: str = "info") -> None:
+		"""Speak and caption. The shell drops a `say` whose generation is older than the task's current one."""
+		self._last_spoken = text
+		self._emit(EventType.say, {"text": text, "kind": kind})
+
+	def publish(self) -> None:
+		if self.task is None:
+			self._emit(EventType.task_updated, {"task": None})
+			return
+		self.task.updated_at = now_ms()
+		self._emit(EventType.task_updated, {"task": self.task.model_dump(mode="json")})
+
+	@contextlib.asynccontextmanager
+	async def busy(self, label: str):
+		"""Brackets real pending work. The shell shows its loading loop only if this outlasts a short threshold."""
+		token = f"busy_{time.monotonic_ns()}"
+		self._emit(EventType.busy, {"id": token, "label": label, "active": True})
+		try:
+			yield
+		finally:
+			self._emit(EventType.busy, {"id": token, "label": label, "active": False})
+
+	# ------------------------------------------------------------------ commands
+
+	async def handle_command(self, command: ClientCommand) -> None:
+		if command.command_id in self._seen_commands:
+			return  # a re-sent command (UI reconnect, double click) never repeats its effect
+		self._seen_commands[command.command_id] = None
+		while len(self._seen_commands) > 500:
+			self._seen_commands.popitem(last=False)
+
+		if command.type == "activate":
+			if self.assistant is not None:
+				self.assistant.capture_foreground_soon()  # the window the user was in, for typing/dictation
+			await self._capture_target()
+		elif command.type == "control" and command.control:
+			await self.control(command.control)
+		elif command.type == "utterance":
+			await self.utterance(command.text, command.input_mode)
+		elif command.type == "answer":
+			task = self.task
+			if task and task.question and command.question_id == task.question.question_id and command.choice:
+				self._resolve_waiter("answer", command.choice)
+		elif command.type == "approval":
+			task = self.task
+			if task and task.approval and command.approval_id == task.approval.approval_id and task.approval.state == "pending":
+				self._grant_or_deny(bool(command.approve), source=f"approval card ({command.input_mode})")
+
+	async def _capture_target(self) -> None:
+		"""Called the moment Yuna is opened, before its own UI could take focus."""
+		try:
+			target = await asyncio.wait_for(self.browser.focused_target(), 2.0)
+		except (BrowserUnavailable, CDPError, asyncio.TimeoutError, OSError):
+			target = None
+		if target and not self.gate.domain_blocked(target.get("url", "")):
+			self._selected_target = target
+		elif target:
+			self._selected_target = target  # still useful for "where is", but forms there will be refused by the gate
+		self._emit(EventType.notice, {"kind": "target", "url": (target or {}).get("url", ""), "title": (target or {}).get("title", "")})
+
+	async def control(self, control: str) -> None:
+		if control == "hold":
+			self._hold_until = time.monotonic() + 4.0
+			return
+		if control == "release":
+			self._hold_until = 0.0
+			return
+		if control == "stop":
+			await self.stop()
+		elif control == "pause":
+			self.pause()
+		elif control == "continue":
+			await self.resume()
+		elif control == "dismiss":
+			# Hiding the card is not cancelling: the task keeps its state.
+			self._emit(EventType.clear_highlight, {})
+
+	async def utterance(self, text: str, input_mode: str = "voice") -> None:
+		self._hold_until = 0.0
+		self._final_answer_heard = text
+		for segment in intents.segments(text):
+			task = self.task
+			waiting = bool(task and task.status in (TaskStatus.needs_input, TaskStatus.needs_approval))
+			intent = intents.classify(
+				segment,
+				question_pending=bool(task and task.question and task.status == TaskStatus.needs_input),
+				approval_pending=bool(task and task.approval and task.approval.state == "pending"),
+			)
+			form_active = bool(task and task.kind == "form_fill" and task.status not in TERMINAL_STATUSES)
+			# Everything that isn't about a form goes to the assistant (apps, music, volume, files, dictation…). A form
+			# waiting on the user keeps priority, so "yes"/"Computer Science" can't be mistaken for a desktop command.
+			# "Pause" / "pause the music" / "stop the song" with no form in progress is about media, not a task.
+			media_control = intent.kind in ("pause", "continue", "stop") and not form_active and route_locally(segment) is not None
+			if self.assistant is not None and not waiting and (intent.kind in ("open", "dismiss") or media_control or (intent.kind == "correction" and not form_active)):
+				if await self.assistant.handle(segment):
+					continue
+			await self._dispatch(intent)
+
+	async def _dispatch(self, intent: intents.Intent) -> None:
+		kind = intent.kind
+		task = self.task
+		if kind == "empty":
+			return
+		if kind == "stop":
+			await self.stop()
+		elif kind == "pause":
+			self.pause()
+		elif kind == "continue":
+			await self.resume()
+		elif kind == "approve":
+			self._grant_or_deny(True)
+		elif kind == "deny":
+			self._grant_or_deny(False)
+		elif kind == "status":
+			self.say(self.describe_status())
+		elif kind == "repeat":
+			self.say(self._last_spoken or "I haven't said anything yet.")
+		elif kind == "read_back":
+			self.say(self.read_back())
+		elif kind == "remember":
+			self.remember_workflow()
+		elif kind == "run_workflow":
+			await self.run_workflow(intent.slots.get("name", ""))
+		elif kind == "answer":
+			self._resolve_waiter("answer", intent.slots.get("answer", intent.text))
+		elif kind == "correction":
+			await self.correct(intent)
+		elif kind == "fill":
+			await self.start_form_task(intent.text)
+		elif kind == "where":
+			await self.where_is(intent.slots.get("query", ""))
+		elif kind == "dismiss":
+			self._emit(EventType.clear_highlight, {})
+		else:
+			await self.open_request(intent.text, task)
+
+	# ------------------------------------------------------------------ task lifecycle
+
+	def _supersede(self, reason: str) -> None:
+		"""Change of plan: invalidate queued work, pending questions and approvals of the old generation."""
+		task = self.task
+		if task is None:
+			return
+		task.revision += 1
+		task.execution_generation += 1
+		if task.approval and task.approval.state in ("pending", "granted"):
+			task.approval.state = "superseded"
+		task.approval = None
+		task.question = None
+		self._cancel_waiter(reason)
+
+	def _cancel_waiter(self, reason: str) -> None:
+		if self._waiter and not self._waiter.done():
+			self._waiter.set_exception(Superseded(reason))
+		self._waiter = None
+		self._waiting_for = ""
+
+	def _resolve_waiter(self, kind: str, value) -> None:
+		if self._waiter and not self._waiter.done() and self._waiting_for == kind:
+			self._waiter.set_result(value)
+		elif kind == "answer":
+			self.say("I wasn't waiting for an answer just now.")
+
+	def _alive(self, generation: int) -> bool:
+		task = self.task
+		return task is not None and task.execution_generation == generation and task.status not in TERMINAL_STATUSES
+
+	def _check(self, generation: int) -> None:
+		if not self._alive(generation):
+			raise Superseded("generation changed")
+
+	async def stop(self) -> None:
+		task = self.task
+		caller = " < ".join(frame.function for frame in inspect.stack()[1:4])
+		log.info("stop requested (task %s, status %s) via %s", task.task_id if task else None, task.status if task else None, caller)
+		self._emit(EventType.clear_highlight, {})
+		if self.assistant is not None:
+			self.assistant.cancel_all()  # desktop actions in flight (opening an app, finding a song) end here too
+		if task is None or task.status in TERMINAL_STATUSES:
+			self.say("Stopped.", "result")
+			return
+		task.execution_generation += 1  # from this instant the gate refuses everything already planned
+		task.status = TaskStatus.cancelled
+		self._cancel_waiter("stopped")
+		self._running.set()
+		in_flight = self._in_flight
+		if in_flight is not None and in_flight.kind in (ActionKind.submit, ActionKind.click):
+			task.status = TaskStatus.outcome_unknown
+			task.status_detail = "Stopped while a click was being sent; I can't undo it."
+			self.say("I stopped. The last click was already sent, so its result is unconfirmed.", "result")
+		else:
+			task.status_detail = "Stopped by you. Everything already filled stays on the page."
+			self.say("Stopped. What's already filled stays on the page.", "result")
+		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
+		self.publish()
+
+	def pause(self) -> None:
+		task = self.task
+		if task is None or task.status in TERMINAL_STATUSES:
+			self.say("Nothing is running.")
+			return
+		self._running.clear()
+		task.status = TaskStatus.paused
+		task.status_detail = "Paused. Say continue when you're ready."
+		self.say("Paused.")
+		self.publish()
+
+	async def resume(self) -> None:
+		task = self.task
+		if task is None:
+			self.say("There's nothing to continue.")
+			return
+		if task.status == TaskStatus.paused or task.status == TaskStatus.outcome_unknown or task.status == TaskStatus.blocked:
+			self._supersede("resumed")
+			task.status = TaskStatus.running
+			task.status_detail = "Checking the page again."
+			self._running.set()
+			self.publish()
+			self.say("Continuing from what's on the page now.")
+			self._start_flow()
+		elif task.status in TERMINAL_STATUSES:
+			self.say("That task already finished.")
+		else:
+			self.say("I'm already working on it.")
+
+	async def start_form_task(self, goal: str, workflow: dict | None = None) -> None:
+		if self.task and self.task.status not in TERMINAL_STATUSES:
+			# A new request replaces the old one; nothing from the old generation can run after this.
+			self.task.execution_generation += 1
+			self.task.status = TaskStatus.cancelled
+			self._cancel_waiter("replaced")
+		target = self._selected_target
+		if target is not None:
+			# The tab captured at activation may have closed since; fall back to the focused one.
+			try:
+				live = {t["targetId"]: t for t in await asyncio.wait_for(self.browser.page_targets(), 3)}
+				target = live.get(target["targetId"])
+			except (BrowserUnavailable, CDPError, asyncio.TimeoutError, OSError):
+				target = None
+		if target is None:
+			try:
+				target = await asyncio.wait_for(self.browser.focused_target(), 3)
+			except (BrowserUnavailable, CDPError, asyncio.TimeoutError, OSError) as error:
+				message = str(error) if isinstance(error, BrowserUnavailable) else "I couldn't reach the Yuna browser."
+				self.say(message, "error")
+				self._emit(EventType.error, {"kind": "browser", "message": message})
+				return
+		if target is None:
+			self.say("I don't see a page open in the Yuna browser.", "error")
+			return
+		blocked = self.gate.domain_blocked(target.get("url", ""))
+		if blocked:
+			self.say("I'm not allowed to fill forms on this site. You can allow it in settings.", "error")
+			self._emit(EventType.error, {"kind": "permission", "message": blocked})
+			return
+		self.task = Task(kind="form_fill", goal=goal, target_id=target["targetId"], target_url=target.get("url", ""))
+		self.task.status_detail = "Reading the form."
+		self._written.clear()
+		self._acks.clear()
+		self._back_moves = 0
+		self._workflow_hints = {}
+		if workflow:
+			self.task.workflow_id = workflow["workflow_id"]
+			for step in workflow["body"].get("steps", []):
+				for field in step.get("fields", []):
+					if field.get("profile_key"):
+						self._workflow_hints[normalize(field["label"])] = field["profile_key"]
+		self.publish()
+		self.say("On it.")
+		self._start_flow()
+
+	def _start_flow(self) -> None:
+		task = self.task
+		assert task is not None
+		generation = task.execution_generation
+		self._flow = asyncio.create_task(self._run_flow(generation))  # referenced by self._flow until replaced
+
+	async def _run_flow(self, generation: int) -> None:
+		task = self.task
+		try:
+			await self._form_flow(generation)
+		except Superseded:
+			return
+		except BrowserUnavailable as error:
+			if self._alive(generation) and task:
+				task.status = TaskStatus.blocked
+				task.blocker = str(error)
+				self.say("I lost the browser. Your form is still open; say continue once it's back.", "error")
+				self.publish()
+		except (CDPDisconnected, ConnectionError, OSError):
+			if self._alive(generation) and task:
+				task.status = TaskStatus.blocked
+				task.blocker = "browser connection dropped"
+				self.say("I lost the connection to the browser. Your form is still open.", "error")
+				self.publish()
+		except Exception:
+			log.exception("flow failed")
+			if self._alive(generation) and task:
+				task.status = TaskStatus.failed
+				task.status_detail = "Something went wrong on my side."
+				self.say("Something went wrong on my side. Your form is still open.", "error")
+				self.publish()
+
+	# ------------------------------------------------------------------ the form flow
+
+	async def _observe(self, generation: int) -> PageObservation:
+		task = self.task
+		assert task is not None and task.target_id
+		self._check(generation)
+		observation = await self.browser.observe(task.target_id)
+		self._check(generation)
+		return observation
+
+	def _task_field(self, field: ObservedField, observation: PageObservation) -> TaskField:
+		task = self.task
+		assert task is not None
+		existing = task.fields.get(field.field_id)
+		if existing is None:
+			existing = TaskField(
+				field_id=field.field_id,
+				label=field.label,
+				kind=field.kind,
+				required=field.required,
+				options=field.options,
+				step=observation.step_label or observation.heading,
+			)
+			task.fields[field.field_id] = existing
+		existing.observed_value = field.value if field.kind != FieldKind.checkbox else ("checked" if field.checked else "")
+		existing.options = field.options
+		existing.material = bool(MATERIAL_LABEL.search(field.label)) or bool(existing.source and existing.source.startswith("user"))
+		return existing
+
+	def _decision_for(self, field: ObservedField) -> str | None:
+		task = self.task
+		assert task is not None
+		return task.decisions.get(normalize(field.label))
+
+	def _plan(self, field: ObservedField, task_field: TaskField, profile: dict[str, str]) -> tuple[str, str | None, str]:
+		"""('fill', entry, source) | ('ask', None, reason) | ('consent', None, '') | ('skip', None, reason)"""
+		decision = self._decision_for(field)
+		if decision is not None:
+			entry, problem = express_value(field, decision)
+			if entry is None:
+				return "ask", None, problem
+			return "fill", entry, task_field.source or "user"
+		placement = place_field(field, self._workflow_hints)
+		if placement.consent:
+			return "consent", None, ""
+		if placement.profile_key and placement.profile_key in profile:
+			entry, problem = express_value(field, profile[placement.profile_key])
+			task_field.profile_key = placement.profile_key
+			if entry is None:
+				return "ask", None, problem
+			task_field.source = f"profile:{placement.profile_key}"
+			return "fill", entry, task_field.source
+		if field.required:
+			return "ask", None, placement.reason or "not in your approved profile"
+		return "skip", None, "optional and not in your profile"
+
+	@staticmethod
+	def _same_value(field: ObservedField, entry: str) -> bool:
+		if field.kind in (FieldKind.select, FieldKind.radio):
+			return normalize(field.value) == normalize(entry)
+		return field.value.strip() == entry.strip()
+
+	async def _form_flow(self, generation: int) -> None:
+		task = self.task
+		assert task is not None
+		profile = await asyncio.to_thread(self.store.approved_values)
+		idle_rounds = 0
+		while True:
+			self._check(generation)
+			await self._running.wait()
+			task.steps_taken += 1
+			if task.steps_taken > self.settings.max_task_steps:
+				task.status = TaskStatus.blocked
+				task.blocker = "step limit reached"
+				task.status_detail = "Stopped after too many steps, to be safe."
+				self.say("I've taken more steps than I expected, so I stopped to be safe. Your form is still open.", "error")
+				self.publish()
+				return
+			async with self.busy("Reading the page"):
+				observation = await self._observe(generation)
+			if observation.receipt_reference and task.task_id in self._submitted_tasks:
+				await self._finish_with_receipt(observation)
+				return
+			self._absorb_user_edits(observation)
+
+			missing: list[tuple[ObservedField, TaskField, str]] = []
+			consents: list[ObservedField] = []
+			acted = False
+			for field in observation.fields:
+				if not field.visible or field.disabled or field.kind == FieldKind.file:
+					continue
+				task_field = self._task_field(field, observation)
+				plan, entry, detail = self._plan(field, task_field, profile)
+				if plan == "consent":
+					consents.append(field)
+					task_field.status = FieldStatus.pending
+					continue
+				if plan == "skip":
+					if task_field.status == FieldStatus.pending:
+						task_field.status = FieldStatus.skipped
+					continue
+				if plan == "ask":
+					if field.value and task_field.status in (FieldStatus.user_kept, FieldStatus.verified):
+						continue
+					if field.required:
+						task_field.status = FieldStatus.missing if "match" not in detail else FieldStatus.ambiguous
+						missing.append((field, task_field, detail))
+					continue
+				assert entry is not None
+				if self._same_value(field, entry):
+					task_field.status = FieldStatus.verified
+					task_field.observed_value = field.value
+					self._ack_if_corrected(task_field)
+					continue
+				if task_field.status == FieldStatus.user_kept:
+					continue
+				if task_field.attempts >= 2:
+					# Bounded recovery: a field that won't take the value becomes a question, not a loop.
+					if task_field.status != FieldStatus.ambiguous:
+						task_field.status = FieldStatus.error
+						missing.append((field, task_field, "couldn't enter"))
+					continue
+				task_field.attempts += 1
+				await self._fill(generation, observation, field, task_field, entry)
+				acted = True
+			self.publish()
+			if acted:
+				idle_rounds = 0
+				continue  # re-observe after changes: pages often reveal fields or validation after input
+
+			invalid = [field for field in observation.fields if field.validation_message and field.value]
+			if invalid:
+				field = invalid[0]
+				task_field = task.fields[field.field_id]
+				await self._ask(generation, field, f"The page says “{field.validation_message}”. What should I put for {field.label}?")
+				continue
+
+			if missing:
+				field, task_field, detail = missing[0]
+				await self._ask(generation, field, self._question_text(field, detail))
+				continue
+
+			if await self._go_back_for_off_page_decisions(generation, observation):
+				continue
+
+			next_button = next((b for b in observation.buttons if b.kind == "next" and not b.disabled), None)
+			submit_button = next((b for b in observation.buttons if b.kind == "submit" and not b.disabled), None)
+			if next_button and not consents:
+				await self._advance(generation, observation, next_button)
+				continue
+			if submit_button:
+				await self._submit(generation, observation, submit_button, consents)
+				return
+			idle_rounds += 1
+			if idle_rounds > 2:
+				task.status = TaskStatus.blocked
+				task.blocker = "no way forward found"
+				task.status_detail = "I filled what I could but don't see how to continue on this page."
+				self.say("I filled what I could, but I don't see how to continue on this page. Over to you.", "result")
+				self.publish()
+				return
+
+	def _absorb_user_edits(self, observation: PageObservation) -> None:
+		"""Values the user typed themselves win: Yuna won't overwrite them and says so."""
+		task = self.task
+		assert task is not None
+		edited = {edit.get("element_id") for edit in observation.user_edits}
+		for field in observation.fields:
+			if field.field_id in edited:
+				task_field = task.fields.get(field.field_id)
+				if task_field and task_field.status != FieldStatus.user_kept:
+					task_field.status = FieldStatus.user_kept
+					task_field.source = "user:typed"
+					task_field.observed_value = field.value
+					self._emit(EventType.notice, {"kind": "user_edit", "label": field.label})
+
+	def _question_text(self, field: ObservedField, detail: str) -> str:
+		label = field.label.rstrip(":")
+		if field.options and len(field.options) <= 6:
+			choices = ", ".join(option.label for option in field.options[:-1]) + f", or {field.options[-1].label}"
+			return f"What should I choose for {label}? {choices}."
+		if "match" in detail:
+			return f"I'm not sure which {label} you mean. Which one should I pick?"
+		if "couldn't enter" in detail:
+			return f"I couldn't enter {label} on this page. What should it be? Or fill it yourself and say continue."
+		if "format" in detail:
+			return f"Which format does {label} need? I didn't want to guess."
+		return f"I need your {label.lower()}."
+
+	async def _ask(self, generation: int, field: ObservedField, prompt: str) -> str:
+		task = self.task
+		assert task is not None
+		task.question = Question(
+			field_id=field.field_id,
+			prompt=prompt,
+			choices=[option.label for option in field.options][:12],
+			task_revision=task.revision,
+		)
+		task.status = TaskStatus.needs_input
+		task.status_detail = prompt
+		await self._highlight(generation, field.field_id, field.label, "question")
+		self.publish()
+		self.say(prompt, "question")
+		answer = str(await self._wait("answer", generation))
+		# The user's answer stands even if they corrected something else in the same breath.
+		self._record_decision(field, answer, "answer")
+		self._check(generation)
+		task.question = None
+		task.status = TaskStatus.running
+		task.status_detail = f"Got it: {answer}."
+		self.publish()
+		return answer
+
+	async def _wait(self, kind: str, generation: int, timeout: float | None = None):
+		self._check(generation)
+		waiter = asyncio.get_running_loop().create_future()
+		self._waiter = waiter
+		self._waiting_for = kind
+		try:
+			if timeout is None:
+				return await waiter
+			return await asyncio.wait_for(asyncio.shield(waiter), timeout)
+		finally:
+			if self._waiter is waiter:  # never clear a newer flow's waiter
+				self._waiting_for = ""
+				self._waiter = None
+
+	def _record_decision(self, field: ObservedField, value: str, how: str) -> None:
+		task = self.task
+		assert task is not None
+		task.decisions[normalize(field.label)] = value
+		task_field = task.fields.get(field.field_id)
+		if task_field:
+			task_field.source = f"user:{how}@rev{task.revision}"
+			task_field.status = FieldStatus.pending
+			task_field.attempts = 0
+
+	def _ack_if_corrected(self, task_field: TaskField) -> None:
+		if task_field.label in self._acks:
+			self._acks.remove(task_field.label)
+			self.say(f"Done. {task_field.label.rstrip(':')} is now {task_field.observed_value}.", "result")
+
+	async def _fill(self, generation: int, observation: PageObservation, field: ObservedField, task_field: TaskField, entry: str) -> None:
+		task = self.task
+		assert task is not None and task.target_id
+		if field.kind == FieldKind.select:
+			option = option_for_label(field, entry)
+			kind, value = ActionKind.select, option.value if option else entry
+		elif field.kind == FieldKind.radio:
+			option = option_for_label(field, entry)
+			kind, value = ActionKind.check, option.value if option else ""
+		elif field.kind == FieldKind.checkbox:
+			kind, value = ActionKind.check, field.field_id
+		else:
+			kind, value = ActionKind.fill, entry
+		input_method = "set" if field.kind == FieldKind.date else "type"
+		action = Action(
+			task_id=task.task_id,
+			task_revision=task.revision,
+			execution_generation=generation,
+			kind=kind,
+			target_id=task.target_id,
+			element_id=field.field_id,
+			value=value,
+			input_method=input_method,
+			discloses_profile_data=bool(task_field.source and task_field.source.startswith("profile")),
+		)
+		task.status_detail = f"Filling {field.label}."
+		await self._highlight(generation, field.field_id, field.label, "focus")
+		result = await self._execute(action, observation.url)
+		if not result.ok:
+			task_field.status = FieldStatus.error
+			if "superseded" in result.detail:
+				raise Superseded(result.detail)
+			self._emit(EventType.notice, {"kind": "refused", "label": field.label, "detail": result.detail})
+			return
+		# Verify from the page itself, not from what we meant to type.
+		observed = await self.browser.read_value(task.target_id, field.field_id if kind != ActionKind.check or field.kind == FieldKind.checkbox else value)
+		if field.kind == FieldKind.radio:
+			observed = entry if observed == "checked" else ""
+		task_field.observed_value = observed
+		task_field.proposed_value = entry
+		matches = normalize(observed) == normalize(entry) if field.kind in (FieldKind.select, FieldKind.radio) else observed.strip() == entry.strip()
+		task_field.status = FieldStatus.verified if matches else FieldStatus.error
+		self._written[field.field_id] = observed
+		self._ack_if_corrected(task_field)
+
+	async def _execute(self, action: Action, page_url: str, current_hash: str | None = None) -> ActionResult:
+		task = self.task
+		assert task is not None
+		async with self.browser.execution_lock:
+			# Give the user the turn: while they're speaking, no new mutation starts (bounded wait).
+			while time.monotonic() < self._hold_until:
+				await asyncio.sleep(0.05)
+			await self._running.wait()
+			if action.kind in (ActionKind.click, ActionKind.submit):
+				await self._wait_until_visible(action.target_id, action.execution_generation)
+			# Checked after any wait: a stop or change while waiting makes this action stale, and the gate refuses it.
+			decision = self.gate.authorize(action, task, page_url, current_hash)
+			if not decision.allowed:
+				return ActionResult(action_id=action.action_id, ok=False, outcome="refused", detail=decision.reason)
+			self.gate.record_executed(action)
+			self._in_flight = action
+			try:
+				if action.kind == ActionKind.fill and action.input_method == "set":
+					await self.browser.set_value(action.target_id, action.element_id, action.value or "")
+				elif action.kind == ActionKind.fill:
+					await self.browser.fill_text(action.target_id, action.element_id, action.value or "")
+				elif action.kind == ActionKind.select:
+					await self.browser.select_option(action.target_id, action.element_id, action.value or "")
+				elif action.kind == ActionKind.check:
+					await self.browser.set_checked(action.target_id, action.value or action.element_id, True)
+				elif action.kind in (ActionKind.click, ActionKind.submit):
+					await self.browser.click(action.target_id, action.element_id)
+				return ActionResult(action_id=action.action_id, ok=True, outcome="done")
+			except (CDPDisconnected, asyncio.TimeoutError) as error:
+				return ActionResult(action_id=action.action_id, ok=False, outcome="unknown", detail=str(error))
+			except CDPError as error:
+				return ActionResult(action_id=action.action_id, ok=False, outcome="failed", detail=str(error))
+			finally:
+				self._in_flight = None
+
+	async def _wait_until_visible(self, target_id: str, generation: int) -> None:
+		"""A click needs the tab on screen (Chrome draws nothing for a hidden page). If it's hidden, say so once and
+		wait, without a timeout but stoppable, until it's back; then carry on from where we were."""
+		try:
+			if await self.browser.is_visible(target_id):
+				return
+		except (CDPError, asyncio.TimeoutError):
+			return  # can't tell; the click reports its own problem
+		task = self.task
+		assert task is not None
+		previous = task.status_detail
+		task.status_detail = "Waiting for the browser window to be visible."
+		self.publish()
+		self.say("The form's tab isn't showing, so I can't click in it. Bring the browser window back and I'll carry on.")
+		self._emit(EventType.notice, {"kind": "browser_hidden"})
+		while self._alive(generation):
+			await asyncio.sleep(0.4)
+			try:
+				if await self.browser.is_visible(target_id):
+					break
+			except (CDPError, asyncio.TimeoutError):
+				continue
+		if self._alive(generation):
+			task.status_detail = previous
+			self.publish()
+			self.say("Thanks. Carrying on.")
+
+	async def _highlight(self, generation: int, element_id: str, label: str, style: str) -> None:
+		task = self.task
+		if task is None or not task.target_id or not self._alive(generation):
+			return
+		try:
+			rect = await self.browser.bounds(task.target_id, element_id)
+			metrics = await self.browser.metrics(task.target_id)
+		except (CDPError, asyncio.TimeoutError):
+			return
+		if rect is None or metrics is None:
+			return
+		self._emit(
+			EventType.highlight,
+			{"rect": rect.model_dump(), "metrics": metrics.model_dump(), "label": label, "style": style, "element_id": element_id},
+		)
+
+	async def _advance(self, generation: int, observation: PageObservation, button: ObservedButton) -> None:
+		task = self.task
+		assert task is not None and task.target_id
+		task.status_detail = f"Going to the next step ({button.text})."
+		self.publish()
+		action = Action(
+			task_id=task.task_id,
+			task_revision=task.revision,
+			execution_generation=generation,
+			kind=ActionKind.click,
+			target_id=task.target_id,
+			element_id=button.button_id,
+		)
+		result = await self._execute(action, observation.url)
+		if not result.ok:
+			if "superseded" in result.detail:
+				raise Superseded(result.detail)
+			raise CDPError(result.detail)
+		async with self.busy("Waiting for the next page"):
+			await self.browser.wait_for_change(task.target_id, observation.url, observation.heading, timeout=8)
+
+	async def _go_back_for_off_page_decisions(self, generation: int, observation: PageObservation) -> bool:
+		"""A correction for a field on an earlier step: go back to it (bounded), rather than restarting the form."""
+		task = self.task
+		assert task is not None
+		visible_labels = {normalize(field.label) for field in observation.fields}
+		earlier = [
+			task_field
+			for task_field in task.fields.values()
+			if normalize(task_field.label) in task.decisions
+			and normalize(task_field.label) not in visible_labels
+			and normalize(task_field.observed_value) != normalize(task.decisions[normalize(task_field.label)])
+			and task_field.status != FieldStatus.verified
+		]
+		if not earlier or self._back_moves >= 4:
+			return False
+		back = next((b for b in observation.buttons if b.kind == "back" and not b.disabled), None)
+		if back is None:
+			return False
+		self._back_moves += 1
+		task.status_detail = f"Going back to change {earlier[0].label}."
+		self.publish()
+		await self._advance(generation, observation, back)
+		return True
+
+	async def _submit(self, generation: int, observation: PageObservation, button: ObservedButton, consents: list[ObservedField]) -> None:
+		task = self.task
+		assert task is not None and task.target_id
+		summary = self._material_summary()
+		summary += [("Declaration", field.label) for field in consents]
+		material = self._approval_params(observation, button, consents)
+		approval = ApprovalRequest(
+			task_id=task.task_id,
+			task_revision=task.revision,
+			action_kind="submit",
+			target_origin=origin_of(observation.url),
+			target_element=button.button_id,
+			params_hash=params_hash(material),
+			summary=summary,
+			expires_at=now_ms() + self.settings.approval_ttl_seconds * 1000,
+		)
+		task.approval = approval
+		task.status = TaskStatus.needs_approval
+		task.status_detail = "Waiting for your go-ahead to submit."
+		await self._highlight(generation, button.button_id, button.text, "approval")
+		self.publish()
+		spoken = "; ".join(f"{label.rstrip(':')}: {value}" for label, value in summary if label != "Declaration")
+		declaration = " I'll also tick the declaration." if consents else ""
+		self.say(f"Ready to submit. {spoken}.{declaration} Should I submit it?", "approval")
+		try:
+			granted = await self._wait("approval", generation, timeout=self.settings.approval_ttl_seconds)
+		except asyncio.TimeoutError:
+			approval.state = "expired"
+			task.status = TaskStatus.paused
+			self._running.clear()
+			task.status_detail = "The approval timed out. Say continue to review again."
+			self.say("I didn't submit; the approval timed out. Say continue to review it again.")
+			self.publish()
+			return
+		if not granted:
+			approval.state = "denied"
+			task.status = TaskStatus.paused
+			self._running.clear()
+			task.status_detail = "Not submitted. Tell me what to change, or say continue."
+			self.say("Okay, I won't submit. Tell me what to change.")
+			self.publish()
+			return
+		task.status = TaskStatus.running
+		task.status_detail = "Submitting."
+		self.publish()
+		# Re-check the page right before acting: the approval covers these exact details only.
+		current = await self._observe(generation)
+		current_consents = [field for field in current.fields if CONSENT.search(field.label.lower()) and field.kind == FieldKind.checkbox]
+		current_button = next((b for b in current.buttons if b.button_id == button.button_id), None)
+		current_hash = params_hash(self._approval_params(current, button, current_consents))
+		if current_button is None or current_hash != approval.params_hash:
+			approval.state = "superseded"
+			task.approval = None
+			task.status = TaskStatus.paused
+			self._running.clear()
+			task.status_detail = "The details changed. Please review them again."
+			self.say("The details changed after you approved, so I didn't submit. Say continue to review again.", "error")
+			self.publish()
+			return
+		for field in current_consents:
+			if not field.checked:
+				result = await self._execute(
+					Action(
+						task_id=task.task_id,
+						task_revision=task.revision,
+						execution_generation=generation,
+						kind=ActionKind.check,
+						target_id=task.target_id,
+						element_id=field.field_id,
+						value=field.field_id,
+						consequential=True,
+						approval_id=approval.approval_id,
+					),
+					current.url,
+					current_hash,
+				)
+				if not result.ok:
+					raise Superseded(result.detail) if "superseded" in result.detail else CDPError(result.detail)
+		submit_action = Action(
+			task_id=task.task_id,
+			task_revision=task.revision,
+			execution_generation=generation,
+			kind=ActionKind.submit,
+			target_id=task.target_id,
+			element_id=button.button_id,
+			consequential=True,
+			approval_id=approval.approval_id,
+		)
+		# Consent ticks change the page's checkbox state, not the approved material values.
+		self._submitted_tasks.add(task.task_id)
+		result = await self._execute(submit_action, current.url, current_hash)
+		if not result.ok and result.outcome == "refused":
+			task.status = TaskStatus.paused
+			task.status_detail = f"I didn't submit: {result.detail}."
+			self.say(f"I didn't submit: {result.detail}.", "error")
+			self.publish()
+			return
+		async with self.busy("Waiting for confirmation"):
+			after = await self.browser.wait_for_change(task.target_id, current.url, current.heading, timeout=12)
+		if after and after.receipt_reference:
+			await self._finish_with_receipt(after)
+			return
+		if after and (after.errors or any(field.validation_message for field in after.fields)):
+			task.approval = None
+			task.status = TaskStatus.running
+			self.say("The site didn't accept it yet. Let me look at what it needs.")
+			self.publish()
+			self._supersede("site rejected submission")
+			task.status = TaskStatus.running
+			self._start_flow()
+			return
+		# Never retry blindly: the submission may have gone through.
+		task.status = TaskStatus.outcome_unknown
+		task.status_detail = "I clicked submit but couldn't confirm it went through. I won't resend it."
+		self.say("I couldn't confirm the submission. I won't send it again; say continue and I'll check the page.", "error")
+		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
+		self.publish()
+
+	def _approval_params(self, observation: PageObservation, button: ObservedButton, consents: list[ObservedField]) -> dict[str, str]:
+		task = self.task
+		assert task is not None
+		values = {f"field:{tf.label}": tf.observed_value for tf in task.fields.values() if tf.kind != FieldKind.checkbox}
+		values["origin"] = origin_of(observation.url)
+		values["button"] = button.text
+		values["review"] = observation.review_text
+		values["consents"] = "|".join(sorted(field.label for field in consents))
+		return values
+
+	def _material_summary(self) -> list[tuple[str, str]]:
+		task = self.task
+		assert task is not None
+		rows = [
+			(tf.label, tf.observed_value)
+			for tf in task.fields.values()
+			if tf.material and tf.observed_value and tf.kind != FieldKind.checkbox
+		]
+		return rows[:8]
+
+	async def _finish_with_receipt(self, observation: PageObservation) -> None:
+		task = self.task
+		assert task is not None
+		task.status = TaskStatus.completed
+		task.outcome = f"Submitted. Reference {observation.receipt_reference}."
+		task.status_detail = task.outcome
+		task.evidence = [f"receipt:{observation.receipt_reference}", f"url:{observation.url}", observation.receipt_text[:200]]
+		task.approval = None
+		self._emit(EventType.clear_highlight, {})
+		self.say(f"Submitted and confirmed. Your reference is {spell_reference(observation.receipt_reference)}.", "result")
+		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
+		if task.workflow_id:
+			self.store.mark_workflow_success(task.workflow_id)
+		self.last_completed = task
+		self.publish()
+
+	def _grant_or_deny(self, approve: bool, source: str = "speech") -> None:
+		task = self.task
+		log.info("approval %s via %s (task %s)", "granted" if approve else "denied", source, task.task_id if task else None)
+		if not task or not task.approval or task.approval.state != "pending" or self._waiting_for != "approval":
+			self.say("There's nothing waiting for approval.")
+			return
+		if task.approval.task_revision != task.revision or task.approval.expires_at < now_ms():
+			task.approval.state = "expired"
+			self.say("That approval is out of date. Let me show you the details again.")
+			return
+		task.approval.state = "granted" if approve else "denied"
+		self._resolve_waiter("approval", approve)
+
+	# ------------------------------------------------------------------ corrections
+
+	async def correct(self, intent: intents.Intent) -> None:
+		task = self.task
+		if task is None or task.kind != "form_fill" or task.status in (TaskStatus.completed, TaskStatus.cancelled):
+			if self.gemini and self.gemini.available:
+				await self.open_request(intent.text, task)
+			else:
+				self.say("There's no form in progress to change.")
+			return
+		resolved = self._resolve_correction(intent.slots)
+		if resolved is None and self.gemini and self.gemini.available:
+			resolved = await self.gemini.resolve_correction(intent.text, list(task.fields.values()))
+		if resolved is None:
+			self.say("I couldn't tell which field you meant. Which one should I change?")
+			return
+		label, value = resolved
+		task.decisions[normalize(label)] = value
+		for task_field in task.fields.values():
+			if normalize(task_field.label) == normalize(label):
+				task_field.source = f"user:correction@rev{task.revision + 1}"
+				task_field.status = FieldStatus.pending
+				task_field.attempts = 0
+		self._acks.append(label)
+		self._supersede("corrected")
+		task.status = TaskStatus.running
+		task.status_detail = f"Changing {label} to {value}."
+		self._running.set()
+		self.publish()
+		self._start_flow()
+
+	def _resolve_correction(self, slots: dict[str, str]) -> tuple[str, str] | None:
+		task = self.task
+		assert task is not None
+		fields = list(task.fields.values())
+		if "field" in slots:
+			wanted = normalize(slots["field"])
+			best, best_score = None, 0.0
+			for task_field in fields:
+				label = normalize(task_field.label)
+				score = 1.0 if label == wanted else 0.8 if wanted in label or label in wanted else 0.0
+				if score > best_score:
+					best, best_score = task_field, score
+			if best is None:
+				return None
+			if best.options:
+				option, _, ambiguous = best_option(slots["value"], best.options)
+				if option is None or ambiguous:
+					return None
+				return best.label, option.label
+			return best.label, slots["value"]
+		phrase = slots.get("phrase", "")
+		phrase_words = set(normalize(phrase).split())
+		best_pair, best_score = None, 0.0
+		for task_field in fields:
+			if not task_field.options:
+				continue
+			label_bonus = 0.15 if phrase_words & set(normalize(task_field.label).split()) else 0.0
+			stripped = " ".join(word for word in normalize(phrase).split() if word not in set(normalize(task_field.label).split()))
+			option, score, ambiguous = best_option(stripped or phrase, task_field.options)
+			if option is None or ambiguous:
+				continue
+			if score + label_bonus > best_score:
+				best_pair, best_score = (task_field.label, option.label), score + label_bonus
+		return best_pair
+
+	# ------------------------------------------------------------------ everything else
+
+	def describe_status(self) -> str:
+		task = self.task
+		if task is None:
+			return "I'm not working on anything right now."
+		if task.status == TaskStatus.needs_input and task.question:
+			return f"I'm waiting for you: {task.question.prompt}"
+		if task.status == TaskStatus.needs_approval:
+			return "Everything's filled. I'm waiting for your go-ahead to submit."
+		return task.status_detail or f"The task is {task.status.value.replace('_', ' ')}."
+
+	def read_back(self) -> str:
+		task = self.task or self.last_completed
+		if task is None or not task.fields:
+			return "There's nothing filled in yet."
+		rows = [f"{tf.label.rstrip(':')}: {tf.observed_value}" for tf in task.fields.values() if tf.observed_value and tf.kind != FieldKind.checkbox]
+		return "Here's what's filled. " + ". ".join(rows) + "."
+
+	def remember_workflow(self) -> None:
+		task = self.last_completed
+		if task is None or task.status != TaskStatus.completed or task.kind != "form_fill":
+			self.say("I can only remember a task after it finishes successfully.")
+			return
+		body = build_workflow(task)
+		profile_values = set(self.store.approved_values().values())
+		if leaks_values(body, profile_values | set(task.decisions.values())):
+			self.say("I couldn't save that workflow without including personal details, so I didn't.", "error")
+			return
+		name = body["name"]
+		workflow_id = self.store.save_workflow(name, body)
+		self._emit(EventType.notice, {"kind": "workflow_saved", "workflow_id": workflow_id, "name": name})
+		self.say(f"Saved “{name}”. Say “run {name} workflow” next time.", "result")
+
+	async def run_workflow(self, name: str) -> None:
+		workflows = await asyncio.to_thread(self.store.workflows)
+		if not workflows:
+			self.say("You haven't saved any workflows yet.")
+			return
+		wanted = set(normalize(name).split())
+		scored = sorted(workflows, key=lambda wf: -len(wanted & set(normalize(wf["name"]).split())))
+		workflow = scored[0]
+		start_url = workflow["body"].get("start_url")
+		current = self._selected_target
+		if start_url and (current is None or origin_of(current.get("url", "")) != origin_of(start_url) or "/apply" not in current.get("url", "")):
+			if self.gate.domain_blocked(start_url):
+				self.say("That workflow's site isn't allowed any more.", "error")
+				return
+			try:
+				target_id = await self.browser.open_url(start_url)
+			except (BrowserUnavailable, CDPError) as error:
+				self.say(str(error), "error")
+				return
+			await asyncio.sleep(0.8)
+			self._selected_target = {"targetId": target_id, "url": start_url}
+		self.say(f"Running “{workflow['name']}”. I'll check each step as I go.")
+		await self.start_form_task(f"workflow: {workflow['name']}", workflow=workflow)
+
+	async def where_is(self, query: str) -> None:
+		target = self._selected_target
+		if target and not self.gate.domain_blocked(target.get("url", "")) and query:
+			try:
+				found = await self.browser.find(target["targetId"], query)
+				metrics = await self.browser.metrics(target["targetId"])
+			except (BrowserUnavailable, CDPError, asyncio.TimeoutError):
+				found, metrics = None, None
+			if found and metrics and found.get("confidence", 0) >= 0.5:
+				self._emit(
+					EventType.highlight,
+					{"rect": found["bounds"], "metrics": metrics.model_dump(), "label": found["text"], "style": "point", "element_id": found["element_id"]},
+				)
+				self.say(f"It's here: “{found['text']}”.", "result")
+				return
+		if self.gemini and self.gemini.available:
+			# Native apps: the shell captures the original window (Yuna's own overlay is excluded) and we ask Gemini.
+			self._emit(EventType.notice, {"kind": "need_screen", "query": query})
+			return
+		self.say(f"I couldn't find “{query}” on this page. Finding things in other apps needs Gemini connected.")
+
+	async def locate_on_screen(self, query: str, image_png: bytes, display: dict) -> None:
+		if not (self.gemini and self.gemini.available):
+			return
+		async with self.busy("Looking at your screen"):
+			box = await self.gemini.locate(image_png, query)
+		if not box or box.get("confidence", 0) < 0.6:
+			self.say(f"I can't see “{query}” clearly on screen, so I won't guess.")
+			return
+		self._emit(EventType.highlight, {"screen_box": box, "display": display, "label": box.get("label", query), "style": "point"})
+		self.say(f"Here's {box.get('label', query)}.", "result")
+
+	async def open_request(self, text: str, task: Task | None) -> None:
+		if not (self.gemini and self.gemini.available):
+			self.say(
+				"I can't answer that yet because Gemini isn't connected. I can fill a form, find something on the page, or follow your corrections."
+			)
+			return
+		context = ""
+		target = self._selected_target
+		if target:
+			with contextlib.suppress(Exception):
+				observation = await self.browser.observe(target["targetId"])
+				context = f"Page: {observation.title} — {observation.heading}. Errors shown: {'; '.join(observation.errors) or 'none'}."
+		async with self.busy("Thinking"):
+			reply = await self.gemini.answer(text, context, self.describe_status())
+		self.say(reply, "result")
+
+
+def spell_reference(reference: str) -> str:
+	"""Read a reference so it's understandable aloud: 'YU-48213' -> 'Y U, 4 8 2 1 3'."""
+	return ", ".join(" ".join(part) for part in reference.split("-"))
+
+
+def build_workflow(task: Task) -> dict:
+	"""A reusable, parameterized description of the task: structure and semantics, never values or coordinates."""
+	steps: dict[str, list[dict]] = {}
+	for task_field in task.fields.values():
+		steps.setdefault(task_field.step or "form", []).append(
+			{
+				"label": task_field.label,
+				"kind": task_field.kind.value,
+				"required": task_field.required,
+				"profile_key": task_field.profile_key,
+				"asks_user": bool(task_field.source and task_field.source.startswith("user")),
+			}
+		)
+	origin = origin_of(task.target_url)
+	name = re.sub(r"\s+", " ", task.goal if task.goal.startswith("workflow:") is False else task.goal.split(":", 1)[1]).strip()
+	page_name = task.target_url.rstrip("/").rsplit("/", 1)[-1] or "form"
+	return {
+		"name": f"{page_name.replace('-', ' ')} form",
+		"intended_outcome": "Form submitted and a reference shown on the page",
+		"start_url": task.target_url,
+		"permitted_domains": [origin],
+		"required_inputs": [field["label"] for fields in steps.values() for field in fields if field["asks_user"]],
+		"steps": [{"step": step, "fields": fields} for step, fields in steps.items()],
+		"permissions": {"submit": "needs explicit approval each run", "profile_disclosure": [origin]},
+		"verification": {"receipt": "page shows a reference number"},
+		"source_goal": name[:80],
+		"version": 1,
+	}
+
+
+def leaks_values(body: dict, values: set[str]) -> bool:
+	import json
+
+	text = json.dumps(body).lower()
+	return any(len(value) > 2 and value.lower() in text for value in values)
+
+
+AsyncHandler = Callable[[ClientCommand], Awaitable[None]]

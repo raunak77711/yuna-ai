@@ -1,0 +1,684 @@
+"""Yuna's assistant layer: one tool registry and one execution router for everything that isn't a form.
+
+Every way of asking (Gemini Live tool calls, push-to-talk, typed commands, the local fast path) ends in `run_tool`, so a
+tool behaves the same however it was requested. The router prefers the most deterministic method:
+  1. native OS APIs (volume, media sessions, window focus, Start-menu launch)  -> yuna-winhost
+  2. verified external APIs (weather, currency, encyclopedia)                 -> nexus
+  3. semantic accessibility (selected text, focused field)                    -> yuna-winhost UI Automation
+  4. browser DOM automation (YouTube, forms)                                   -> the Yuna browser over CDP
+  5. screenshot understanding                                                  -> Gemini vision (where_is)
+
+Rules: nothing is reported as done unless a result says so; no tool runs shell commands; nothing is sent, bought or
+deleted (Yuna drafts, the user sends); a new action of the same kind supersedes the old one, and "stop" cancels it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import re
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from . import intents
+from .contracts import EventType
+from .browser.session import BrowserUnavailable
+from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
+from .media import YouTube
+from .nexus import Nexus
+
+log = logging.getLogger("yuna.assistant")
+
+KNOWN_FOLDERS = {
+	"downloads": "downloads", "download": "downloads", "डाउनलोड": "downloads",
+	"documents": "documents", "document folder": "documents", "my documents": "documents",
+	"desktop": "desktop", "pictures": "pictures", "photos": "pictures", "music folder": "music", "videos": "videos", "home folder": "home",
+}
+APP_ALIASES = {
+	"vs code": "visual studio code", "vscode": "visual studio code", "code": "visual studio code", "भीएस कोड": "visual studio code",
+	"chrome": "google chrome", "word": "word", "excel": "excel", "powerpoint": "powerpoint", "whatsapp": "whatsapp",
+	"notepad": "notepad", "file explorer": "file explorer", "explorer": "file explorer", "settings": "settings",
+	"calculator": "calculator", "teams": "microsoft teams", "outlook": "outlook", "edge": "microsoft edge",
+	"spotify": "spotify", "स्पोटिफाई": "spotify", "क्रोम": "google chrome", "युट्युब": "youtube",
+}
+FILE_KINDS = {
+	"presentation": ["pptx", "ppt", "key", "odp"], "slides": ["pptx", "ppt", "key", "odp"], "deck": ["pptx", "ppt", "key"],
+	"document": ["docx", "doc", "pdf", "odt", "rtf", "txt", "md"], "pdf": ["pdf"], "spreadsheet": ["xlsx", "xls", "csv", "ods"],
+	"photo": ["jpg", "jpeg", "png", "heic", "webp"], "image": ["jpg", "jpeg", "png", "webp", "gif"], "video": ["mp4", "mov", "mkv", "avi"],
+	"song": ["mp3", "m4a", "flac", "wav"], "code": ["py", "ts", "tsx", "js", "cs", "java", "go", "rs"],
+}
+WEBSITES = {"news": "https://news.google.com/?hl=en-NP&gl=NP&ceid=NP:en", "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "github": "https://github.com"}
+RISKY_BUTTON = re.compile(r"\b(send|delete|remove|buy|pay|purchase|order|checkout|submit|post|publish|transfer|unsubscribe|uninstall)\b", re.I)
+
+
+@dataclass
+class Param:
+	type: str  # string | number | boolean
+	description: str
+	required: bool = True
+	enum: list[str] | None = None
+
+
+@dataclass
+class Tool:
+	name: str
+	description: str
+	params: dict[str, Param]
+	handler: Callable[..., Awaitable[dict]]
+	slow: bool = False  # runs in the background; the verified outcome is announced when it's known
+	lane: str = ""  # a new action in the same lane supersedes the running one
+
+
+@dataclass
+class Context:
+	"""Short-term memory for follow-ups ("pause it", "the other one", "open the first one")."""
+
+	history: deque = field(default_factory=lambda: deque(maxlen=12))
+	last_files: list[dict] = field(default_factory=list)
+	last_music: dict = field(default_factory=dict)  # query, results, index, title
+	last_app: str = ""
+	foreground: dict = field(default_factory=dict)  # the window the user was in when Yuna opened
+	language: str = "en"
+
+
+class Assistant:
+	def __init__(self, bus, controller, desktop: DesktopBridge, gemini, store, browser) -> None:
+		self.bus = bus
+		self.controller = controller
+		self.desktop = desktop
+		self.gemini = gemini
+		self.store = store
+		self.youtube = YouTube(browser)
+		self.nexus = Nexus()
+		self.context = Context()
+		self.generation = 0
+		self._lanes: dict[str, asyncio.Task] = {}
+		self._apps: list[dict] = []
+		self._apps_at = 0.0
+		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
+
+	# ------------------------------------------------------------------ speaking
+
+	def say(self, text: str, kind: str = "result") -> None:
+		"""Captioned and spoken: by Gemini Live when a voice session is open (it rephrases in the user's language),
+		otherwise by the shell's local voice."""
+		self.context.history.append(("yuna", text))
+		self.bus.emit(EventType.say, {"text": text, "kind": kind}, source="assistant")
+
+	@contextlib.asynccontextmanager
+	async def busy(self, label: str):
+		token = f"busy_{time.monotonic_ns()}"
+		self.bus.emit(EventType.busy, {"id": token, "label": label, "active": True}, source="assistant")
+		try:
+			yield
+		finally:
+			self.bus.emit(EventType.busy, {"id": token, "label": label, "active": False}, source="assistant")
+
+	# ------------------------------------------------------------------ cancellation
+
+	def cancel_all(self) -> bool:
+		"""'Stop': every running assistant action ends now; nothing it planned runs afterwards."""
+		self.generation += 1
+		running = [task for task in self._lanes.values() if not task.done()]
+		for task in running:
+			task.cancel()
+		self._lanes.clear()
+		return bool(running)
+
+	def _start_in_lane(self, lane: str, coroutine: Awaitable) -> asyncio.Task:
+		previous = self._lanes.get(lane)
+		if previous and not previous.done():
+			previous.cancel()  # the newer instruction wins; the outdated one stops where it is
+		task = asyncio.create_task(coroutine)
+		self._lanes[lane] = task
+		return task
+
+	# ------------------------------------------------------------------ where the user was
+
+	async def capture_foreground(self) -> dict:
+		"""Called the moment Yuna opens, before anything of Yuna's could take focus: remember the user's window and
+		whether a text field is focused there (decides dictation vs. command, and where typed text goes)."""
+		try:
+			info = await self.desktop.call("foreground", timeout=3, focused_element=True)
+		except (DesktopError, DesktopUnavailable):
+			return self.context.foreground
+		if (info.get("process") or "").lower() in ("electron", "yuna"):
+			return self.context.foreground  # Yuna's own window: keep the previous target
+		element = info.get("focused_element") or {}
+		self.context.foreground = {
+			"hwnd": info.get("hwnd", 0),
+			"title": info.get("title", ""),
+			"process": info.get("process", ""),
+			"editable": bool(element.get("editable")),
+			"password": bool(element.get("password")),
+			"at": time.time(),
+		}
+		return self.context.foreground
+
+	def capture_foreground_soon(self) -> None:
+		self._start_in_lane("foreground", self.capture_foreground())
+
+	# ------------------------------------------------------------------ the router
+
+	async def run_tool(self, name: str, args: dict[str, Any], announce: bool = True) -> dict:
+		"""Run one tool. Slow tools start in the background and return at once with `started`; their verified result
+		is announced with `say`. Fast tools return their result (and announce it when `announce`)."""
+		tool = self.tools.get(name)
+		if tool is None:
+			return {"ok": False, "detail": f"unknown tool {name}"}
+		args = {key: value for key, value in (args or {}).items() if key in tool.params}
+		missing = [key for key, param in tool.params.items() if param.required and args.get(key) in (None, "")]
+		if missing:
+			return {"ok": False, "detail": f"missing {', '.join(missing)}"}
+		generation = self.generation
+		log.info("tool %s", name)
+
+		async def execute() -> dict:
+			try:
+				result = await tool.handler(**args)
+			except asyncio.CancelledError:
+				raise
+			except (DesktopUnavailable, DesktopError, BrowserUnavailable) as error:
+				result = {"ok": False, "detail": str(error), "say": str(error)}  # an honest reason, always said
+			except Exception as error:  # a tool bug must never take the assistant down
+				log.exception("tool %s failed", name)
+				result = {"ok": False, "detail": type(error).__name__, "say": "Something went wrong on my side, so I stopped. Nothing else was changed."}
+			if generation != self.generation:
+				return {"ok": False, "detail": "cancelled"}
+			if announce and result.get("say"):
+				self.say(result["say"], "result" if result.get("ok") else "error")
+			return result
+
+		if tool.slow:
+			self._start_in_lane(tool.lane or name, execute())
+			return {"ok": True, "started": True, "detail": "Working on it; the verified result will be announced."}
+		if tool.lane:
+			task = self._start_in_lane(tool.lane, execute())
+			try:
+				return await task
+			except asyncio.CancelledError:
+				return {"ok": False, "detail": "superseded"}
+		return await execute()
+
+	# ------------------------------------------------------------------ handling an utterance without Live
+
+	async def handle(self, text: str, source: str = "voice") -> bool:
+		"""Local fast path, then Gemini's planner. Returns False if this isn't an assistant request (forms etc.)."""
+		self.context.history.append(("user", text))
+		self.context.language = detect_language(text)
+		routed = route_locally(text)
+		if routed:
+			name, args = routed
+			if name == "_alternative_song":
+				name, args = "next_song", {"alternative": True}  # through the runner: announced, cancellable, one lane
+			await self.run_tool(name, args)
+			return True
+		if not (self.gemini and self.gemini.available):
+			return False
+		plan = await self.gemini.plan(text, self.planning_context(), self.tool_catalogue())
+		if plan is None:
+			return False
+		if plan.get("mode") == "form":
+			return False
+		if plan.get("reply") and not plan.get("steps"):
+			self.say(plan["reply"], "result")
+			return True
+		for step in redundant_browser_steps_removed(plan.get("steps", []))[:4]:
+			try:
+				args = json.loads(step.get("args_json") or "{}")
+			except json.JSONDecodeError:
+				args = {}
+			await self.run_tool(step.get("tool", ""), args)
+		if plan.get("reply") and not plan.get("steps"):
+			self.say(plan["reply"])
+		return True
+
+	def planning_context(self) -> str:
+		ctx = self.context
+		prefs = {}
+		with contextlib.suppress(Exception):
+			prefs = {k: v["value"] for k, v in self.store.preferences().items()}
+		parts = [
+			f"Now: {datetime.now().strftime('%A %d %B %Y, %H:%M')} (Nepal time if the host is in Nepal).",
+			f"Foreground window: {ctx.foreground.get('process', '?')} — {ctx.foreground.get('title', '')[:80]}"
+			+ (" (a text field is focused)" if ctx.foreground.get("editable") else ""),
+			f"Last music: {ctx.last_music.get('title', 'none')}",
+			f"Last files found: {[f['name'] for f in ctx.last_files[:5]]}",
+			f"Remembered preferences (user-approved): {prefs or 'none'}",
+			"Recent conversation: " + " | ".join(f"{who}: {what[:120]}" for who, what in list(ctx.history)[-6:]),
+		]
+		return "\n".join(parts)
+
+	def tool_catalogue(self) -> str:
+		lines = []
+		for tool in self.tools.values():
+			params = ", ".join(f"{k}:{p.type}{'' if p.required else '?'}" + (f" one of {p.enum}" if p.enum else "") for k, p in tool.params.items())
+			lines.append(f"- {tool.name}({params}): {tool.description}")
+		return "\n".join(lines)
+
+	# ------------------------------------------------------------------ tools
+
+	def _build_tools(self) -> list[Tool]:
+		S, N, B = "string", "number", "boolean"
+		return [
+			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
+			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
+			Tool("play_music", "Find a song, artist or video on YouTube in the Yuna browser and play it (verified).", {"query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
+			Tool("next_song", "Play a different song: alternative=true picks another result for the last request ('not that one'), false skips to YouTube's next.", {"alternative": Param(B, "true for another result of the same search", required=False)}, self.next_song, slow=True, lane="music"),
+			Tool("media_control", "Pause, resume, skip or go back in whatever is playing.", {"action": Param(S, "media action", enum=["pause", "resume", "next", "previous"])}, self.media_control, lane="music"),
+			Tool("set_volume", "Change the system volume: an exact level, or a relative change.", {"level": Param(N, "0-100 exact level", required=False), "change": Param(S, "relative change", required=False, enum=["up", "down", "up_a_lot", "down_a_lot", "mute", "unmute"])}, self.set_volume),
+			Tool("open_folder", "Open a standard folder in File Explorer.", {"folder": Param(S, "folder", enum=["downloads", "documents", "desktop", "pictures", "music", "videos", "home"])}, self.open_folder),
+			Tool("find_files", "Find the user's files by name words and/or kind, newest first.", {"query": Param(S, "words in the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=list(FILE_KINDS)), "folders": Param(B, "look for folders (projects) instead of files", required=False)}, self.find_files, lane="files"),
+			Tool("open_found", "Open one of the files or folders from the last find_files result (1 = first).", {"number": Param(N, "1-based position in the last results"), "with_app": Param(S, "'vscode' to open a folder/project in VS Code", required=False)}, self.open_found),
+			Tool("open_website", "Open a website in the user's default browser: a URL, or a known site (news, youtube, gmail, github).", {"site": Param(S, "URL or site name")}, self.open_website),
+			Tool("take_screenshot", "Save a screenshot of the screen to Pictures\\Screenshots.", {}, self.take_screenshot),
+			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing"),
+			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing"),
+			Tool("read_selection", "Read the text the user has selected (to summarise, translate or answer about it).", {}, self.read_selection),
+			Tool("get_weather", "Current weather and today's forecast for a place (default Kathmandu).", {"place": Param(S, "City or place", required=False)}, self.get_weather),
+			Tool("convert_currency", "Convert money between currencies with today's rate (NPR supported).", {"amount": Param(N, "Amount"), "from_currency": Param(S, "ISO code like USD"), "to_currency": Param(S, "ISO code like NPR")}, self.convert_currency),
+			Tool("look_up", "A short encyclopedia summary of a topic (Wikipedia).", {"topic": Param(S, "Topic")}, self.look_up),
+			Tool("remember", "Remember a preference the user explicitly asked you to remember.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS)), "value": Param(S, "The value")}, self.remember),
+			Tool("forget", "Forget a remembered preference.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS))}, self.forget),
+			Tool("hide_yuna", "Hide Yuna's on-screen capsule (Yuna keeps running and listening if wake is on).", {}, self.hide_yuna),
+		]
+
+	# ---- apps and windows
+
+	async def _catalogue(self) -> list[dict]:
+		if not self._apps or time.time() - self._apps_at > 600:
+			result = await self.desktop.call("apps.list")
+			self._apps = result.get("apps", [])
+			self._apps_at = time.time()
+		return self._apps
+
+	async def find_app(self, name: str) -> dict | None:
+		wanted = intents.clean(name)
+		wanted = APP_ALIASES.get(wanted, wanted)
+		apps = await self._catalogue()
+		risky = re.compile(r"\b(uninstall|remove|restore|reset|backup|repair|private browsing|recovery)\b", re.I)
+		scored = []
+		for app in apps:
+			label = intents.clean(app["name"])
+			if risky.search(label):
+				continue
+			if label == wanted:
+				score = 3.0
+			elif label.startswith(wanted) or wanted in label.split(" "):
+				score = 2.0
+			elif wanted in label:
+				score = 1.5
+			else:
+				words = set(wanted.split())
+				score = len(words & set(label.split())) / max(1, len(words))
+			if score >= 1.0:
+				scored.append((score, -len(label), app))
+		scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+		return scored[0][2] if scored else None
+
+	async def open_app(self, name: str) -> dict:
+		if intents.clean(name) in ("youtube", "युट्युब"):
+			return await self.open_website("youtube")
+		folder = KNOWN_FOLDERS.get(intents.clean(name))
+		if folder:
+			return await self.open_folder(folder)
+		app = await self.find_app(name)
+		if app is None:
+			return {"ok": False, "say": f"I couldn't find an app called {name} on this computer."}
+		async with self.busy(f"Opening {app['name']}"):
+			result = await self.desktop.call("apps.launch", timeout=20, app_id=app["app_id"], name=app["name"])
+		self.context.last_app = app["name"]
+		if result.get("already_running"):
+			return {"ok": True, "say": f"{app['name']} is already open; I brought it forward." if result.get("focused") else f"{app['name']} is open, but Windows wouldn't let me bring it to the front.", "app": app["name"]}
+		if result.get("launched"):
+			return {"ok": True, "say": f"{app['name']} is open.", "app": app["name"], "window": result.get("window", {}).get("title")}
+		return {"ok": False, "say": f"I started {app['name']}, but no window appeared yet.", "detail": result.get("detail")}
+
+	async def switch_window(self, target: str) -> dict:
+		target_clean = intents.clean(target)
+		if target_clean in ("previous", "last", "back", "the previous one", "अघिल्लो", "पहिलेको"):
+			result = await self.desktop.call("windows.previous")
+		else:
+			windows = (await self.desktop.call("windows.list")).get("windows", [])
+			alias = APP_ALIASES.get(target_clean, target_clean)
+			match = next((w for w in windows if alias in w["title"].lower() or alias in w["process"].lower() or target_clean in w["title"].lower()), None)
+			if match is None:
+				return {"ok": False, "say": f"I don't see a window for {target}."}
+			result = await self.desktop.call("windows.focus", hwnd=match["hwnd"])
+		window = result.get("window", {})
+		if not result.get("focused"):
+			return {"ok": False, "say": "Windows didn't let me switch just then."}
+		return {"ok": True, "say": f"Switched to {short_title(window)}.", "window": window.get("title")}
+
+	# ---- music
+
+	async def _with_browser(self, call: Callable[[], Awaitable[dict]]) -> dict:
+		"""YouTube plays in the Yuna browser. If it was closed, the desktop app reopens it (its own profile, never the
+		user's) and Yuna tries once more."""
+		try:
+			return await call()
+		except BrowserUnavailable:
+			if not self.desktop.available:
+				raise
+			self.say("Opening the Yuna browser first.", "progress")
+			opened = await self.desktop.call("browser.open", timeout=20)
+			if not opened.get("running"):
+				raise
+			return await call()
+
+	async def play_music(self, query: str) -> dict:
+		# Lookarounds, not \b: \b misfires next to Devanagari vowel signs.
+		query = re.sub(r"(?:^|(?<=\s))(?:on youtube|in youtube|youtube\s*(?:मा|ma|maa)|the song|song|गीत|गाना)(?=$|\s|[,.।!?])", "", query, flags=re.I)
+		query = re.sub(r"\s{2,}", " ", query).strip(" ,.।") or query
+		# "हुन्छ हुन्छ, त्यो गीत बजाउन एकचोटि" (OK OK, play that song once): acknowledgements and "once/again" are not
+		# part of the title, and "that one" means the last song.
+		query = re.sub(r"^(?:(?:हुन्छ|ठिक छ|ठीक छ|ok|okay|huncha|hunchha|thik cha|ल|la|please)[\s,।!]*)+", "", query, flags=re.I)
+		query = re.sub(r"[\s,]*(?:एकचोटि|एक चोटि|फेरि|ekchoti|ek choti|pheri|feri|once|again|one more time)$", "", query, flags=re.I).strip(" ,.।")
+		if re.fullmatch(r"(?:त्यो|यो|tyo|yo|that|that one|it|this|this one|same|उही|uhi)?", query.strip().lower()):
+			last = self.context.last_music.get("query")
+			if not last:
+				return {"ok": False, "say": "Which song should I play?"}
+			query = last
+		self.say(f"Looking for {query} on YouTube.", "progress")  # captioned; Live already acknowledged aloud
+		async with self.busy("Finding it on YouTube"):
+			search = query
+			# A Nepali speaker's song and artist names come back phonetically spelled ("Seed by Pearls", "साडेको परोस").
+			spoken_nepali = self.context.language in ("ne", "mixed") or DEVANAGARI.search(query) or ROMAN_NEPALI.search(query)
+			if spoken_nepali and self.gemini and self.gemini.available:
+				search = await self.gemini.music_search(query) or query  # -> "Sade Pearls"
+			result = await self._with_browser(lambda: self.youtube.play(search))
+			query = search
+		self.context.last_music = {"query": query, "title": result.get("title", ""), "choice": result.get("choice") or {}, "skipped": []}
+		return self._music_outcome(result)
+
+	def _music_outcome(self, result: dict) -> dict:
+		if result.get("ok"):
+			self.context.last_music["title"] = result.get("title", "")
+			return {"ok": True, "say": f"Playing {result.get('title')}.", "title": result.get("title"), "verified": "the video is playing"}
+		if result.get("reason") == "no_match":
+			return {"ok": False, "say": f"{result.get('detail')} Want me to try different words?"}
+		return {"ok": False, "say": result.get("detail") or "It didn't start playing."}
+
+	async def next_song(self, alternative: bool = False) -> dict:
+		last = self.context.last_music
+		if alternative and last.get("query"):
+			skip = {last.get("choice", {}).get("url"), *last.get("skipped", [])} - {None}
+			async with self.busy("Finding another one"):
+				result = await self._with_browser(lambda: self.youtube.play(last["query"], exclude=skip))
+			if result.get("choice"):
+				last.setdefault("skipped", []).append(last.get("choice", {}).get("url"))
+				last["choice"] = result["choice"]
+			return self._music_outcome(result)
+		try:
+			outcome = await self.youtube.control("next")
+		except BrowserUnavailable:
+			outcome = {"ok": False}
+		if outcome.get("ok"):
+			return {"ok": True, "say": f"Next up: {outcome.get('title')}.", "title": outcome.get("title")}
+		return await self.media_control("next")
+
+	async def media_control(self, action: str) -> dict:
+		# Yuna's own YouTube tab first (verified from the video element), then any app's Windows media session.
+		try:
+			outcome = await self.youtube.control(action)
+		except BrowserUnavailable:
+			outcome = {"ok": False, "reason": "no_browser"}
+		if outcome.get("ok"):
+			if action == "pause":
+				return {"ok": outcome.get("paused") is True, "say": "Paused." if outcome.get("paused") else "It didn't pause.", "title": outcome.get("title")}
+			if action in ("resume", "play"):
+				return {"ok": outcome.get("paused") is False, "say": "Playing again." if outcome.get("paused") is False else "It didn't start again."}
+			return {"ok": True, "say": f"Now playing {outcome.get('title')}.", "title": outcome.get("title")}
+		windows_action = {"resume": "play"}.get(action, action)
+		result = await self.desktop.call("media.control", action=windows_action)
+		after = result.get("after") or {}
+		status = after.get("status", "")
+		if action == "pause":
+			ok = status == "paused"
+		elif action in ("resume", "play"):
+			ok = status == "playing"
+		else:
+			ok = bool(result.get("accepted"))
+		if not ok and not after:
+			return {"ok": False, "say": "Nothing seems to be playing."}
+		label = f"{after.get('title')}" if after.get("title") else ""
+		words = {"pause": "Paused", "resume": "Playing", "play": "Playing", "next": "Skipped", "previous": "Went back"}[action]
+		return {"ok": ok, "say": f"{words}{' ' + label if label and action != 'pause' else ''}." if ok else f"I sent {action}, but the app still reports {status or 'no change'}.", "app": after.get("app")}
+
+	# ---- volume
+
+	async def set_volume(self, level: float | None = None, change: str | None = None) -> dict:
+		if change in ("mute", "unmute"):
+			result = await self.desktop.call("volume.mute", mute=change == "mute")
+			after = result["after"]
+			return {"ok": after["muted"] == (change == "mute"), "say": "Muted." if after["muted"] else f"Unmuted, volume {after['level']} percent.", "level": after["level"]}
+		if level is not None:
+			result = await self.desktop.call("volume.set", level=max(0, min(100, float(level))))
+		elif change:
+			delta = {"up": 10, "down": -10, "up_a_lot": 25, "down_a_lot": -25}.get(change, 0)
+			result = await self.desktop.call("volume.step", delta=delta)
+		else:
+			current = await self.desktop.call("volume.get")
+			return {"ok": True, "say": f"Volume is at {current['level']} percent.", "level": current["level"]}
+		after = result["after"]
+		return {"ok": True, "say": f"Volume {after['level']} percent.", "level": after["level"], "before": result["before"]["level"]}
+
+	# ---- files and folders
+
+	async def open_folder(self, folder: str) -> dict:
+		result = await self.desktop.call("open.known_folder", folder=folder)
+		return {"ok": True, "say": f"Opened {folder.capitalize()}.", "path": result.get("opened")}
+
+	async def find_files(self, query: str = "", kind: str = "", folders: bool = False) -> dict:
+		extensions = FILE_KINDS.get(kind, []) if kind else []
+		async with self.busy("Searching your files"):
+			result = await self.desktop.call("files.find", timeout=15, query=query, extensions=extensions, limit=6, folders=bool(folders))
+		files = result.get("files", [])
+		self.context.last_files = files
+		if not files:
+			return {"ok": True, "say": f"I didn't find any {kind or 'file'}{' matching ' + query if query else ''} in your folders.", "files": []}
+		first = files[0]
+		when = first.get("modified", "")[:10]
+		more = f" I found {len(files)} in all." if len(files) > 1 else ""
+		return {"ok": True, "say": f"The newest is {first['name']}, from {when}.{more} Say open it to open it.", "files": [{"name": f["name"], "modified": f.get("modified", "")[:10]} for f in files]}
+
+	async def open_found(self, number: float = 1, with_app: str = "") -> dict:
+		files = self.context.last_files
+		index = int(number) - 1
+		if not files or not 0 <= index < len(files):
+			return {"ok": False, "say": "I don't have a file list to open from. Ask me to find it first."}
+		item = files[index]
+		if with_app == "vscode":
+			path = item["path"].replace("\\", "/")
+			await self.desktop.call("open.uri", uri=f"vscode://file/{path}")
+			return {"ok": True, "say": f"Opened {item['name']} in VS Code."}
+		result = await self.desktop.call("open.path", path=item["path"])
+		return {"ok": True, "say": f"Opened {item['name']}.", "kind": result.get("kind")}
+
+	async def open_website(self, site: str) -> dict:
+		key = intents.clean(site)
+		url = WEBSITES.get(key) or (site if re.match(r"^https?://", site) else None)
+		if url is None and re.match(r"^[\w-]+(\.[\w-]+)+(/.*)?$", site.strip()):
+			url = "https://" + site.strip()
+		if url is None:
+			url = f"https://www.google.com/search?q={site.replace(' ', '+')}"
+		await self.desktop.call("open.uri", uri=url)
+		return {"ok": True, "say": f"Opened {key if key in WEBSITES else url.split('/')[2]} in your browser."}
+
+	async def take_screenshot(self) -> dict:
+		result = await self.desktop.call("screenshot")
+		return {"ok": True, "say": "Screenshot saved to Pictures, Screenshots.", "path": result.get("path")}
+
+	# ---- text
+
+	async def type_text(self, text: str) -> dict:
+		hwnd = self.context.foreground.get("hwnd", 0)
+		if self.context.foreground.get("password"):
+			return {"ok": False, "say": "That's a password field, so I won't type there."}
+		result = await self.desktop.call("text.type", timeout=30, text=text, hwnd=hwnd)
+		window = result.get("window", {})
+		return {"ok": True, "say": f"Typed it into {short_title(window)}. I haven't sent anything.", "typed_chars": result.get("typed")}
+
+	async def read_selection(self) -> dict:
+		result = await self.desktop.call("text.selection", hwnd=self.context.foreground.get("hwnd", 0))
+		text = result.get("text", "")
+		return {"ok": bool(text), "text": text[:6000], "say": "" if text else "Nothing is selected."}
+
+	async def rewrite_selection(self, instruction: str) -> dict:
+		selection = await self.read_selection()
+		if not selection.get("ok"):
+			return {"ok": False, "say": "Select the text first, then ask me again."}
+		if not (self.gemini and self.gemini.available):
+			return {"ok": False, "say": "Rewriting needs Gemini connected."}
+		async with self.busy("Rewriting"):
+			rewritten = await self.gemini.rewrite(selection["text"], instruction)
+		if not rewritten:
+			return {"ok": False, "say": "I couldn't rewrite that just now. Your text is unchanged."}
+		await self.desktop.call("text.type", timeout=30, text=rewritten, hwnd=self.context.foreground.get("hwnd", 0))
+		return {"ok": True, "say": "Rewritten. Press Ctrl+Z if you want the original back.", "chars": len(rewritten)}
+
+	# ---- knowledge
+
+	async def get_weather(self, place: str = "Kathmandu") -> dict:
+		async with self.busy("Checking the weather"):
+			w = await self.nexus.weather(place or "Kathmandu")
+		if not w.get("ok"):
+			return {"ok": False, "say": w.get("detail")}
+		return {**w, "say": f"In {w['place']} it's {round(w['temperature_c'])} degrees and {w['conditions']}, today between {round(w['today_min_c'])} and {round(w['today_max_c'])}."}
+
+	async def convert_currency(self, amount: float, from_currency: str, to_currency: str) -> dict:
+		c = await self.nexus.convert(float(amount), from_currency, to_currency)
+		if not c.get("ok"):
+			return {"ok": False, "say": c.get("detail")}
+		return {**c, "say": f"{c['amount']:g} {c['from']} is about {c['result']:,} {c['to']}, at the {c['rate_date']} rate."}
+
+	async def look_up(self, topic: str) -> dict:
+		result = await self.nexus.encyclopedia(topic)
+		if not result.get("ok"):
+			return {"ok": False, "say": result.get("detail")}
+		first = re.split(r"(?<=[.!?])\s", result["summary"])[:2]
+		return {**result, "say": " ".join(first)}
+
+	# ---- memory and UI
+
+	async def remember(self, key: str, value: str) -> dict:
+		self.store.set_preference(key, value)
+		return {"ok": True, "say": f"I'll remember that. You can see or delete it in Settings, Memory."}
+
+	async def forget(self, key: str) -> dict:
+		self.store.delete_preference(key)
+		return {"ok": True, "say": "Forgotten."}
+
+	async def hide_yuna(self) -> dict:
+		await self.desktop.call("ui.hide")
+		return {"ok": True, "say": ""}
+
+
+BROWSERISH = re.compile(r"^(?:browser|the browser|chrome|google chrome|edge|microsoft edge|youtube|youtube\.com|https?://(?:www\.)?youtube\.com/?)$", re.I)
+
+
+def redundant_browser_steps_removed(steps: list[dict]) -> list[dict]:
+	"""'Open the browser and play Pearls in it' is one intent: play_music opens the Yuna browser itself. Opening YouTube
+	or a browser as an extra step would put a second copy in the user's own browser."""
+	if not any(step.get("tool") in ("play_music", "next_song") for step in steps):
+		return steps
+	kept = []
+	for step in steps:
+		try:
+			args = json.loads(step.get("args_json") or "{}")
+		except json.JSONDecodeError:
+			args = {}
+		target = str(args.get("site") or args.get("name") or "").strip()
+		if step.get("tool") in ("open_website", "open_app") and BROWSERISH.match(target):
+			continue
+		kept.append(step)
+	return kept
+
+
+def short_title(window: dict) -> str:
+	title = (window.get("title") or "").split(" - ")[-1].strip() or window.get("process") or "that window"
+	return title[:40]
+
+
+# ---------------------------------------------------------------------------------------------- local fast path
+
+DEVANAGARI = re.compile(r"[ऀ-ॿ]")
+ROMAN_NEPALI = re.compile(r"\b(garnu|gara|garnus|khola|kholdeu|bajau|bajaideu|ghatau|badhau|kati|cha|chha|hola|ma|lai|ani|ra|hoina|arko|tyo|yo|malai|mero)\b", re.I)
+
+
+# Scripts a Nepali/English speaker never dictates: a transcript in one of these is a recognition error.
+OTHER_SCRIPT = re.compile(r"[ঀ-෿Ѐ-ӿ؀-ۿ]")  # Bengali..Sinhala, Cyrillic, Arabic
+
+
+def needs_second_opinion(text: str, editable: bool) -> bool:
+	"""Whether a push-to-talk transcript should be re-read by the general model: wrong script, or a short Nepali command
+	the local router can't place (a misheard loanword). Dictation into a text field keeps the exact first transcript."""
+	if OTHER_SCRIPT.search(text):
+		return True
+	return not editable and bool(DEVANAGARI.search(text)) and route_locally(text) is None and len(text.split()) <= 10
+
+
+def detect_language(text: str) -> str:
+	devanagari = bool(DEVANAGARI.search(text))
+	latin = bool(re.search(r"[A-Za-z]{3,}", text))
+	if devanagari and latin:
+		return "mixed"
+	if devanagari or ROMAN_NEPALI.search(text):
+		return "ne"
+	return "en"
+
+
+NUMBER = r"(?P<n>\d{1,3})\s*(%|percent|प्रतिशत)?"
+PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
+	# volume
+	(re.compile(r"\b(volume|sound|आवाज|भोल्युम)\b.*\bto\s+" + NUMBER), lambda m: ("set_volume", {"level": int(m.group("n"))})),
+	(re.compile(r"\b(set|make|put)\b.*\b(volume|sound)\b.*?" + NUMBER), lambda m: ("set_volume", {"level": int(m.group("n"))})),
+	(re.compile(r"(volume|sound|आवाज|भोल्युम).*?" + NUMBER + r".*(मा|गर|बनाऊ)"), lambda m: ("set_volume", {"level": int(m.group("n"))})),
+	(re.compile(r"\b(unmute)\b|अनम्युट"), lambda m: ("set_volume", {"change": "unmute"})),
+	(re.compile(r"^(mute|मुट|म्युट)\b|\bmute (the )?(sound|volume|audio)\b|(आवाज|volume).*(बन्द|म्युट) ?गर"), lambda m: ("set_volume", {"change": "mute"})),
+	(re.compile(r"(volume|sound|आवाज|भोल्युम|it).*(down|lower|quieter|decrease|reduce|घटाऊ|घटाउ|घटा|कम ?गर|कम|ghatau|ghataideu|kam gara|kam kara|kam garideu)|(turn|bring) (it |the volume |the sound )?down|(घटाऊ|कम गर).*(volume|आवाज)"), lambda m: ("set_volume", {"change": "down_a_lot" if re.search(r"a lot|धेरै|much", m.string) else "down"})),
+	(re.compile(r"(volume|sound|आवाज|भोल्युम|it).*(up|louder|higher|increase|raise|बढाऊ|बढाउ|बढा|ठूलो ?गर|badhau|badhaideu|thulo gara)|(turn|crank) (it |the volume |the sound )?up|(बढाऊ|ठूलो गर).*(volume|आवाज)"), lambda m: ("set_volume", {"change": "up_a_lot" if re.search(r"a lot|धेरै|much", m.string) else "up"})),
+	# media
+	(re.compile(r"^(that'?s not it|not that( one)?|wrong song|another one|play (a )?different (one|song))\b|(त्यो|tyo) (होइन|हैन|hoina|haina).*(अर्को|अर्कै|arko|arkai)"), lambda m: ("_alternative_song", {})),
+	(re.compile(r"^(next|skip)( song| track| one| video)?$|^(play )?(the )?next (song|track|video)\b|(अर्को|arko) (गीत|गाना|song|gana|geet)|skip गर"), lambda m: ("media_control", {"action": "next"})),
+	(re.compile(r"^(previous|go back)( song| track)?$|^(play )?(the )?previous (song|track)\b|अघिल्लो (गीत|गाना)"), lambda m: ("media_control", {"action": "previous"})),
+	(re.compile(r"^(pause|stop)( the| this)? (music|song|video|playback)\b|^pause( it)?$|(गीत|गाना|music|song|भिडियो).*(रोक|pause|पज|बन्द)"), lambda m: ("media_control", {"action": "pause"})),
+	(re.compile(r"^(resume|unpause|continue)( the)? (music|song|video|playback)\b|^(play|resume) (it )?again$|^resume$|(गीत|गाना|music).*(फेरि|चलाऊ|resume)"), lambda m: ("media_control", {"action": "resume"})),
+	(re.compile(r"^play (?P<q>(?!it\b|again\b|the next\b|next\b|previous\b).+?)(?: on youtube| in youtube)?$"), lambda m: ("play_music", {"query": m.group("q")})),
+	(re.compile(r"^(?P<q>.+?)\s+(बजाऊ|बजाउ|बजाइदेऊ|बजाइदिनु|bajau|bajaideu|play गर)"), lambda m: ("play_music", {"query": m.group("q")})),
+	# windows and apps
+	(re.compile(r"\b(switch|go) (back )?to (the )?(previous|last) (app|application|window|one)\b|अघिल्लो (app|window|एप)"), lambda m: ("switch_window", {"target": "previous"})),
+	(re.compile(r"^(take|grab) a screenshot\b|^screenshot\b|screenshot (लेऊ|लिनु|खिच)"), lambda m: ("take_screenshot", {})),
+	(re.compile(r"^(hide|dismiss)( yourself| yuna)?$|^go away$|^(yuna )?(लुक|लुकाऊ)"), lambda m: ("hide_yuna", {})),
+	(re.compile(r"^open (my |the )?(?P<f>downloads?|documents|desktop|pictures|photos|videos|music folder|home folder)( folder)?$|(?P<f2>downloads?|डाउनलोड) (folder )?(खोल|kholdeu|khola)"), lambda m: ("open_folder", {"folder": KNOWN_FOLDERS.get((m.group("f") or m.group("f2") or "downloads").lower(), "downloads")})),
+	(re.compile(r"^(open|launch|start) (?P<app>[\w .+'-]{2,40})$"), lambda m: ("open_app", {"name": m.group("app")})),
+	(re.compile(r"^(?P<app>[\w .+'-]{2,30}|[ऀ-ॿ ]{2,30})\s+(खोल|खोलिदेऊ|खोल्नुहोस्|khol|khola|kholdeu|kholnus|open गर)$"), lambda m: ("open_app", {"name": m.group("app")})),
+	# knowledge
+	(re.compile(r"\bweather\b.*\b(in|at|for) (?P<p>[\w .'-]+?)(\?|$| today| now)|(?P<p2>[\wऀ-ॿ]+)\s*(को|ko) (weather|मौसम)"), lambda m: ("get_weather", {"place": (m.group("p") or m.group("p2") or "Kathmandu").strip()})),
+	(re.compile(r"^(what'?s|how'?s|what is) the weather( like)?( today| now)?\??$|^(आज(को)? )?(weather|मौसम) (कस्तो|kasto)"), lambda m: ("get_weather", {"place": "Kathmandu"})),
+]
+
+
+COMPOUND = re.compile(r"\b(and then|then)\b| अनि | ani | kholera |खोलेर|kholera|र (?=\S+ (बजाऊ|खोल|गर))", re.I)
+
+
+def route_locally(text: str) -> tuple[str, dict] | None:
+	"""Instant, model-free understanding of common single commands in English, Nepali and mixed speech. Compound
+	requests ("open VS Code and run the project") go to the planner, which can sequence steps."""
+	cleaned = intents.clean(intents.strip_wake(text))
+	if COMPOUND.search(f" {cleaned} "):
+		return None
+	cleaned = re.sub(r"^(please|can you|could you|yuna|ok|okay|hey)\s+", "", cleaned)
+	cleaned = re.sub(r"\s+(please|na|न|है|hai|for me)$", "", cleaned)
+	cleaned = re.sub(r"^(अलि|ali|a bit|a little)\s+", "", cleaned)
+	for pattern, build in PATTERNS:
+		match = pattern.search(cleaned)
+		if match:
+			return build(match)
+	return None
