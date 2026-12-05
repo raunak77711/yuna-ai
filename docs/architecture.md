@@ -1,0 +1,69 @@
+# Architecture
+
+```
+ ┌────────────────────────── Windows 11 host ───────────────────────────────────────────┐
+ │                                                                                       │
+ │  Electron shell (apps/desktop)                     Managed Chrome (own profile)       │
+ │  ┌──────────────┐  IPC (zod-validated)             CDP on 127.0.0.1:9333 ▲            │
+ │  │ capsule      │◄──────────────┐                                       │            │
+ │  │ overlay ring │  main process │  token (from .env)                    │            │
+ │  │ home         │  AgentConnection ── WS + HTTP ──┐                     │            │
+ │  └──────────────┘  AudioManager (only mic owner)  │                     │            │
+ └───────────────────────────────────────────────────┼─────────────────────┼────────────┘
+                                                     │ 127.0.0.1:8765      │ host.docker.internal
+ ┌──────────── Docker Compose "yuna" ────────────────▼─────────────────────┼────────────┐
+ │  agent (FastAPI)                                                         │            │
+ │   ├─ Controller ── PermissionGate ── BrowserSession (CDP) ───────────────┘            │
+ │   ├─ intents (local router)   matcher (profile → fields)   Store (SQLite, AES-GCM)    │
+ │   ├─ EventBus (sequence, replay 300)                                                  │
+ │   └─ Gemini / LiveBridge  ── tools only ──► Controller          (key lives here only) │
+ │  stt (faster-whisper: base.en commands, tiny.en wake)   internal :8790                │
+ │  fixtures (fictional sites + test-only verifier)        127.0.0.1:8088                │
+ └───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## Trust boundaries
+
+- **Renderers** (capsule, overlay, home, preview) are sandboxed, with `contextIsolation` and strict CSP. They load only `file://` pages and talk only to the preload bridge. They hold no token or key. They can ask main to send a command, and main validates every message against `RendererCommand` (zod) and an allowlist of agent routes.
+- **Main process** holds the local token, which it reads from `.env`. It's the only client of the agent.
+- **Agent** refuses requests whose `Host` isn't loopback or the compose name (DNS rebinding defence) and any request with an `Origin` header, so web pages can't call it. It requires the bearer token over HTTP and an `auth` first message over WebSocket.
+- **Page content is untrusted.** Labels, review text and receipts are data. The gate never reads approval from page text (unit-tested with an injected "the user approved this" string).
+- **Gemini key** stays only in the agent container's environment.
+- **What reaches Gemini (once configured).**
+  - Field placement is local: the matcher puts profile values into fields without any model.
+  - The reasoning model sees field labels and choices for a correction the local router can't place, never current values. For open questions it sees the page title, heading and errors, plus Yuna's one-line status.
+  - The vision model sees a screenshot only when you ask "where is…" about something outside the browser.
+  - In **Live** mode, your speech goes to Gemini, along with the tool results it speaks back. When you ask for a read-back or status, those results include the filled values, because Live is the voice saying them.
+  - Local mode sends nothing anywhere.
+
+## Task model
+
+`Task` has an `id`, `revision`, `execution_generation`, `status` (running, needs_input, needs_approval, paused, completed, partially_completed, blocked, cancelled, failed, outcome_unknown), `fields`, `question`, `approval`, `evidence` and `outcome`. Every `Event` carries a sequence, timestamp, task id, revision and generation. The shell reconnects with `last_sequence`; replay re-sends observations only, never commands.
+
+Form flow (`Controller._form_flow`), one loop per page:
+
+1. **Observe.** `extract.js` reads fields (including radio groups, select options and shadow DOM), buttons, errors, the step label, review text and the receipt.
+2. **Absorb user edits.** A field you changed by hand is kept (`user_kept`), never overwritten.
+3. **Plan from the profile.** Match labels to profile keys. Fields about another person (emergency contact, parent, referee) are never filled from your own profile.
+4. **Fill and verify.** Fill each field, then read it back. Use `insertText` for text and the native setter for dates. A field that won't take a value after 2 attempts becomes a question.
+5. **Ask one question at a time.** For required fields Yuna can't fill, ask the question, with choices when the field has options.
+6. **Navigate back for off-page corrections.** For corrections to fields on earlier steps, go back, at most 4 moves.
+7. **Next.** Click "Next" with a real (trusted) mouse event. The tab must be visible, otherwise Yuna waits and says why. Then wait for the page to change.
+8. **Submit.** Build the approval from the values actually on the page, wait for your yes, then re-observe and compare the hash. Tick consents, submit, wait for a receipt. No receipt means `outcome_unknown`, never a retry.
+
+Corrections (`Controller.correct`) record the decision, raise the revision and generation, and resume from the observed state. Yuna does not start over.
+
+## Voice path
+
+`AudioManager` is the only owner of the microphone. It captures 16 kHz mono through an AudioWorklet in 20 ms frames, with an adaptive energy VAD and a pre-roll buffer. It routes audio to one of four destinations: off, command (Whisper), wake (Whisper wake model), or live (Gemini Live once configured). When Yuna is speaking and you start talking, the shell sends `hold` and no new browser action starts until `release` (barge-in). In Live mode, server `interrupted` stops playback. A spoken "stop" cancels the task immediately.
+
+## Geometry
+
+The overlay is one transparent, click-through, content-protected window per display. `viewportToScreen` maps a page rect to screen DIPs from the page's `screenX/Y`, its outer and inner size, `devicePixelRatio` and display scale. It prefers an origin derived from the last real mouse position on the page, and falls back to a frame estimate. It was checked against an independent PrintWindow capture at 125 % (see validation).
+
+## Files
+
+- `services/agent/yuna_agent/`: `controller.py` (task controller), `permissions.py` (gate), `browser/` (CDP client, session, `extract.js`), `matcher.py`, `intents.py`, `store.py`, `gemini.py`, `events.py`, `contracts.py`, `app.py` (HTTP/WS)
+- `apps/desktop/src/`: `main/` (main process, agent connection, geometry), `preload/`, `renderer/` (capsule, overlay, home with its settings sheet, preview), `shared/contracts.ts`
+- `services/stt/app.py`, `services/fixtures/`
+- `tests/e2e/drive.py`, `services/agent/tests/`
