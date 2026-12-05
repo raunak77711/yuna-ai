@@ -329,7 +329,7 @@ function App() {
 					}
 					case 'cloud_consent':
 						if (payload.state === 'pending') {
-							setConsent({ kind: 'consent', consentId: payload.consent_id, what: payload.kind === 'screenshot' ? 'screenshot' : 'page_text', summary: payload.summary, expiresAt: Date.now() + (payload.ttl_s ?? 60) * 1000 });
+							setConsent({ kind: 'consent', consentId: payload.consent_id, what: payload.kind === 'screenshot' || payload.kind === 'selected_text' ? payload.kind : 'page_text', summary: payload.summary, expiresAt: Date.now() + (payload.ttl_s ?? 60) * 1000 });
 							sounds.attention();
 							show();
 							setExpanded(true);

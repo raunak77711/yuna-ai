@@ -178,6 +178,20 @@ async def test_cloud_consent_spoken_yes_resolves(tmp_path):
 	assert await asking is False  # stop answers every pending question with no
 
 
+async def test_cloud_consent_cancelled_task_stays_cancelled():
+	bus = EventBus()
+	consent = CloudConsent(bus, ttl_s=5)
+	_, queue = bus.subscribe()
+	asking = asyncio.create_task(consent.ask("screenshot", "Send a screenshot to Gemini?"))
+	await asyncio.sleep(0.01)
+	asking.cancel()
+	with pytest.raises(asyncio.CancelledError):
+		await asking
+	states = [e.payload["state"] for e in iter_events(queue) if e.event_type == EventType.cloud_consent]
+	assert states == ["pending", "denied"]  # the card still closes
+	assert consent.pending is False
+
+
 def test_cloud_consent_command_is_accepted():
 	command = ClientCommand.model_validate({"type": "cloud_consent", "consent_id": "consent_1", "approve": True})
 	assert command.consent_id == "consent_1"

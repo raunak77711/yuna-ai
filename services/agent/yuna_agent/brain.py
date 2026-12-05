@@ -198,7 +198,10 @@ class Brain:
 	async def rewrite(self, text: str, instruction: str) -> str:
 		started = time.perf_counter()
 		if self.provider_for("main") == "gemini":
-			result = await self.gemini.rewrite(text, instruction) if self.gemini.available else ""
+			# The selection is content from the screen, so it needs its own yes, like page text.
+			if not self.gemini.available or not await self._consented("selected_text", f"Send the selected text ({len(text)} characters) to Gemini to rewrite it"):
+				return ""
+			result = await self.gemini.rewrite(text, instruction)
 			self._record("main", started)
 			return result
 		if not self.ready("main")[0]:
@@ -281,14 +284,16 @@ class CloudConsent:
 		self._pending[consent_id] = future
 		self.bus.emit(EventType.cloud_consent, {"consent_id": consent_id, "kind": kind, "summary": summary, "state": "pending", "ttl_s": self.ttl_s}, source="assistant")
 		self.bus.emit(EventType.say, {"text": f"{summary}?", "kind": "approval"}, source="assistant")
+		granted = False
 		try:
 			granted = bool(await asyncio.wait_for(future, self.ttl_s))
-		except (asyncio.TimeoutError, asyncio.CancelledError):
-			granted = False
+		except asyncio.TimeoutError:
+			pass
 		finally:
+			# Also on cancellation: the card closes as denied, and the cancellation carries on to the caller.
 			self._pending.pop(consent_id, None)
-		self.bus.emit(EventType.cloud_consent, {"consent_id": consent_id, "kind": kind, "state": "granted" if granted else "denied"}, source="assistant")
-		log.info("cloud consent %s for %s: %s", consent_id, kind, "granted" if granted else "denied")
+			self.bus.emit(EventType.cloud_consent, {"consent_id": consent_id, "kind": kind, "state": "granted" if granted else "denied"}, source="assistant")
+			log.info("cloud consent %s for %s: %s", consent_id, kind, "granted" if granted else "denied")
 		return granted
 
 	def resolve(self, consent_id: str, approve: bool) -> bool:

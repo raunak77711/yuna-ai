@@ -242,3 +242,17 @@ async def test_brain_voice_to_gemini_needs_its_own_switch(monkeypatch, tmp_path)
 	await brain.set_config({"gemini_roles": ["main", "voice"]})
 	assert await brain.transcribe(b"wav") == {"text": "hi"} and brain.allows_cloud("voice")
 	assert gemini.calls == ["transcribe"]
+
+async def test_brain_rewrite_on_gemini_asks_before_sending_selected_text(monkeypatch, tmp_path):
+	asked: list[str] = []
+
+	async def deny(kind, summary):
+		asked.append(kind)
+		return False
+
+	gemini = OkGemini()
+	brain = await make(monkeypatch, tmp_path, gemini=gemini, consent=deny)
+	await brain.set_config({"mode": "hybrid", "gemini_roles": ["main"]})
+	assert await brain.rewrite("my private draft", "formal") == ""
+	assert asked == ["selected_text"]
+	assert gemini.calls == []

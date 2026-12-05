@@ -136,7 +136,7 @@ function ConsentCard({ card, actions }: { card: Extract<CardModel, { kind: 'cons
 	return (
 		<>
 			<p className="eyebrow">Leaves this PC</p>
-			<h2 className="card-title">{card.what === 'screenshot' ? 'Send a screenshot to Gemini?' : 'Send this page’s text to Gemini?'}</h2>
+			<h2 className="card-title">{card.what === 'screenshot' ? 'Send a screenshot to Gemini?' : card.what === 'selected_text' ? 'Send the selected text to Gemini?' : 'Send this page’s text to Gemini?'}</h2>
 			<p>{card.summary}. Nothing is sent unless you say yes.</p>
 			<div className="card-actions">
 				<button ref={keep} className="button primary" onClick={() => actions.consent(card.consentId, false)}>
