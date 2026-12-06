@@ -103,6 +103,7 @@ async def test_brain_local_never_touches_gemini(monkeypatch, tmp_path):
 	assert await brain.plan("set volume to 30", "ctx", "tools") == PLAN.model_dump()
 	assert await brain.answer("what's the time in Tokyo?", "page text", "idle") == "local answer"
 	assert await brain.rewrite("hi", "formal") == "local answer"
+	assert await brain.draft("email", "ask for leave", "Ales") == "local answer"
 	await brain.resolve_correction("make it spring", FIELDS)
 	await brain.locate(b"png", "Save button")
 	assert await brain.music_search("sade pearls") is None
@@ -130,6 +131,7 @@ async def test_brain_ollama_failure_no_cloud_fallback(monkeypatch, tmp_path):
 	reply = await brain.answer("why is the sky blue", "", "idle")
 	assert "local model" in reply.lower()
 	assert await brain.rewrite("hi", "formal") == ""
+	assert await brain.draft("x", "about rain") == ""  # a failed local draft is not sent to Gemini instead
 	assert gemini.calls == []
 
 

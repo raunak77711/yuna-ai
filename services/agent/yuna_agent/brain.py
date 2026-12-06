@@ -24,7 +24,7 @@ from typing import Any
 
 from .contracts import EventType, TaskField, new_id
 from .ollama import ProviderError
-from .prompts import Correction, Plan, ScreenBox, answer_prompt, correction_prompt, locate_prompt, plan_prompt, rewrite_prompt
+from .prompts import Correction, Plan, ScreenBox, answer_prompt, correction_prompt, draft_prompt, locate_prompt, plan_prompt, rewrite_prompt
 
 log = logging.getLogger("yuna.brain")
 
@@ -210,6 +210,25 @@ class Brain:
 			result = await self.ollama.text(self.model_for("main"), rewrite_prompt(text, instruction), max_tokens=2000, temperature=0.3)
 		except ProviderError as error:
 			log.warning("local rewrite failed: %s", error)
+			return ""
+		self._record("main", started)
+		return result
+
+	async def draft(self, kind: str, request: str, signer: str = "") -> str:
+		"""An email or post written from the owner's own request (their words, not screen content: no extra consent)."""
+		started = time.perf_counter()
+		if self.provider_for("main") == "gemini":
+			if not self.gemini.available:
+				return ""
+			result = await self.gemini.draft(kind, request, signer)
+			self._record("main", started)
+			return result
+		if not self.ready("main")[0]:
+			return ""
+		try:
+			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=900, temperature=0.6)
+		except ProviderError as error:
+			log.warning("local draft failed: %s", error)
 			return ""
 		self._record("main", started)
 		return result

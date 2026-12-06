@@ -1,7 +1,7 @@
 // Yuna desktop shell (Electron main process): tray, global activation, capsule + overlay windows, the trusted agent
 // connection and the managed browser. Renderers are sandboxed; every IPC message is validated here.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
 	app,
@@ -26,6 +26,7 @@ import { AgentConnection } from './agent';
 import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { checkDocumentPath, pathEnv } from './paths';
+import { claudeExtensionVersion, vscodeCandidates } from './vscode';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
 
@@ -576,6 +577,9 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			await activate('hotkey');
 			reply = { ok: true, result: { shown: !settings.invisible } };
 			break;
+		case 'vscode.claude':
+			reply = { ok: true, result: vscodeStatus() };
+			break;
 		case 'document.read':
 			reply = readDocument(String(request.args.path));
 			break;
@@ -592,6 +596,17 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 	// Command names and timings only: arguments can hold the user's text.
 	log(`desktop ${request.cmd} ${reply.ok ? 'ok' : 'refused'} ${Math.round(performance.now() - started)} ms`);
 	agent?.send({ type: 'desktop_result', request_id: request.id, ok: reply.ok, result: plainObject(reply.result), error: reply.error ?? null });
+}
+
+function vscodeStatus(): { vscode: boolean; claude: string | null } {
+	const vscode = vscodeCandidates(process.env).some((path) => existsSync(path));
+	let folders: string[] = [];
+	try {
+		folders = readdirSync(join(app.getPath('home'), '.vscode', 'extensions'));
+	} catch {
+		folders = [];
+	}
+	return { vscode, claude: vscode ? claudeExtensionVersion(folders) : null };
 }
 
 // A book or document to read aloud: only reading-format files outside protected folders (paths.ts), checked here.

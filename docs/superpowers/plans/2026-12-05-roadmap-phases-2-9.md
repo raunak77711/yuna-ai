@@ -46,12 +46,12 @@ and Stop answering no. Same shape as phase 1's cloud consent.
 - [ ] Untrusted-content framing in every prompt that carries page/document text.
 
 ## Phase 5 — writing into applications
-- [ ] Email: draft (local model), recipient/subject only when known, open compose (Gmail in the Yuna browser or the
+- [x] Email: draft (local model), recipient/subject only when known, open compose (Gmail in the Yuna browser or the
       default mail app via mailto), show the draft, never send.
-- [ ] X and LinkedIn: draft, open the composer prefilled in the Yuna browser, never publish.
-- [ ] VS Code + Claude: open VS Code (workspace when named), hand the prompt to the Claude extension through its URI
+- [x] X and LinkedIn: draft, open the composer prefilled in the Yuna browser, never publish.
+- [x] VS Code + Claude: open VS Code (workspace when named), hand the prompt to the Claude extension through its URI
       handler if installed, else type into the focused editor field; show what was entered; never accept or run.
-- [ ] A guard: no tool in these flows clicks send/post/publish.
+- [x] A guard: no tool in these flows clicks send/post/publish.
 
 ## Phase 6 — reminders
 - [ ] Local store (SQLite), timezone-aware; parser for "in 30 minutes", "tomorrow at 10 AM", "at 5 pm",

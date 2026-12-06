@@ -24,6 +24,7 @@ export const DESKTOP_COMMANDS = {
 	'files.find': z.object({ query: short(120).optional(), extensions: z.array(short(10)).max(20).optional(), limit: z.number().int().min(1).max(20).optional(), folders: z.boolean().optional() }),
 	// Read by the shell itself (path rules in paths.ts), so the agent never gets general file access.
 	'document.read': z.object({ path: short(600).min(3) }),
+	'vscode.claude': z.object({}), // is VS Code and its Claude Code extension installed (folder names only)
 	'text.type': z.object({ text: z.string().min(1).max(20_000), hwnd: hwnd.optional() }),
 	'text.selection': z.object({ hwnd: hwnd.optional() }),
 	'uia.find': z.object({

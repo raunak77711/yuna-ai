@@ -109,6 +109,23 @@ def rewrite_prompt(text: str, instruction: str) -> str:
 	)
 
 
+DRAFT_KINDS = {
+	"email": "an email. The first line is 'Subject: ' and a short subject, then a blank line, then the body with a greeting and a sign-off",
+	"x": "a post for X (Twitter): at most 260 characters, plain and natural, no hashtags or emoji unless asked",
+	"linkedin": "a LinkedIn post: one to three short paragraphs, warm and professional, no hashtags unless asked",
+}
+
+
+def draft_prompt(kind: str, request: str, signer: str = "") -> str:
+	sign = f" Sign it as {signer}." if signer and kind == "email" else " Don't invent the writer's name; leave [Your name] if a sign-off needs one." if kind == "email" else ""
+	return (
+		f"Write {DRAFT_KINDS[kind]}, from the owner's request below.{sign} Use only facts in the request: don't invent "
+		"names, dates, numbers or promises; put [brackets] where the owner must fill something in. Keep the request's "
+		"language. Output only the text.\n"
+		f"Request: {request}"
+	)
+
+
 def locate_prompt(query: str) -> str:
 	return (
 		f"Find the on-screen control or area the user means by: {query!r}. Return box_2d as [ymin, xmin, ymax, xmax] "

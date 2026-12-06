@@ -29,6 +29,7 @@ from typing import Any
 from . import intents
 from .contracts import EventType
 from .browse import BrowseSkill
+from .writing import WritingSkill
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .media import YouTube
@@ -107,6 +108,7 @@ class Assistant:
 		self._apps: list[dict] = []
 		self._apps_at = 0.0
 		self.browse = BrowseSkill(self)
+		self.writing = WritingSkill(self)
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
 	# ------------------------------------------------------------------ speaking
@@ -220,7 +222,7 @@ class Assistant:
 		if tool.permission == "read":
 			summary = ", ".join(sorted(args)) or "-"
 		else:
-			summary = "; ".join(f"{k}={str(v)[:120]}" for k, v in args.items() if k not in ("text", "body", "instructions", "prompt", "value"))
+			summary = "; ".join(f"{k}={str(v)[:120]}" for k, v in args.items() if k not in ("text", "body", "instructions", "prompt", "value", "request", "to", "subject"))
 		outcome = "cancelled" if result.get("detail") in ("cancelled", "superseded") else ("ok" if result.get("ok") else "refused" if result.get("refused") else "failed")
 		try:
 			self.store.record_audit(tool.name, tool.permission, summary or "-", outcome, str(result.get("detail", ""))[:200])
@@ -289,6 +291,7 @@ class Assistant:
 	def _build_tools(self) -> list[Tool]:
 		S, N, B = "string", "number", "boolean"
 		b = self.browse
+		w = self.writing
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -325,6 +328,10 @@ class Assistant:
 			Tool("read_book", "Find one of the user's books or documents (EPUB, PDF, TXT, Markdown) by name and read it aloud from where they left off.", {"query": Param(S, "words from the file name")}, b.read_book, lane="reading"),
 			Tool("reading_control", "Control reading aloud: pause, resume (continue reading, also a book read before), skip a paragraph, go back, next chapter, stop, or say where we are.", {"action": Param(S, "action", enum=["pause", "resume", "skip", "back", "next_chapter", "stop", "where"])}, b.reading_control),
 			Tool("ask_reading", "Answer a question about the article, chapter or book being read (or just read).", {"question": Param(S, "the question")}, b.ask_reading),
+			Tool("write_email", "Draft an email from the user's request and open it ready to send (Gmail in the Yuna browser, or the default mail app). Never sends.", {"request": Param(S, "what the email should say, in the user's words"), "to": Param(S, "email addresses the user said", required=False), "subject": Param(S, "subject if the user gave one", required=False), "via": Param(S, "where to open it", required=False, enum=["gmail", "mail_app"])}, w.write_email, lane="writing", permission="change"),
+			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
+			Tool("open_draft_again", "Open the last email or post draft again (after signing in, say).", {}, w.open_draft_again, lane="writing", permission="change"),
+			Tool("ask_claude_code", "Open Claude Code in VS Code with a request filled in for the user to send (optionally in a named project folder). Never sends or accepts changes.", {"prompt": Param(S, "the request for Claude, in the user's words"), "project": Param(S, "project folder name, if the user named one", required=False)}, w.ask_claude_code, permission="change"),
 		]
 
 	# ---- apps and windows
@@ -705,6 +712,12 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(what|which) tabs (are|do i have) open$|^list (the |my )?tabs$"), lambda m: ("list_tabs", {})),
 	(re.compile(r"^what('s| is) on (this|the) page$|^what can i do (here|on this page)$"), lambda m: ("describe_page", {})),
 	(re.compile(r"^open (?P<s>wikipedia|daraz|x|twitter|linkedin|gmail)( in the yuna browser)?$"), lambda m: ("browse", {"site": m.group("s")})),
+	# writing into apps (drafts only; nothing is sent or posted)
+	(re.compile(r"^(?:open )?(?:the )?(?P<proj>[\w .-]+?) (?:project|folder)? ?in (?:vs ?code|visual studio code) and (?:ask|tell) claude(?: code)? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p"), "project": m.group("proj").strip()})),
+	(re.compile(r"^(?:open (?:vs ?code|visual studio code) and )?(?:ask|tell) claude(?: code)?(?: in (?:vs ?code|visual studio code))? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p")})),
+	(re.compile(r"^(write|draft|compose|make)( me)? (a |an )?(tweet|post (on|for) (x|twitter)|x post)\b"), lambda m: ("write_post", {"platform": "x", "request": m.string})),
+	(re.compile(r"^(write|draft|compose|make)( me)? (a |an )?(linkedin post|post (on|for) linkedin)\b"), lambda m: ("write_post", {"platform": "linkedin", "request": m.string})),
+	(re.compile(r"^(write|draft|compose|prepare|send)( me)? (an? )?(e-?mail|mail)\b|^e-?mail \S+@\S+"), lambda m: ("write_email", {"request": m.string, **({"via": "mail_app"} if re.search(r"\b(outlook|mail app|default mail)\b", m.string) else {})})),
 	# windows and apps
 	(re.compile(r"\b(switch|go) (back )?to (the )?(previous|last) (app|application|window|one)\b|अघिल्लो (app|window|एप)"), lambda m: ("switch_window", {"target": "previous"})),
 	(re.compile(r"^(take|grab) a screenshot\b|^screenshot\b|screenshot (लेऊ|लिनु|खिच)"), lambda m: ("take_screenshot", {})),

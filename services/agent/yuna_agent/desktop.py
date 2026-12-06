@@ -31,6 +31,7 @@ COMMANDS = {
 	"media.status",
 	"media.control",
 	"open.uri",
+	"vscode.claude",
 	"open.path",
 	"open.known_folder",
 	"files.find",

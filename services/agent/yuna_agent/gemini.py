@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from .config import Settings
 from .contracts import EventType, TaskField
 from .intents import APPROVE, STOP, STOP_NE, clean
-from .prompts import SYSTEM_INSTRUCTION, Correction, Plan, ScreenBox, answer_prompt, correction_prompt, locate_prompt, plan_prompt, rewrite_prompt
+from .prompts import SYSTEM_INSTRUCTION, Correction, Plan, ScreenBox, answer_prompt, correction_prompt, draft_prompt, locate_prompt, plan_prompt, rewrite_prompt
 
 if TYPE_CHECKING:
 	from .controller import Controller
@@ -248,6 +248,14 @@ class Gemini:
 			return (response.text or "").strip()
 		except Exception as error:
 			log.warning("rewrite failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
+			return ""
+
+	async def draft(self, kind: str, request: str, signer: str = "") -> str:
+		try:
+			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=900, temperature=0.6)
+			return (response.text or "").strip()
+		except Exception as error:
+			log.warning("draft failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
 			return ""
 
 	async def transcribe(self, wav: bytes, vocabulary: list[str] | None = None, models: list[str] | None = None) -> dict | None:
