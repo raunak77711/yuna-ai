@@ -1,5 +1,5 @@
 // The searchable map of every setting: section, row id (the element is #set-<id>), label and extra words to match.
-import { Activity, Bot, Brain, Cpu, Info, Palette, Settings2, ShieldCheck, SlidersHorizontal, User, Workflow } from 'lucide-react';
+import { Activity, Bell, Bot, Brain, Cpu, Info, Palette, Settings2, ShieldCheck, SlidersHorizontal, User, Workflow } from 'lucide-react';
 
 export const TABS = [
 	{ id: 'general', label: 'General', icon: Settings2 },
@@ -8,6 +8,7 @@ export const TABS = [
 	{ id: 'permissions', label: 'Permissions', icon: ShieldCheck },
 	{ id: 'profile', label: 'Profile', icon: User },
 	{ id: 'memory', label: 'Memory', icon: Brain },
+	{ id: 'reminders', label: 'Reminders', icon: Bell },
 	{ id: 'workflows', label: 'Workflows', icon: Workflow },
 	{ id: 'activity', label: 'Activity', icon: Activity },
 	{ id: 'appearance', label: 'Appearance & access', icon: Palette },
@@ -20,6 +21,7 @@ export type TabId = (typeof TABS)[number]['id'];
 export const TAB_ALIASES: Record<string, TabId> = { browser: 'permissions', welcome: 'general', settings: 'general' };
 
 export const SETTINGS_INDEX: Array<{ tab: TabId; id: string; label: string; words?: string }> = [
+	{ tab: 'reminders', id: 'reminder-list', label: 'Reminders', words: 'remind alarm notification schedule repeat' },
 	{ tab: 'general', id: 'login', label: 'Launch on startup', words: 'login boot windows start automatically' },
 	{ tab: 'general', id: 'minimized', label: 'Start minimized', words: 'tray hidden quiet' },
 	{ tab: 'general', id: 'tray', label: 'System tray behaviour', words: 'close window quit background' },

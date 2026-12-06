@@ -71,6 +71,8 @@ class Settings:
 	model_embedding: str = field(default_factory=lambda: _env("YUNA_MODEL_EMBEDDING"))
 	stt_url: str = field(default_factory=lambda: _env("YUNA_STT_URL", "http://stt:8790"))
 	data_dir: str = field(default_factory=lambda: _env("YUNA_DATA_DIR", "/data"))
+	# Reminders are understood and delivered in this time zone (IANA name).
+	timezone: str = field(default_factory=lambda: _env("YUNA_TIMEZONE", "Asia/Kathmandu"))
 	approval_ttl_seconds: int = field(default_factory=lambda: int(_env("YUNA_APPROVAL_TTL_SECONDS", "120")))
 	max_task_steps: int = field(default_factory=lambda: int(_env("YUNA_MAX_TASK_STEPS", "80")))
 

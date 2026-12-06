@@ -238,7 +238,7 @@ class Store:
 	def add_reminder(self, text: str, due_at: int, recurrence: str, timezone: str) -> dict:
 		reminder_id = new_id("rem")
 		with self._lock, self._db:
-			self._db.execute("INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)", (reminder_id, text[:500], int(due_at), recurrence, timezone, "scheduled", now_ms(), None))
+			self._db.execute("INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)", (reminder_id, self._seal(text[:500]), int(due_at), recurrence, timezone, "scheduled", now_ms(), None))
 		saved = self.reminder(reminder_id)
 		if saved is None:  # read back: a reminder is only "set" once it's really in the database
 			raise RuntimeError("the reminder was not saved")
@@ -247,21 +247,28 @@ class Store:
 	def reminder(self, reminder_id: str) -> dict | None:
 		with self._lock:
 			row = self._db.execute("SELECT * FROM reminders WHERE reminder_id=?", (reminder_id,)).fetchone()
-		return dict(zip(self._REMINDER_KEYS, row)) if row else None
+		return self._reminder_row(row) if row else None
+
+	def _reminder_row(self, row) -> dict:
+		reminder = dict(zip(self._REMINDER_KEYS, row))
+		reminder["text"] = self._open(reminder["text"])  # sealed at rest like other personal data
+		return reminder
 
 	def reminders(self, include_done: bool = False) -> list[dict]:
 		query = "SELECT * FROM reminders" + ("" if include_done else " WHERE status='scheduled'") + " ORDER BY due_at"
 		with self._lock:
 			rows = self._db.execute(query).fetchall()
-		return [dict(zip(self._REMINDER_KEYS, row)) for row in rows]
+		return [self._reminder_row(row) for row in rows]
 
 	def due_reminders(self, now: int) -> list[dict]:
 		with self._lock:
 			rows = self._db.execute("SELECT * FROM reminders WHERE status='scheduled' AND due_at<=? ORDER BY due_at", (now,)).fetchall()
-		return [dict(zip(self._REMINDER_KEYS, row)) for row in rows]
+		return [self._reminder_row(row) for row in rows]
 
 	def update_reminder(self, reminder_id: str, **fields) -> dict | None:
 		allowed = {k: v for k, v in fields.items() if k in ("text", "due_at", "recurrence", "status", "last_fired_at", "timezone")}
+		if "text" in allowed:
+			allowed["text"] = self._seal(str(allowed["text"])[:500])
 		if allowed:
 			with self._lock, self._db:
 				self._db.execute(f"UPDATE reminders SET {', '.join(f'{k}=?' for k in allowed)} WHERE reminder_id=?", (*allowed.values(), reminder_id))

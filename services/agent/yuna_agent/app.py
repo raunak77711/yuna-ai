@@ -30,6 +30,7 @@ from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
 from .confirm import Confirmations
 from .permissions import PermissionGate
+from .reminders import ReminderScheduler
 from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -54,6 +55,7 @@ desktop = DesktopBridge(bus)
 assistant = Assistant(bus, controller, desktop, brain, store, browser)
 assistant.confirmations = confirmations
 controller.assistant = assistant
+reminder_scheduler = ReminderScheduler(store, bus, desktop, settings.timezone)
 stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
 started_at = time.time()
 _background: set[asyncio.Task] = set()
@@ -73,7 +75,9 @@ async def lifespan(_app: FastAPI):
 	if brain.config()["mode"] == "hybrid":
 		spawn(gemini.startup_check())  # Local only never contacts Google, not even to check a key
 	spawn(_watch_models())
+	reminder_scheduler.start()  # due and missed reminders are delivered once the desktop app is connected
 	yield
+	await reminder_scheduler.stop()
 	await browser.close()
 	await stt_client.aclose()
 
@@ -240,6 +244,60 @@ async def put_preference(key: str, request: Request):
 @app.delete("/v1/preferences/{key}")
 async def delete_preference(key: str):
 	store.delete_preference(key)
+	return {"ok": True}
+
+
+RECURRENCES = {"", "daily", "weekdays", *(f"weekly:{d}" for d in range(7))}
+
+
+def _reminder_fields(body: dict, partial: bool) -> dict:
+	fields: dict = {}
+	if "text" in body or not partial:
+		text = str(body.get("text", "")).strip()
+		if not 0 < len(text) <= 500:
+			raise HTTPException(400, "a reminder needs text (up to 500 characters)")
+		fields["text"] = text
+	if "due_at" in body or not partial:
+		due_at = body.get("due_at")
+		if not isinstance(due_at, int) or isinstance(due_at, bool) or due_at <= 0:
+			raise HTTPException(400, "due_at must be a time in milliseconds")
+		fields["due_at"] = due_at
+	if "recurrence" in body or not partial:
+		recurrence = str(body.get("recurrence", ""))
+		if recurrence not in RECURRENCES:
+			raise HTTPException(400, "unknown repeat")
+		fields["recurrence"] = recurrence
+	return fields
+
+
+@app.get("/v1/reminders")
+async def get_reminders():
+	return {"reminders": store.reminders(), "timezone": settings.timezone}
+
+
+@app.post("/v1/reminders")
+async def post_reminder(request: Request):
+	fields = _reminder_fields(await request.json(), partial=False)
+	try:
+		return store.add_reminder(fields["text"], fields["due_at"], fields["recurrence"], settings.timezone)
+	except RuntimeError as error:  # no data key: personal text is never stored unencrypted
+		raise HTTPException(503, str(error)) from error
+
+
+@app.put("/v1/reminders/{reminder_id}")
+async def put_reminder(reminder_id: str, request: Request):
+	if store.reminder(reminder_id) is None:
+		raise HTTPException(404, "no such reminder")
+	fields = _reminder_fields(await request.json(), partial=True)
+	if "due_at" in fields:
+		fields["status"] = "scheduled"  # moving a fired reminder to a new time schedules it again
+	return store.update_reminder(reminder_id, **fields)
+
+
+@app.delete("/v1/reminders/{reminder_id}")
+async def delete_reminder(reminder_id: str):
+	if not store.delete_reminder(reminder_id):
+		raise HTTPException(404, "no such reminder")
 	return {"ok": True}
 
 

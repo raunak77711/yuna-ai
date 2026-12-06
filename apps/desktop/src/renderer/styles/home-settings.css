@@ -126,3 +126,7 @@
 	.s-row { flex-wrap: wrap; }
 	.s-check { grid-template-columns: 10px 1fr; } .s-check-detail { grid-column: 2; }
 }
+
+.s-reminder-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; }
+.s-reminder-form .s-input:first-child { flex: 1 1 220px; }
+.s-error { color: var(--h-danger); }

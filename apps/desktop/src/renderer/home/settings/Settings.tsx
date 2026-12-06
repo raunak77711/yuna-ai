@@ -5,7 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { dur, ease, spring } from '../ui';
 import { SETTINGS_INDEX, TAB_ALIASES, TABS, type TabId } from './index';
-import { About, ActivityPanel, Ai, Appearance, DiagnosticsPanel, General, Memory, Permissions, Profile, Voice, Workflows } from './panels';
+import { About, ActivityPanel, Ai, Appearance, DiagnosticsPanel, General, Memory, Permissions, Profile, Reminders, Voice, Workflows } from './panels';
 
 export function normaliseTab(tab: string | undefined): TabId {
 	if (!tab) return 'general';
@@ -144,6 +144,7 @@ export default function SettingsSheet({ tab, onTab, onClose }: { tab: TabId; onT
 										{tab === 'permissions' && <Permissions />}
 										{tab === 'profile' && <Profile />}
 										{tab === 'memory' && <Memory />}
+										{tab === 'reminders' && <Reminders />}
 										{tab === 'workflows' && <Workflows />}
 										{tab === 'activity' && <ActivityPanel />}
 										{tab === 'appearance' && <Appearance />}

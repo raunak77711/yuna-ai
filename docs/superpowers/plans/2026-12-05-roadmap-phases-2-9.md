@@ -54,10 +54,10 @@ and Stop answering no. Same shape as phase 1's cloud consent.
 - [x] A guard: no tool in these flows clicks send/post/publish.
 
 ## Phase 6 — reminders
-- [ ] Local store (SQLite), timezone-aware; parser for "in 30 minutes", "tomorrow at 10 AM", "at 5 pm",
+- [x] Local store (SQLite), timezone-aware; parser for "in 30 minutes", "tomorrow at 10 AM", "at 5 pm",
       "on Friday at 3 pm", "every Monday (at 9)", "every day at 8"; ambiguous times are asked, not guessed.
-- [ ] Scheduler in the agent; Windows notification from the shell + spoken; missed reminders delivered on start.
-- [ ] Voice: create (read back from the database), list, delete; Settings → Reminders to edit and delete.
+- [x] Scheduler in the agent; Windows notification from the shell + spoken; missed reminders delivered on start.
+- [x] Voice: create (read back from the database), list, delete; Settings → Reminders to edit and delete.
 
 ## Phase 7 — Daraz shopping
 - [ ] Search Daraz in the Yuna browser, read listings (name, price, rating, reviews), filter by budget, compare,

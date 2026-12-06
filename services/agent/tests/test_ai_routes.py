@@ -219,3 +219,23 @@ def test_switching_voice_off_closes_an_open_live_session(client, monkeypatch):
 	assert live.stopped is False  # voice is still allowed: the session stays
 	http.put("/v1/ai/config", headers=AUTH, json={"mode": "local"})
 	assert live.stopped is True and agent_app.live_session is None
+
+
+def test_reminder_routes_create_edit_and_delete(client, monkeypatch, tmp_path):
+	import base64
+
+	http, _ = client
+	monkeypatch.setattr(agent_app, "store", Store(str(tmp_path), base64.urlsafe_b64encode(b"k" * 32).decode()))
+	for r in http.get("/v1/reminders", headers=AUTH).json()["reminders"]:
+		http.delete(f"/v1/reminders/{r['reminder_id']}", headers=AUTH)
+	assert http.post("/v1/reminders", json={"text": "x", "due_at": 1}).status_code == 401
+	made = http.post("/v1/reminders", headers=AUTH, json={"text": "stretch", "due_at": 1_900_000_000_000, "recurrence": "daily"}).json()
+	assert made["text"] == "stretch" and made["recurrence"] == "daily"
+	edited = http.put(f"/v1/reminders/{made['reminder_id']}", headers=AUTH, json={"text": "stretch well"}).json()
+	assert edited["text"] == "stretch well" and edited["due_at"] == 1_900_000_000_000
+	listing = http.get("/v1/reminders", headers=AUTH).json()
+	assert [r["text"] for r in listing["reminders"]] == ["stretch well"] and listing["timezone"]
+	for bad in ({"text": "", "due_at": 5}, {"text": "a", "due_at": "soon"}, {"text": "a", "due_at": 5, "recurrence": "hourly"}):
+		assert http.post("/v1/reminders", headers=AUTH, json=bad).status_code == 400
+	assert http.delete(f"/v1/reminders/{made['reminder_id']}", headers=AUTH).json() == {"ok": True}
+	assert http.delete(f"/v1/reminders/{made['reminder_id']}", headers=AUTH).status_code == 404

@@ -4,6 +4,7 @@
 import { Check, Copy, Lock, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppInfo, Settings } from '../../../shared/contracts';
+import { fromLocalInput, type Reminder, REPEATS, repeatLabel, toLocalInput } from '../../../shared/reminders';
 import { type Actions, CardView } from '../../components/Capsule';
 import { cardForTask } from '../../components/view';
 import { AudioManager } from '../../lib/audio';
@@ -635,6 +636,108 @@ export function Memory() {
 						</ul>
 					)}
 				</div>
+			</Group>
+		</>
+	);
+}
+
+// ------------------------------------------------------------------ Reminders
+
+function ReminderForm({ initial, onSave, onCancel, saveLabel }: { initial: { text: string; due: string; recurrence: string }; onSave: (text: string, due: number, recurrence: string) => Promise<unknown>; onCancel?: () => void; saveLabel: string }) {
+	const [text, setText] = useState(initial.text);
+	const [due, setDue] = useState(initial.due);
+	const [recurrence, setRecurrence] = useState(initial.recurrence);
+	const [error, setError] = useState('');
+	return (
+		<form
+			className="s-reminder-form"
+			onSubmit={(e) => {
+				e.preventDefault();
+				const ms = fromLocalInput(due);
+				if (!text.trim()) return setError('Say what to remind you about.');
+				if (ms === null) return setError('Pick a date and time.');
+				if (!recurrence && ms < Date.now()) return setError('That time has passed.');
+				setError('');
+				void onSave(text.trim(), ms, recurrence).then((reply: any) => (reply && reply.error ? setError('Yuna’s service refused that.') : undefined));
+			}}
+		>
+			<input className="s-input" value={text} onChange={(e) => setText(e.target.value)} placeholder="What to remind you about" aria-label="Reminder text" maxLength={500} />
+			<input className="s-input" type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} aria-label="When" />
+			<select className="s-input" value={recurrence} onChange={(e) => setRecurrence(e.target.value)} aria-label="Repeat">
+				{REPEATS.map(([value, label]) => (
+					<option key={value} value={value}>
+						{label}
+					</option>
+				))}
+			</select>
+			<button className="h-btn is-tiny" type="submit">
+				{saveLabel}
+			</button>
+			{onCancel && (
+				<button className="h-btn is-tiny is-ghost" type="button" onClick={onCancel}>
+					Cancel
+				</button>
+			)}
+			{error && <span className="s-error s-small">{error}</span>}
+		</form>
+	);
+}
+
+export function Reminders() {
+	const { status } = useYuna();
+	const [items, setItems] = useState<Reminder[]>([]);
+	const [timezone, setTimezone] = useState('');
+	const [editing, setEditing] = useState<string | null>(null);
+	const [armed, setArmed] = useState<string | null>(null);
+	const [formKey, setFormKey] = useState(0);
+	const load = () =>
+		void api.reminders().then((r) => {
+			setItems(r.reminders);
+			setTimezone(r.timezone);
+		});
+	useEffect(load, [status.connection]);
+	const inAnHour = toLocalInput(Math.ceil((Date.now() + 3_600_000) / 300_000) * 300_000);
+	return (
+		<>
+			<Group title="Reminders" note={`Say “remind me tomorrow at 10 AM to call the bank”. Yuna shows a Windows notification and says it aloud. Reminders due while Yuna was closed arrive when she starts. Stored encrypted on this computer${timezone ? `; times are in ${timezone}` : ''}.`}>
+				<div id="set-reminder-list">
+					{items.length === 0 ? (
+						<p className="s-empty">{status.connection !== 'connected' ? 'Connect Yuna’s service to see reminders.' : 'No reminders.'}</p>
+					) : (
+						<ul className="s-list">
+							{items.map((r) => (
+								<li key={r.reminder_id}>
+									{editing === r.reminder_id ? (
+										<ReminderForm
+											initial={{ text: r.text, due: toLocalInput(r.due_at), recurrence: r.recurrence }}
+											saveLabel="Save"
+											onCancel={() => setEditing(null)}
+											onSave={(text, due_at, recurrence) => api.editReminder(r.reminder_id, { text, due_at, recurrence }).then((reply) => (setEditing(null), load(), reply))}
+										/>
+									) : (
+										<>
+											<div className="s-list-main">
+												<strong lang="mul">{r.text}</strong>
+												<span className="s-muted s-small">
+													{new Date(r.due_at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })} · {repeatLabel(r.recurrence)}
+												</span>
+											</div>
+											<span className="s-actions">
+												<button className="h-btn is-tiny is-ghost" onClick={() => setEditing(r.reminder_id)}>
+													Edit
+												</button>
+												<Confirm label="Delete" confirmLabel="Delete" armed={armed === r.reminder_id} setArmed={(v) => setArmed(v ? r.reminder_id : null)} onConfirm={() => void api.deleteReminder(r.reminder_id).then(load)} />
+											</span>
+										</>
+									)}
+								</li>
+							))}
+						</ul>
+					)}
+				</div>
+			</Group>
+			<Group title="New reminder">
+				<ReminderForm key={formKey} initial={{ text: '', due: inAnHour, recurrence: '' }} saveLabel="Add" onSave={(text, due, recurrence) => api.addReminder(text, due, recurrence).then((reply) => (setFormKey((k) => k + 1), load(), reply))} />
 			</Group>
 		</>
 	);

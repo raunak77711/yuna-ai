@@ -1,3 +1,4 @@
+import type { Reminder } from '../../shared/reminders';
 // Typed access to Yuna for the home window. Everything goes through the preload bridge (window.yuna), which the main
 // process validates; this file adds types and a safe "not connected" fallback so the page still renders (honestly
 // offline) when opened outside the desktop shell, e.g. in the ui-preview container.
@@ -183,6 +184,10 @@ export const api = {
 		const list = await yuna_agent('GET', '/v1/workflows');
 		return Array.isArray(list) ? (list as Workflow[]) : [];
 	},
+	reminders: async () => ok<{ reminders: Reminder[]; timezone: string }>(await yuna_agent('GET', '/v1/reminders'), { reminders: [], timezone: '' }),
+	addReminder: (text: string, due_at: number, recurrence: string) => yuna_agent('POST', '/v1/reminders', { text, due_at, recurrence }),
+	editReminder: (id: string, patch: Partial<Pick<Reminder, 'text' | 'due_at' | 'recurrence'>>) => yuna_agent('PUT', `/v1/reminders/${id}`, patch),
+	deleteReminder: (id: string) => yuna_agent('DELETE', `/v1/reminders/${id}`),
 	deleteWorkflow: (id: string) => yuna_agent('DELETE', `/v1/workflows/${id}`),
 	profile: async () => ok<Record<string, ProfileFact>>(await yuna_agent('GET', '/v1/profile'), {}),
 	setFact: (key: string, label: string, value: string) => yuna_agent('PUT', `/v1/profile/${key}`, { label, value }),

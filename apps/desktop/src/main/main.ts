@@ -12,6 +12,7 @@ import {
 	Menu,
 	nativeImage,
 	nativeTheme,
+	Notification,
 	powerMonitor,
 	screen,
 	session,
@@ -490,10 +491,20 @@ function onAgentEvent(event: AgentEvent): void {
 		else pendingCards.delete(id);
 	}
 	if (['task_updated', 'confirm', 'cloud_consent'].includes(event.event_type)) refreshOrb();
+	if (event.event_type === 'reminder') showReminder(String(payload.text ?? ''), Boolean(payload.late));
 	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
 	// The home window mirrors the same task, words and progress (never Live audio, which only the capsule plays).
 	if (homeWindow && !homeWindow.isDestroyed() && HOME_EVENTS.has(event.event_type)) homeWindow.webContents.send('yuna:event', event);
+}
+
+// A reminder: a Windows notification (it stays in Action Center) plus the spoken line the agent sends with it.
+function showReminder(text: string, late: boolean): void {
+	if (!text || !Notification.isSupported()) return;
+	const note = new Notification({ title: late ? 'Reminder (from earlier)' : 'Reminder', body: text.slice(0, 250), silent: false, timeoutType: 'never' });
+	note.on('click', () => void activate('tray'));
+	note.show();
+	log(`reminder shown${late ? ' (late)' : ''}`); // never the text itself
 }
 
 // Yuna's voice and visibility, asked for by voice ("be quiet", "arise", "go into the shadows"). Speech output, the
@@ -943,7 +954,10 @@ function updateSettings(patch: Partial<Settings>): Settings {
 // ---------------------------------------------------------------- IPC (validated)
 
 const AGENT_ROUTES: Array<[string, RegExp]> = [
-	['GET', /^\/v1\/(profile|workflows|activity|diagnostics|export|preferences|nexus)$/],
+	['GET', /^\/v1\/(profile|workflows|activity|diagnostics|export|preferences|nexus|reminders)$/],
+	['POST', /^\/v1\/reminders$/],
+	['PUT', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],
+	['DELETE', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],
 	['PUT', /^\/v1\/(profile|preferences)\/[a-z_]{1,40}$/],
 	['DELETE', /^\/v1\/(profile\/[a-z_]{1,40}|preferences\/[a-z_]{1,40}|workflows\/wf_[a-f0-9]{12}|activity)$/],
 	['POST', /^\/v1\/diagnostics\/gemini$/],

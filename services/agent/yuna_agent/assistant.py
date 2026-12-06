@@ -29,6 +29,7 @@ from typing import Any
 from . import intents
 from .contracts import EventType
 from .browse import BrowseSkill
+from .reminders import ReminderSkill
 from .writing import WritingSkill
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
@@ -109,6 +110,7 @@ class Assistant:
 		self._apps_at = 0.0
 		self.browse = BrowseSkill(self)
 		self.writing = WritingSkill(self)
+		self.reminders = ReminderSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
 	# ------------------------------------------------------------------ speaking
@@ -236,6 +238,16 @@ class Assistant:
 		self.context.history.append(("user", text))
 		self.context.language = detect_language(text)
 		routed = route_locally(text)
+		if self.reminders.awaiting_answer():
+			# The last thing Yuna asked was about a reminder: this is the answer, unless it's clearly something else.
+			if routed is None or routed[0] == "set_reminder":
+				if re.match(r"^\W*(never ?mind|cancel|forget it|no|stop)\b", intents.clean(text)):
+					self.reminders.drop_question()
+					self.say("OK, no reminder.", "result")
+					return True
+				await self.run_tool("set_reminder", {"request": text, "answer": routed is None})
+				return True
+			self.reminders.drop_question()
 		if routed:
 			name, args = routed
 			if name == "_alternative_song":
@@ -292,6 +304,7 @@ class Assistant:
 		S, N, B = "string", "number", "boolean"
 		b = self.browse
 		w = self.writing
+		r = self.reminders
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -332,6 +345,9 @@ class Assistant:
 			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
 			Tool("open_draft_again", "Open the last email or post draft again (after signing in, say).", {}, w.open_draft_again, lane="writing", permission="change"),
 			Tool("ask_claude_code", "Open Claude Code in VS Code with a request filled in for the user to send (optionally in a named project folder). Never sends or accepts changes.", {"prompt": Param(S, "the request for Claude, in the user's words"), "project": Param(S, "project folder name, if the user named one", required=False)}, w.ask_claude_code, permission="change"),
+			Tool("set_reminder", "Set a reminder from what the user said (when + what). Ambiguous times are asked back, never guessed.", {"request": Param(S, "the user's words, e.g. 'remind me tomorrow at 10 am to call the bank'"), "answer": Param(B, "true when the words answer Yuna's last question about a reminder", required=False)}, r.set_reminder, permission="change"),
+			Tool("list_reminders", "Say the user's upcoming reminders.", {}, r.list_reminders),
+			Tool("delete_reminder", "Delete a reminder (words from it) or 'all', after the user confirms.", {"which": Param(S, "words from the reminder, or 'all'")}, r.delete_reminder, permission="change"),
 		]
 
 	# ---- apps and windows
@@ -712,6 +728,11 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(what|which) tabs (are|do i have) open$|^list (the |my )?tabs$"), lambda m: ("list_tabs", {})),
 	(re.compile(r"^what('s| is) on (this|the) page$|^what can i do (here|on this page)$"), lambda m: ("describe_page", {})),
 	(re.compile(r"^open (?P<s>wikipedia|daraz|x|twitter|linkedin|gmail)( in the yuna browser)?$"), lambda m: ("browse", {"site": m.group("s")})),
+	# reminders
+	(re.compile(r"^(what are|list|show|read|tell me) (me )?(my |all )?(my )?reminders\b|^what reminders do i have|^do i have any reminders"), lambda m: ("list_reminders", {})),
+	(re.compile(r"^(delete|remove|cancel|clear) (all )?(of )?(my |the )?reminders?(?: (?:about|for|to) (?P<w>.+))?$"), lambda m: ("delete_reminder", {"which": m.group("w") or ("all" if re.search(r"reminders\b", m.string) else "")})),
+	(re.compile(r"^(delete|remove|cancel) (my |the )(?P<w>.+?) reminder$"), lambda m: ("delete_reminder", {"which": m.group("w")})),
+	(re.compile(r"\bremind me\b|^(set|create|add) (a |me a )?reminder\b"), lambda m: ("set_reminder", {"request": m.string})),
 	# writing into apps (drafts only; nothing is sent or posted)
 	(re.compile(r"^(?:open )?(?:the )?(?P<proj>[\w .-]+?) (?:project|folder)? ?in (?:vs ?code|visual studio code) and (?:ask|tell) claude(?: code)? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p"), "project": m.group("proj").strip()})),
 	(re.compile(r"^(?:open (?:vs ?code|visual studio code) and )?(?:ask|tell) claude(?: code)?(?: in (?:vs ?code|visual studio code))? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p")})),
