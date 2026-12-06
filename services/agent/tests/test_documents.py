@@ -141,3 +141,15 @@ def test_epub_that_unpacks_to_too_much_is_refused_before_reading():
 	assert len(data) < 1024 * 1024
 	with pytest.raises(DocumentError, match="too large"):
 		parse_document("bomb.epub", data)
+
+
+def test_epub_spine_repeating_one_entry_is_read_once():
+	buffer = io.BytesIO()
+	with zipfile.ZipFile(io.BytesIO(epub_bytes())) as source, zipfile.ZipFile(buffer, "w") as target:
+		for item in source.infolist():
+			body = source.read(item)
+			if item.filename == "OEBPS/content.opf":
+				body = body.replace(b'<itemref idref="c2"/>', b'<itemref idref="c2"/>' * 5000)
+			target.writestr(item, body)
+	doc = parse_document("loop.epub", buffer.getvalue())
+	assert [c.title for c in doc.chapters] == ["Chapter One", "Chapter Two"]

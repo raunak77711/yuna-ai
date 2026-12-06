@@ -199,14 +199,24 @@ def _epub(name: str, data: bytes) -> tuple[str, list[Chapter]]:
 	manifest = {el.get("id"): el.get("href") for el in opf.iter() if el.tag.endswith("}item")}
 	spine = [el.get("idref") for el in opf.iter() if el.tag.endswith("}itemref")]
 	chapters: list[Chapter] = []
-	for idref in spine:
+	read: set[str] = set()
+	unpacked = 0
+	for idref in spine[:2000]:
 		href = manifest.get(idref)
 		if not href:
 			continue
+		path = posixpath.normpath(posixpath.join(base, href))
+		if path in read:
+			continue  # a spine that lists one file many times reads it once
+		read.add(path)
 		try:
-			markup = archive.read(posixpath.normpath(posixpath.join(base, href))).decode("utf-8", "replace")
+			raw = archive.read(path)
 		except KeyError:
 			continue
+		unpacked += len(raw)
+		if unpacked > MAX_UNPACKED:
+			raise DocumentError("That EPUB is too large to read.")
+		markup = raw.decode("utf-8", "replace")
 		blocks = html_blocks(markup)
 		heading = next((text for kind, text in blocks if kind == "h"), "")
 		paragraphs = [text for kind, text in blocks if not (kind == "h" and text == heading)]
