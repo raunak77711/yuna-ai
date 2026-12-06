@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop.ts';
+import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop.ts';
 
 const id = 'dsk_0123456789ab';
 
@@ -61,4 +61,20 @@ test('reading a document is file access, read by the shell, and takes only a pat
 	const on = { allowDesktop: false, allowFiles: true, allowScreen: false };
 	assert.equal(permissionRefusal('document.read', on), null);
 	assert.match(String(permissionRefusal('document.read', { ...on, allowFiles: false })), /File access is off/);
+});
+
+test('file changes are typed, file access, and name every path the shell must check', () => {
+	const move = validateDesktopRequest({ request_id: id, cmd: 'files.move', args: { path: 'C:/Users/me/a.txt', to_folder: 'C:/Users/me/Documents', overwrite: true } });
+	assert.ok(move.ok);
+	assert.deepEqual(move.ok && move.args, { path: 'C:/Users/me/a.txt', to_folder: 'C:/Users/me/Documents' }); // no overwrite, ever
+	assert.deepEqual(pathsToCheck('files.move', { path: 'a', to_folder: 'b' }), ['a', 'b']);
+	assert.deepEqual(pathsToCheck('files.recycle', { path: 'a', recursive: true }), ['a']);
+	assert.deepEqual(pathsToCheck('volume.set', { level: 3 }), []);
+	assert.deepEqual(pathsToCheck('files.move', { path: 'a', to_folder: 'Documents' }), ['a']);
+	assert.deepEqual(pathsToCheck('files.create_folder', { in_folder: 'C:/x', name: 'n' }), ['C:/x']);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'files.delete', args: { path: 'C:/x' } }).ok, false); // permanent delete doesn't exist
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'windows.state', args: { hwnd: 5, state: 'close' } }).ok, false);
+	const off = { allowDesktop: true, allowFiles: false, allowScreen: true };
+	for (const cmd of ['files.info', 'files.move', 'files.create_folder', 'files.recycle']) assert.match(String(permissionRefusal(cmd, off)), /File access is off/);
+	assert.match(String(permissionRefusal('clipboard.read', { ...off, allowDesktop: false })), /Windows actions are off/);
 });

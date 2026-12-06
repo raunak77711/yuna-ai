@@ -29,6 +29,7 @@ from typing import Any
 from . import intents
 from .contracts import EventType
 from .browse import BrowseSkill
+from .files import FileSkill
 from .reminders import ReminderSkill
 from .shopping import ShoppingSkill, shopping_followup
 from .writing import WritingSkill
@@ -115,6 +116,7 @@ class Assistant:
 		self.browse = BrowseSkill(self)
 		self.writing = WritingSkill(self)
 		self.shopping = ShoppingSkill(self)
+		self.files = FileSkill(self)
 		self.reminders = ReminderSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
@@ -311,6 +313,7 @@ class Assistant:
 		w = self.writing
 		r = self.reminders
 		shop = self.shopping
+		f = self.files
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -323,14 +326,14 @@ class Assistant:
 			Tool("open_found", "Open one of the files or folders from the last find_files result (1 = first).", {"number": Param(N, "1-based position in the last results"), "with_app": Param(S, "'vscode' to open a folder/project in VS Code", required=False)}, self.open_found),
 			Tool("open_website", "Open a website in the user's default browser: a URL, or a known site (news, youtube, gmail, github).", {"site": Param(S, "URL or site name")}, self.open_website),
 			Tool("take_screenshot", "Save a screenshot of the screen to Pictures\\Screenshots.", {}, self.take_screenshot),
-			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing"),
-			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing"),
+			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing", permission="change"),
+			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing", permission="change"),
 			Tool("read_selection", "Read the text the user has selected (to summarise, translate or answer about it).", {}, self.read_selection),
 			Tool("get_weather", "Current weather and today's forecast for a place (default Kathmandu).", {"place": Param(S, "City or place", required=False)}, self.get_weather),
 			Tool("convert_currency", "Convert money between currencies with today's rate (NPR supported).", {"amount": Param(N, "Amount"), "from_currency": Param(S, "ISO code like USD"), "to_currency": Param(S, "ISO code like NPR")}, self.convert_currency),
 			Tool("look_up", "A short encyclopedia summary of a topic (Wikipedia).", {"topic": Param(S, "Topic")}, self.look_up),
-			Tool("remember", "Remember a preference the user explicitly asked you to remember.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS)), "value": Param(S, "The value")}, self.remember),
-			Tool("forget", "Forget a remembered preference.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS))}, self.forget),
+			Tool("remember", "Remember a preference the user explicitly asked you to remember.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS)), "value": Param(S, "The value")}, self.remember, permission="change"),
+			Tool("forget", "Forget a remembered preference.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS))}, self.forget, permission="change"),
 			Tool("hide_yuna", "Hide Yuna's on-screen capsule (Yuna keeps running and listening if wake is on).", {}, self.hide_yuna),
 			# ---- the Yuna browser and reading (browse.py)
 			Tool("browse", "Open a web page in the Yuna browser (its own profile): a URL or a site name (wikipedia, daraz, x, linkedin, gmail).", {"site": Param(S, "URL or site name")}, b.browse, lane="browser"),
@@ -351,6 +354,11 @@ class Assistant:
 			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
 			Tool("open_draft_again", "Open the last email or post draft again (after signing in, say).", {}, w.open_draft_again, lane="writing", permission="change"),
 			Tool("ask_claude_code", "Open Claude Code in VS Code with a request filled in for the user to send (optionally in a named project folder). Never sends or accepts changes.", {"prompt": Param(S, "the request for Claude, in the user's words"), "project": Param(S, "project folder name, if the user named one", required=False)}, w.ask_claude_code, permission="change"),
+			Tool("move_file", "Move one of the last found files or folders (1 = first) to Desktop, Documents, Downloads, Pictures, Music or Videos, after the user confirms the exact path.", {"to_folder": Param(S, "destination", enum=["desktop", "documents", "downloads", "pictures", "music", "videos"]), "number": Param(N, "1-based position in the last results", required=False)}, f.move_file, permission="change", audit_values=("to_folder", "number")),
+			Tool("create_folder", "Create a new folder in a standard folder, after the user confirms.", {"name": Param(S, "the new folder's name"), "in_folder": Param(S, "where", enum=["desktop", "documents", "downloads", "pictures", "music", "videos"], required=False)}, f.create_folder, permission="change", audit_values=("in_folder",)),
+			Tool("recycle_file", "Move one of the last found files or folders to the Recycle Bin (never deletes permanently), after the user confirms; a folder with things in it needs a second yes.", {"number": Param(N, "1-based position in the last results", required=False)}, f.recycle_file, permission="destructive", audit_values=("number",)),
+			Tool("read_clipboard", "Read the text on the user's clipboard aloud, after they say yes.", {}, f.read_clipboard, permission="destructive"),
+			Tool("window_state", "Minimise, maximise or restore the window the user was in.", {"state": Param(S, "what to do", enum=["minimize", "maximize", "restore"])}, f.window_state, permission="change", audit_values=("state",)),
 			Tool("shop", "Search Daraz (daraz.com.np) in the Yuna browser, read the listings and say the top picks within the user's budget.", {"query": Param(S, "what to buy and any budget, in the user's words, e.g. 'headphones under 3000'")}, shop.shop, lane="shopping"),
 			Tool("open_product", "Open one of the Daraz results (1 = first).", {"number": Param(N, "1-based position in the results")}, shop.open_product, lane="shopping", audit_values=("number",)),
 			Tool("compare_products", "Compare Daraz results by price, rating and reviews.", {"numbers": Param(S, "1-based positions to compare, e.g. '1, 2'")}, shop.compare_products, audit_values=("numbers",)),
@@ -707,6 +715,8 @@ def detect_language(text: str) -> str:
 
 
 NUMBER = r"(?P<n>\d{1,3})\s*(%|percent|प्रतिशत)?"
+ORDINAL_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
+
 PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	# volume
 	(re.compile(r"\b(volume|sound|आवाज|भोल्युम)\b.*\bto\s+" + NUMBER), lambda m: ("set_volume", {"level": int(m.group("n"))})),
@@ -748,6 +758,12 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(delete|remove|cancel|clear) (all )?(of )?(my |the )?reminders?(?: (?:about|for|to) (?P<w>.+))?$"), lambda m: ("delete_reminder", {"which": m.group("w") or ("all" if re.search(r"reminders\b", m.string) else "")})),
 	(re.compile(r"^(delete|remove|cancel) (my |the )(?P<w>.+?) reminder$"), lambda m: ("delete_reminder", {"which": m.group("w")})),
 	(re.compile(r"\bremind me\b|^(set|create|add) (a |me a )?reminder\b"), lambda m: ("set_reminder", {"request": m.string})),
+	# files, clipboard and windows (each change needs a yes; recycling is never permanent)
+	(re.compile(r"^(?:move|put) (?:it|this|that|that file|this file|the (?P<n>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) one) (?:in)?to (?:the )?recycle bin$|^(?:delete|recycle|trash|bin) (?:it|this|that|that file|this file|the file|the (?P<n2>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) one)$"), lambda m: ("recycle_file", {"number": ORDINAL_WORDS.get(m.group("n") or m.group("n2") or "first", 1)})),
+	(re.compile(r"^(?:move|put) (?:it|this|that|that file|this file|the file|the (?P<n>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) one) (?:in)?to (?:my |the )?(?P<f>desktop|documents|downloads|pictures|music|videos)(?: folder)?$"), lambda m: ("move_file", {"number": ORDINAL_WORDS.get(m.group("n") or "first", 1), "to_folder": m.group("f")})),
+	(re.compile(r"^(?:create|make)(?: me)? (?:a )?(?:new )?folder (?:called|named) (?P<name>.+?) (?:on|in) (?:my |the )?(?P<f>desktop|documents|downloads|pictures|music|videos)(?: folder)?$"), lambda m: ("create_folder", {"name": m.group("name"), "in_folder": m.group("f")})),
+	(re.compile(r"^(?:read|show|tell me)(?: me)? (?:what'?s on )?(?:my |the )?clipboard$|^what'?s (?:on|in) (?:my |the )?clipboard$"), lambda m: ("read_clipboard", {})),
+	(re.compile(r"^(?P<s>minimi[sz]e|maximi[sz]e|restore) (?:it|this|this window|the window|that window)$"), lambda m: ("window_state", {"state": {"minimise": "minimize", "maximise": "maximize"}.get(m.group("s"), m.group("s"))})),
 	# writing into apps (drafts only; nothing is sent or posted)
 	(re.compile(r"^(?:open )?(?:the )?(?P<proj>[\w .-]+?) (?:project|folder)? ?in (?:vs ?code|visual studio code) and (?:ask|tell) claude(?: code)? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p"), "project": m.group("proj").strip()})),
 	(re.compile(r"^(?:open (?:vs ?code|visual studio code) and )?(?:ask|tell) claude(?: code)?(?: in (?:vs ?code|visual studio code))? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p")})),

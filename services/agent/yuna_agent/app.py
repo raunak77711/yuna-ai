@@ -12,7 +12,7 @@ import re
 import time
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
@@ -495,6 +495,12 @@ async def get_activity():
 async def clear_activity():
 	store.clear_activity()
 	return {"ok": True}
+
+
+@app.get("/v1/audit")
+async def get_audit(limit: int = Query(200, ge=1, le=1000)):
+	"""Every tool Yuna ran: its name, permission level, outcome and argument names (values only where a tool marks them safe)."""
+	return store.audit(limit)
 
 
 @app.get("/v1/export")

@@ -90,6 +90,12 @@ static class Program
 		"uia.find" => Ui.Find(a),
 		"ocr.read" => Ocr.Read(a.Long("hwnd")),
 		"keys.press" => Run(() => Keys.Press(a.Str("key"), a.Long("hwnd"))),
+		"files.info" => Run(() => FileOps.Info(a.Str("path"))),
+		"files.move" => Run(() => FileOps.Move(a.Str("path"), a.Str("to_folder"))),
+		"files.create_folder" => Run(() => FileOps.CreateFolder(a.Str("in_folder"), a.Str("name"))),
+		"files.recycle" => Run(() => FileOps.Recycle(a.Str("path"), a.Bool("recursive"))),
+		"clipboard.read" => Run(() => Typist.Clipboard.Peek()),
+		"windows.state" => Run(() => WindowState.Set(a.Long("hwnd"), a.Str("state"))),
 		_ => throw new UserFacing($"unknown command {cmd}"),
 	};
 
@@ -118,6 +124,7 @@ static class Native
 	[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
 	[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
 	[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+	[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
 	[DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hwnd);
 	[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
@@ -641,8 +648,16 @@ static class Opener
 
 	public static JsonNode KnownFolder(string folder)
 	{
+		var path = KnownFolderPath(folder) ?? throw new UserFacing("I know Desktop, Documents, Downloads, Pictures, Music, Videos and your home folder.");
+		Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false });
+		return new JsonObject { ["opened"] = path };
+	}
+
+	/// The real path of a standard folder by name, or null if the name isn't one.
+	public static string? KnownFolderPath(string folder)
+	{
 		var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-		var path = folder.ToLowerInvariant() switch
+		return folder.ToLowerInvariant() switch
 		{
 			"desktop" => Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
 			"documents" => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -651,10 +666,8 @@ static class Opener
 			"music" => Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
 			"videos" => Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
 			"home" => home,
-			_ => throw new UserFacing("I know Desktop, Documents, Downloads, Pictures, Music, Videos and your home folder."),
+			_ => null,
 		};
-		Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false });
-		return new JsonObject { ["opened"] = path };
 	}
 }
 
@@ -828,9 +841,16 @@ static class Typist
 		return Clipboard.CopySelection(hwnd);
 	}
 
-	static class Clipboard
+	internal static class Clipboard
 	{
 		const uint CF_UNICODETEXT = 13;
+
+		/// The clipboard's text, for "read my clipboard" (the agent asks the owner first). Text only, at most 20,000 characters.
+		public static JsonNode Peek()
+		{
+			var text = ReadText() ?? "";
+			return new JsonObject { ["text"] = text.Length > 20_000 ? text[..20_000] : text, ["length"] = text.Length };
+		}
 		static readonly uint[] Precious = [2, 8, 15, 17]; // bitmap, DIB, file drop, DIBV5
 
 		static bool Open()

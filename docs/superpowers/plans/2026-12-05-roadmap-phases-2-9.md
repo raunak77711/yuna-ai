@@ -15,35 +15,35 @@ Shared building block (phase 2, used by 7 and 8): **Confirmations** — a generi
 and Stop answering no. Same shape as phase 1's cloud consent.
 
 ## Phase 2 — voice: mute, stop, silence, unmute
-- [ ] Local intents: speech mute ("mute yourself", "be quiet", "stop talking", "shut up", "quiet"), speech unmute
+- [x] Local intents: speech mute ("mute yourself", "be quiet", "stop talking", "shut up", "quiet"), speech unmute
       ("unmute", "speak again", "you can talk"), hide ("hide", "invisible"), shadow ("go into the shadows"), arise
       ("arise", "show yourself", "come back"). System-volume "mute the sound" stays the volume tool.
-- [ ] Four separate states: speech output muted (new, persisted), microphone muted (tray, existing), speech
+- [x] Four separate states: speech output muted (new, persisted), microphone muted (tray, existing), speech
       cancelled (one utterance), task cancelled (Stop). Stop also cuts speech at once (`ui` event `stop_speech`).
-- [ ] Shell: `speechMuted` in Status; Speaker drops speech while muted (captions stay); tray item; home indicator.
-- [ ] Silence settings: end-of-speech pause (VAD hangover), follow-up listening window, "stop talking after N s
+- [x] Shell: `speechMuted` in Status; Speaker drops speech while muted (captions stay); tray item; home indicator.
+- [x] Silence settings: end-of-speech pause (VAD hangover), follow-up listening window, "stop talking after N s
       without a reply" (long answers stop at a sentence boundary). Silence never approves or runs anything.
-- [ ] Confirmations module (agent) + card (capsule) + `confirm` command.
-- [ ] Tests: intents, controller routing, confirmations, speech budget (pure TS).
+- [x] Confirmations module (agent) + card (capsule) + `confirm` command.
+- [x] Tests: intents, controller routing, confirmations, speech budget (pure TS).
 
 ## Phase 3 — tiny floating logo, Arise/Hide
-- [ ] Orb window: ~56 px, draggable, transparent, never takes focus, position remembered, click = activate.
-- [ ] Visual states on the orb: hidden, idle, listening, thinking/working, speaking, asking, waiting for approval;
+- [x] Orb window: ~56 px, draggable, transparent, never takes focus, position remembered, click = activate.
+- [x] Visual states on the orb: hidden, idle, listening, thinking/working, speaking, asking, waiting for approval;
       microphone state always visible (listening / muted / off).
-- [ ] Resting state setting: tiny logo (default) or fully hidden; auto-return after configurable inactivity.
-- [ ] "Arise"/"Show yourself" (emerge-from-shadow animation), "Hide"/"Invisible" (fully hidden),
+- [x] Resting state setting: tiny logo (default) or fully hidden; auto-return after configurable inactivity.
+- [x] "Arise"/"Show yourself" (emerge-from-shadow animation), "Hide"/"Invisible" (fully hidden),
       "Go into the shadows" (to the tiny logo); reduced motion respected. Shortcut stays as backup.
 
 ## Phase 4 — browser reading and page understanding
-- [ ] Browser tools on the Yuna browser (managed profile): open URL, list/switch/close tabs, scroll, find in page,
+- [x] Browser tools on the Yuna browser (managed profile): open URL, list/switch/close tabs, scroll, find in page,
       read visible content, page structure (buttons, links, inputs, forms), summarise, answer about the page.
-- [ ] Article extraction (main content, headings/paragraphs kept, nav/ads/boilerplate removed).
-- [ ] Reading mode: read aloud paragraph by paragraph with local TTS; pause, resume, stop, skip, back; position
+- [x] Article extraction (main content, headings/paragraphs kept, nav/ads/boilerplate removed).
+- [x] Reading mode: read aloud paragraph by paragraph with local TTS; pause, resume, stop, skip, back; position
       saved locally per document; "continue reading".
-- [ ] Wikipedia: open a page, extract the body, summary or full reading, follow-up questions.
-- [ ] Books: local TXT/MD, EPUB (chapters), PDF (pages → chapters) read by the shell under File access, parsed in
+- [x] Wikipedia: open a page, extract the body, summary or full reading, follow-up questions.
+- [x] Books: local TXT/MD, EPUB (chapters), PDF (pages → chapters) read by the shell under File access, parsed in
       the agent; chapter by chapter; questions about the current chapter; never uploaded.
-- [ ] Untrusted-content framing in every prompt that carries page/document text.
+- [x] Untrusted-content framing in every prompt that carries page/document text.
 
 ## Phase 5 — writing into applications
 - [x] Email: draft (local model), recipient/subject only when known, open compose (Gmail in the Yuna browser or the
@@ -66,13 +66,13 @@ and Stop answering no. Same shape as phase 1's cloud consent.
 - [x] "Never mind, I don't want to shop now": cancel the shopping lane and close the shopping tab.
 
 ## Phase 8 — file and system guard rails
-- [ ] Typed actions: move file, create folder, recycle (never permanent), read clipboard — each with a Confirmation
+- [x] Typed actions: move file, create folder, recycle (never permanent), read clipboard — each with a Confirmation
       showing the exact path; recursive folder recycle needs a second, separate confirmation.
-- [ ] Protected paths enforced in winhost and checked in the agent (Windows, Program Files, ProgramData, boot and
+- [x] Protected paths enforced in winhost and checked in the agent (Windows, Program Files, ProgramData, boot and
       recovery, AppData system config, drive roots, the user profile root).
-- [ ] Results verified on the filesystem before Yuna says done.
-- [ ] Every tool: permission level (read / change / destructive) and an audit entry (Settings → Activity).
-- [ ] Window management: minimise, maximise, restore.
+- [x] Results verified on the filesystem before Yuna says done.
+- [x] Every tool: permission level (read / change / destructive) and an audit entry (Settings → Activity).
+- [x] Window management: minimise, maximise, restore.
 
 ## Phase 9 — one-click Windows packaging
 - [ ] First run without scripts: token and key generated into %APPDATA%\Yuna, compose project shipped in resources,

@@ -436,6 +436,8 @@ button.h-key.is-space:hover:not(:disabled) { color: var(--h-ink); }
 .h-badge.is-completed, .h-badge.is-partially_completed { background: color-mix(in srgb, var(--h-ok) 14%, transparent); color: var(--h-ok); }
 .h-badge.is-failed, .h-badge.is-blocked, .h-badge.is-outcome_unknown { background: color-mix(in srgb, var(--h-danger) 13%, transparent); color: var(--h-danger); }
 .h-badge.is-cancelled { background: color-mix(in srgb, var(--h-warn) 13%, transparent); color: var(--h-warn); }
+.h-badge.is-refused, .h-badge.is-level-destructive { background: color-mix(in srgb, var(--h-danger) 13%, transparent); color: var(--h-danger); }
+.h-badge.is-level-change { background: color-mix(in srgb, var(--h-warn) 13%, transparent); color: var(--h-warn); }
 
 /* ---------------------------------------------------------------- footer */
 .h-footer { max-width: var(--h-max); margin: clamp(96px, 14vh, 160px) auto 0; padding: 28px var(--h-gutter) 40px; border-top: 1px solid var(--h-line); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; font-size: 13.5px; color: var(--h-muted); }

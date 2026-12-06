@@ -24,9 +24,9 @@ import { type AgentEvent, type AppInfo, type AssistantState, defaultSettings, ty
 import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import { AgentConnection } from './agent';
-import { acceleratorKeys, permissionRefusal, validateDesktopRequest } from './desktop';
+import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
-import { checkDocumentPath, pathEnv } from './paths';
+import { checkDocumentPath, pathEnv, protectedReason } from './paths';
 import { claudeExtensionVersion, vscodeCandidates } from './vscode';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
@@ -600,6 +600,11 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			break;
 		default: {
 			const args = { ...request.args };
+			const protectedPath = shellPathRefusal(request.cmd, args);
+			if (protectedPath) {
+				reply = { ok: false, error: protectedPath };
+				break;
+			}
 			if (request.cmd === 'windows.list' || request.cmd === 'windows.previous') args.exclude_pids = ourPids(); // never "switch" to Yuna
 			reply = winhost?.ready ? await winhost.call(request.cmd, args, 40_000) : { ok: false, error: "The Windows helper isn't running, so I can't do that right now." };
 		}
@@ -618,6 +623,23 @@ function vscodeStatus(): { vscode: boolean; claude: string | null } {
 		folders = [];
 	}
 	return { vscode, claude: vscode ? claudeExtensionVersion(folders) : null };
+}
+
+// File changes are checked here too (paths.ts), on the path as given and, where it exists, on where it really leads.
+function shellPathRefusal(cmd: string, args: Record<string, unknown>): string | null {
+	const env = pathEnv(app.getPath('home'), app.getPath('userData'));
+	for (const path of pathsToCheck(cmd, args)) {
+		const reason = protectedReason(path, env);
+		if (reason) return `That's protected: ${reason}.`;
+		try {
+			const real = realpathSync.native(path);
+			const through = protectedReason(real, env);
+			if (through) return `That's protected: ${through}.`;
+		} catch {
+			// doesn't exist yet (a new folder): its parent is checked by winhost
+		}
+	}
+	return null;
 }
 
 // A book or document to read aloud: only reading-format files outside protected folders (paths.ts), checked here.
@@ -955,6 +977,7 @@ function updateSettings(patch: Partial<Settings>): Settings {
 
 const AGENT_ROUTES: Array<[string, RegExp]> = [
 	['GET', /^\/v1\/(profile|workflows|activity|diagnostics|export|preferences|nexus|reminders)$/],
+	['GET', /^\/v1\/audit(\?limit=\d{1,4})?$/],
 	['POST', /^\/v1\/reminders$/],
 	['PUT', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],
 	['DELETE', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],

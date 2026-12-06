@@ -137,6 +137,15 @@ export interface ActivityItem {
 	evidence: string[];
 	at: number;
 }
+export interface AuditEntry {
+	audit_id: string;
+	at: number;
+	tool: string;
+	permission: 'read' | 'change' | 'destructive' | string;
+	summary: string;
+	outcome: string;
+	detail: string;
+}
 export interface Preference {
 	key: string;
 	value: string;
@@ -177,6 +186,10 @@ export const api = {
 		return Array.isArray(list) ? (list as ActivityItem[]) : [];
 	},
 	clearActivity: () => yuna_agent('DELETE', '/v1/activity'),
+	audit: async () => {
+		const list = await yuna_agent('GET', '/v1/audit?limit=100');
+		return Array.isArray(list) ? (list as AuditEntry[]) : [];
+	},
 	preferences: async () => ok<Record<string, Preference>>(await yuna_agent('GET', '/v1/preferences'), {}),
 	setPreference: (key: string, value: string) => yuna_agent('PUT', `/v1/preferences/${key}`, { value }),
 	forget: (key: string) => yuna_agent('DELETE', `/v1/preferences/${key}`),

@@ -239,3 +239,14 @@ def test_reminder_routes_create_edit_and_delete(client, monkeypatch, tmp_path):
 		assert http.post("/v1/reminders", headers=AUTH, json=bad).status_code == 400
 	assert http.delete(f"/v1/reminders/{made['reminder_id']}", headers=AUTH).json() == {"ok": True}
 	assert http.delete(f"/v1/reminders/{made['reminder_id']}", headers=AUTH).status_code == 404
+
+
+def test_audit_route_lists_what_ran_and_at_which_level(client, monkeypatch, tmp_path):
+	http, _ = client
+	store = Store(str(tmp_path), None)
+	store.record_audit("recycle_file", "destructive", "number=1", "done")
+	monkeypatch.setattr(agent_app, "store", store)
+	assert http.get("/v1/audit").status_code == 401
+	entries = http.get("/v1/audit", headers=AUTH).json()
+	assert [(e["tool"], e["permission"], e["summary"], e["outcome"]) for e in entries] == [("recycle_file", "destructive", "number=1", "done")]
+	assert http.get("/v1/audit?limit=0", headers=AUTH).status_code == 422

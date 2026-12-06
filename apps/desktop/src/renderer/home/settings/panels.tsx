@@ -11,7 +11,7 @@ import { AudioManager } from '../../lib/audio';
 import { englishVoices } from '../../lib/speech';
 import { mockView } from '../mock';
 import { relative } from '../sections/LiveControl';
-import { type ActivityItem, type AiStatus, api, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type Workflow, yuna } from '../service';
+import { type ActivityItem, type AiStatus, api, type AuditEntry, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type Workflow, yuna } from '../service';
 import { useYuna } from '../store';
 import { Confirm, Group, Pill, Row, Segmented, Select, Slider, Toggle } from './controls';
 
@@ -808,7 +808,11 @@ export function ActivityPanel() {
 	const [items, setItems] = useState<ActivityItem[]>([]);
 	const [filter, setFilter] = useState('all');
 	const [armed, setArmed] = useState(false);
-	const load = () => void api.activity().then(setItems);
+	const [audit, setAudit] = useState<AuditEntry[]>([]);
+	const load = () => {
+		void api.activity().then(setItems);
+		void api.audit().then(setAudit);
+	};
 	useEffect(load, [status.connection, task?.status]);
 	const card = cardForTask(task);
 	const pending = card && (card.kind === 'question' || card.kind === 'approval') ? card : null;
@@ -887,6 +891,27 @@ export function ActivityPanel() {
 										</details>
 									</li>
 								))}
+						</ul>
+					)}
+				</div>
+			</Group>
+			<Group title="Actions Yuna took" note="Every tool Yuna ran, its permission level (read, change or destructive) and the outcome. Only argument names are kept, plus values a tool marks as safe; never what you typed, paths or personal details.">
+				<div id="set-audit">
+					{audit.length === 0 ? (
+						<p className="s-empty">{status.connection !== 'connected' ? 'Connect Yuna’s service to see actions.' : 'No actions yet.'}</p>
+					) : (
+						<ul className="s-list is-compact">
+							{audit.map((entry) => (
+								<li key={entry.audit_id}>
+									<span className={`h-badge is-level-${entry.permission}`}>{entry.permission}</span>
+									<span>
+										<code>{entry.tool}</code>
+										{entry.summary && entry.summary !== '-' ? <span className="s-muted s-small"> ({entry.summary})</span> : null}
+									</span>
+									<span className={`h-badge is-${entry.outcome === 'ok' ? 'completed' : entry.outcome}`}>{entry.outcome === 'ok' ? 'done' : entry.outcome}</span>
+									<span className="s-muted s-small">{relative(entry.at)}</span>
+								</li>
+							))}
 						</ul>
 					)}
 				</div>

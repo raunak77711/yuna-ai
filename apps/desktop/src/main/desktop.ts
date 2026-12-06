@@ -25,6 +25,13 @@ export const DESKTOP_COMMANDS = {
 	// Read by the shell itself (path rules in paths.ts), so the agent never gets general file access.
 	'document.read': z.object({ path: short(600).min(3) }),
 	'vscode.claude': z.object({}), // is VS Code and its Claude Code extension installed (folder names only)
+	// File changes: no overwrite flag and no permanent delete exist. winhost refuses protected places too.
+	'files.info': z.object({ path: short(600).min(3) }),
+	'files.move': z.object({ path: short(600).min(3), to_folder: short(600).min(3) }), // to_folder: a full path or a standard folder name
+	'files.create_folder': z.object({ in_folder: short(600).min(3), name: short(120).min(1) }),
+	'files.recycle': z.object({ path: short(600).min(3), recursive: z.boolean().optional() }),
+	'clipboard.read': z.object({}),
+	'windows.state': z.object({ hwnd, state: z.enum(['minimize', 'maximize', 'restore']) }),
 	'text.type': z.object({ text: z.string().min(1).max(20_000), hwnd: hwnd.optional() }),
 	'text.selection': z.object({ hwnd: hwnd.optional() }),
 	'uia.find': z.object({
@@ -79,7 +86,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read']);
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle']);
 const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read']);
 export function permissionRefusal(cmd: string, allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean }): string | null {
 	if (SCREEN_COMMANDS.has(cmd) && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
@@ -87,4 +94,15 @@ export function permissionRefusal(cmd: string, allow: { allowDesktop: boolean; a
 	if (FILE_COMMANDS.has(cmd) && !allow.allowFiles) return 'File access is off in Settings → Permissions.';
 	if (!SHELL_COMMANDS.has(cmd) && !allow.allowDesktop) return 'Windows actions are off in Settings → Permissions.';
 	return null;
+}
+
+/** The paths in a request that the shell checks against protected folders (paths.ts) before winhost sees them. */
+// Standard folder names are resolved by winhost to the owner's own folders (then checked there).
+const KNOWN_FOLDERS = new Set(['desktop', 'documents', 'downloads', 'pictures', 'music', 'videos']);
+export function pathsToCheck(cmd: string, args: Record<string, unknown>): string[] {
+	const full = (value: unknown) => (KNOWN_FOLDERS.has(String(value ?? '').toLowerCase()) ? [] : [String(value ?? '')]);
+	if (cmd === 'files.move') return [String(args.path ?? ''), ...full(args.to_folder)];
+	if (cmd === 'files.create_folder') return full(args.in_folder);
+	if (cmd === 'files.info' || cmd === 'files.recycle') return [String(args.path ?? '')];
+	return [];
 }
