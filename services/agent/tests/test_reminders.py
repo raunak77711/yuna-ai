@@ -220,3 +220,12 @@ async def test_missed_reminders_wait_for_the_app_and_arrive_late(tmp_path):
 	while not queue.empty():
 		events.append(queue.get_nowait())
 	assert any(e.event_type == EventType.reminder and e.payload["late"] for e in events)
+
+
+async def test_audit_records_argument_names_not_what_was_said(tmp_path):
+	assistant, store, *_ = make(tmp_path)
+	await assistant.run_tool("set_reminder", {"request": "remind me at 5 pm to see Dr Sharma about my tests"})
+	await assistant.run_tool("delete_reminder", {"which": "sharma"})
+	for entry in store.audit():
+		assert "sharma" not in entry["summary"].lower() and "tests" not in entry["summary"]
+	assert {e["summary"] for e in store.audit()} == {"request", "which"}

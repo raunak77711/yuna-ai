@@ -79,6 +79,9 @@ class Tool:
 	# read: looks, opens or plays; change: writes text, moves things, drafts; destructive: recycles, buys, reads private
 	# data. Change and destructive tools ask for a confirmation inside the tool (confirm.py) before acting.
 	permission: str = "read"
+	# Argument values safe to write to the audit log (a site, a folder kind, a count). Everything else is recorded by
+	# name only, so a new tool can't leak what the user said by default.
+	audit_values: tuple[str, ...] = ()
 
 
 @dataclass
@@ -219,12 +222,9 @@ class Assistant:
 		return await execute()
 
 	def _audit(self, tool: Tool, args: dict, result: dict) -> None:
-		"""One audit line per tool run (Settings → Activity). Read-only tools record argument names only; tools that change
-		something record what they changed (a path, a site), never typed text or personal values."""
-		if tool.permission == "read":
-			summary = ", ".join(sorted(args)) or "-"
-		else:
-			summary = "; ".join(f"{k}={str(v)[:120]}" for k, v in args.items() if k not in ("text", "body", "instructions", "prompt", "value", "request", "to", "subject"))
+		"""One audit line per tool run (Settings → Activity): which tool, its permission level, the outcome, and argument
+		names. Values only for arguments the tool marks safe (audit_values); never typed text or personal values."""
+		summary = ", ".join(f"{k}={str(args[k])[:120]}" if k in tool.audit_values else k for k in sorted(args)) or "-"
 		outcome = "cancelled" if result.get("detail") in ("cancelled", "superseded") else ("ok" if result.get("ok") else "refused" if result.get("refused") else "failed")
 		try:
 			self.store.record_audit(tool.name, tool.permission, summary or "-", outcome, str(result.get("detail", ""))[:200])
