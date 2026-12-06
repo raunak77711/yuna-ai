@@ -182,3 +182,15 @@ async def test_file_changes_are_audited_by_level_without_paths(tmp_path):
 	await assistant.run_tool("recycle_file", {"number": 1})
 	entry = assistant.store.audit()[0]
 	assert entry["tool"] == "recycle_file" and entry["permission"] == "destructive" and entry["summary"] == "number=1" and "report" not in entry["summary"]
+
+
+async def test_windows_deleting_for_good_is_reported_honestly(tmp_path):
+	gone = {"n": 0}
+
+	def info(args):
+		gone["n"] += 1
+		return {"result": {"exists": gone["n"] == 1, "kind": "file", "path": args["path"]}}
+
+	assistant, _ = make(tmp_path, {"files.info": info, "files.recycle": {"result": {"recycled": REPORT, "in_recycle_bin": False}}}, True)
+	result = await assistant.run_tool("recycle_file", {"number": 1})
+	assert "permanently" in result["say"] and "You can restore it" not in result["say"]

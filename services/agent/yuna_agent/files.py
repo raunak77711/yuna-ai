@@ -120,10 +120,13 @@ class FileSkill:
 			if not await self._ask("folder_recycle_contents", f"{item['name']} has {items} item{'s' if items != 1 else ''} in it. Recycle all of them too?", [("Path", item["path"]), ("Items", str(items))], danger=True):
 				return {"ok": False, "say": "OK, I kept the folder and everything in it."}
 		async with self.a.busy("Moving it to the Recycle Bin"):
-			await self.a.desktop.call("files.recycle", path=item["path"], recursive=bool(folder and items))
+			recycled = await self.a.desktop.call("files.recycle", path=item["path"], recursive=bool(folder and items))
 		if await self._exists(item["path"]):
 			return {"ok": False, "say": "It's still there, so recycling didn't complete."}
 		self.a.context.last_files = [f for f in self.a.context.last_files if f is not item]
+		if recycled.get("in_recycle_bin") is False:
+			# Windows asked the owner in its own warning (too big for the bin, or recycling off on that drive) and they agreed.
+			return {"ok": True, "say": f"{item['name']} was deleted permanently: Windows couldn't put it in the Recycle Bin, so it can't be restored from there."}
 		return {"ok": True, "say": f"{item['name']} is in the Recycle Bin. You can restore it from there."}
 
 	async def read_clipboard(self) -> dict:

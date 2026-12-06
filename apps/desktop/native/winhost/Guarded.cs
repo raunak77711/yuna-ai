@@ -7,9 +7,9 @@
 // - checks the filesystem afterwards and reports failure if the change didn't really happen.
 // The agent asks the owner first (with the exact path); the shell re-checks the path too. This is the last check.
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using Microsoft.VisualBasic.FileIO;
 
 namespace Yuna.WinHost;
 
@@ -99,7 +99,14 @@ static class FileOps
 		var target = Guard.Check(System.IO.Path.Combine(folder, System.IO.Path.GetFileName(src)));
 		if (Directory.Exists(src) && Guard.Inside(folder, src)) throw new UserFacing("A folder can't be moved into itself.");
 		if (Exists(target)) throw new UserFacing($"There's already something called {System.IO.Path.GetFileName(src)} there. I didn't replace it.");
-		if (Directory.Exists(src)) FileSystem.MoveDirectory(src, target, overwrite: false);
+		if (Directory.Exists(src))
+		{
+			// A folder moves only by renaming within its own drive. Across drives Windows would copy and then delete the
+			// source tree, and that delete can follow links inside the folder into places Yuna must never touch.
+			if (!string.Equals(System.IO.Path.GetPathRoot(src), System.IO.Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase))
+				throw new UserFacing("I can only move a folder to a place on the same drive.");
+			Directory.Move(src, target);
+		}
 		else File.Move(src, target, overwrite: false);
 		if (!Exists(target) || Exists(src)) throw new UserFacing("The move didn't complete. Check both folders.");
 		return new JsonObject { ["moved"] = true, ["from"] = src, ["to"] = target };
@@ -127,14 +134,63 @@ static class FileOps
 		var drive = new DriveInfo(System.IO.Path.GetPathRoot(full)!);
 		if (drive.DriveType != DriveType.Fixed)
 			throw new UserFacing("That drive has no Recycle Bin, so recycling would delete it for good. I didn't touch it.");
-		if (Directory.Exists(full))
-		{
-			if (!recursive && Directory.EnumerateFileSystemEntries(full).Any()) throw new UserFacing("That folder isn't empty.");
-			FileSystem.DeleteDirectory(full, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
-		}
-		else FileSystem.DeleteFile(full, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin, UICancelOption.ThrowException);
+		if (Directory.Exists(full) && !recursive && Directory.EnumerateFileSystemEntries(full).Any()) throw new UserFacing("That folder isn't empty.");
+		var root = System.IO.Path.GetPathRoot(full)!;
+		var before = RecycleBin.Items(root);
+		if (!RecycleBin.Send(full)) throw new UserFacing("Recycling was cancelled, so I kept it.");
 		if (Exists(full)) throw new UserFacing("It's still there; recycling didn't complete.");
-		return new JsonObject { ["recycled"] = full };
+		var after = RecycleBin.Items(root);
+		// Windows recycles, or (when the item is too big for the bin, or the bin is switched off) asks the owner in its own
+		// warning before deleting for good. Report which one happened; never claim it's restorable when it isn't.
+		return new JsonObject { ["recycled"] = full, ["in_recycle_bin"] = before < 0 || after < 0 || after > before };
+	}
+}
+
+static class RecycleBin
+{
+	const uint FO_DELETE = 3;
+	const ushort FOF_SILENT = 0x4, FOF_NOCONFIRMATION = 0x10, FOF_ALLOWUNDO = 0x40, FOF_NOERRORUI = 0x400, FOF_WANTNUKEWARNING = 0x4000;
+
+	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+	struct SHFILEOPSTRUCT
+	{
+		public IntPtr hwnd;
+		public uint wFunc;
+		public string pFrom;
+		public string? pTo;
+		public ushort fFlags;
+		public bool fAnyOperationsAborted;
+		public IntPtr hNameMappings;
+		public string? lpszProgressTitle;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	struct SHQUERYRBINFO
+	{
+		public int cbSize;
+		public long i64Size;
+		public long i64NumItems;
+	}
+
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref SHFILEOPSTRUCT op);
+	[DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHQueryRecycleBin(string root, ref SHQUERYRBINFO info);
+
+	/// Items in the drive's Recycle Bin, or -1 if Windows won't say.
+	public static long Items(string root)
+	{
+		var info = new SHQUERYRBINFO { cbSize = Marshal.SizeOf<SHQUERYRBINFO>() };
+		return SHQueryRecycleBin(root, ref info) == 0 ? info.i64NumItems : -1;
+	}
+
+	/// Moves one file or folder to the Recycle Bin. FOF_WANTNUKEWARNING makes Windows itself ask the owner before it would
+	/// delete for good (item too big for the bin, or recycling switched off on that drive); it never does so silently.
+	public static bool Send(string path)
+	{
+		var op = new SHFILEOPSTRUCT { wFunc = FO_DELETE, pFrom = path + "\0\0", fFlags = (ushort)(FOF_ALLOWUNDO | FOF_WANTNUKEWARNING | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) };
+		var code = SHFileOperation(ref op);
+		if (op.fAnyOperationsAborted) return false;
+		if (code != 0) throw new UserFacing($"Windows couldn't recycle it (code {code}).");
+		return true;
 	}
 }
 
