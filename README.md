@@ -192,7 +192,25 @@ Design and decisions: [PLAN.md](PLAN.md) · [docs/architecture.md](docs/architec
 
 ## Run it
 
-Needs **Windows 11**, **Docker Desktop**, **[Ollama](https://ollama.com)** (`winget install Ollama.Ollama`), **Node 22+** and **Google Chrome** (or Edge). An NVIDIA GPU is used if present (tested on an RTX 4060, 8 GB).
+### Install (no scripts)
+
+Needs **Windows 11**, **Docker Desktop** and **Google Chrome** (or Edge). **[Ollama](https://ollama.com)** can be installed from Yuna's first-run screen. An NVIDIA GPU is used if present (tested on an RTX 4060, 8 GB).
+
+1. Run `Yuna-Setup-<version>.exe` (built with `npm run package` in `apps/desktop`; per-user, no administrator rights). It installs the app, the Windows helper (self-contained, no .NET install needed) and Yuna's service definitions.
+2. Start Yuna. On first start she creates her settings file, `%APPDATA%\Yuna\.env`, with a fresh local token and data-encryption key. Existing values in that file are never replaced.
+3. The home window walks through the startup steps: **Docker** → **Yuna services** → **Ollama** → **Agent** → **Local model** → **Yuna browser**. The one-time **Set up** of Yuna's services downloads about 2 GB (Python packages and the English Whisper speech models) and runs only when you press it; progress is shown step by step. Choose and download a local model in Settings → AI. Nothing is downloaded by itself.
+4. The Yuna browser starts in the background, with no window, using its own profile. It opens a window when Yuna or you open a page, and Yuna closes it on quit if she started it.
+
+**Update:** run the newer installer over the old one. Settings, saved data (Docker volume `yuna_yuna-data`), Docker images and models are kept; the service definitions are replaced, and after an update press **Set up** again if the startup steps ask for it. The database only gains tables and columns (additive migrations), so data written by an older version stays readable.
+
+**Uninstall:** Windows Settings → Apps → Yuna. It asks two separate questions (both default to *No*): remove Yuna's containers and images from Docker, and delete her saved data and settings. Docker Desktop, Ollama and downloaded models are separate programs and are never removed. `Yuna.exe --quit` quits a running Yuna cleanly from a script.
+
+> [!IMPORTANT]
+> If you used the scripts below before installing, copy the repository's `.env` to `%APPDATA%\Yuna\.env` **before** the installed Yuna's first start. Otherwise she creates a new data key, and the agent can't read memory and reminders saved with the old one. The old data isn't destroyed: putting the old `.env` back makes it readable again.
+
+### From the source (development)
+
+Needs, in addition, **Node 22+** and the **.NET 10 SDK**.
 
 ```powershell
 # once: generate the local token and the profile encryption key into .env (never committed)
@@ -233,7 +251,7 @@ Try *"Fill this form using my profile"* on http://localhost:8088/college/apply. 
 
 - Closing the home window doesn't quit Yuna; she stays in the tray and Ctrl+Space keeps working. The tray's **Open Yuna**, **Settings…** and **Activity…** reopen it.
 - Start without the home window: turn on *Start minimized* in Settings → General, or launch with `--hidden` (what *Launch on startup* uses). `--settings=memory` (or any tab) opens straight to that tab.
-- Build only: `npm run build` (main + preload with esbuild, renderers with Vite into `dist/`), then `npx electron .`. `npm run package` makes an unsigned Windows build.
+- Build only: `npm run build` (main + preload with esbuild, renderers with Vite into `dist/`), then `npx electron .`. `npm run package` makes the unsigned Windows installer (`release/Yuna-Setup-<version>.exe`); `npm run package:dir` the unpacked app only.
 - The previous UI (old settings window, dev component page) is kept in `.backup-ui-2026-12-05/` and isn't built.
 
 </details>

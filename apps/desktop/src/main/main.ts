@@ -1,8 +1,9 @@
 // Yuna desktop shell (Electron main process): tray, global activation, capsule + overlay windows, the trusted agent
 // connection and the managed browser. Renderers are sandboxed; every IPC message is validated here.
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
 	app,
 	BrowserWindow,
@@ -23,9 +24,11 @@ import {
 import { type AgentEvent, type AppInfo, type AssistantState, defaultSettings, type HighlightMessage, idleAssistant, RendererCommand, type Settings, type Status } from '../shared/contracts';
 import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
+import WebSocket from 'ws';
 import { AgentConnection } from './agent';
 import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
+import { ensureLocalEnv } from './firstrun';
 import { checkDocumentPath, pathEnv, protectedReason } from './paths';
 import { claudeExtensionVersion, vscodeCandidates } from './vscode';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
@@ -42,13 +45,48 @@ const capsuleSize = () => ({ width: Math.round(CAPSULE_BASE.width * capsuleZoom(
 const FALLBACK_HOTKEYS = ['Control+Alt+Space', 'Control+Shift+Space'];
 const CDP_PORT = 9333;
 
-if (!app.requestSingleInstanceLock()) {
+if (!app.requestSingleInstanceLock() || process.argv.includes('--quit')) {
+	// Either Yuna already runs (it handles this launch: see second-instance), or `--quit` found nothing to quit.
 	app.quit();
 	process.exit(0);
 }
 app.setAppUserModelId('ai.yuna.desktop');
 
 // ---------------------------------------------------------------- configuration
+
+// The compose project for Yuna's services: shipped in the installed app's resources, or the repository when developing.
+const STACK_ROOT = app.isPackaged ? join(process.resourcesPath, 'stack') : resolve(app.getAppPath(), '../..');
+
+/**
+ * First run without scripts: the settings file (%APPDATA%\Yuna\.env) is created from the shipped template and gets its two
+ * local secrets. A developer's repository .env is used as it is. YUNA_ENV_FILE then names the file for this app and
+ * for docker compose (the agent container reads it). Values are never logged.
+ */
+function prepareLocalEnv(): void {
+	if (process.env.YUNA_ENV_FILE) return;
+	const repoEnv = resolve(app.getAppPath(), '../../.env');
+	if (!app.isPackaged && existsSync(repoEnv)) {
+		process.env.YUNA_ENV_FILE = repoEnv;
+		return;
+	}
+	const file = join(app.getPath('userData'), '.env');
+	const template = join(STACK_ROOT, '.env.example');
+	try {
+		const result = ensureLocalEnv(file, existsSync(template) ? readFileSync(template, 'utf8') : null, {
+			exists: existsSync,
+			read: (path) => readFileSync(path, 'utf8'),
+			write: (path, text) => {
+				mkdirSync(dirname(path), { recursive: true });
+				writeFileSync(path, text, 'utf8');
+			},
+			random: (n) => randomBytes(n),
+		});
+		if (result.created || result.generated.length) log(`first run: settings file ${result.created ? 'created' : 'completed'}${result.generated.length ? ` (generated ${result.generated.join(', ')})` : ''}`);
+		process.env.YUNA_ENV_FILE = file;
+	} catch (error) {
+		log(`first run: the settings file couldn't be prepared: ${String(error).slice(0, 160)}`);
+	}
+}
 
 function readEnvFile(): Record<string, string> {
 	const candidates = [process.env.YUNA_ENV_FILE, resolve(app.getAppPath(), '../../.env'), join(app.getPath('userData'), '.env')];
@@ -712,7 +750,7 @@ function connectAgent(): void {
 	const token = env.YUNA_LOCAL_TOKEN || process.env.YUNA_LOCAL_TOKEN || '';
 	if (!token) {
 		status.connection = 'unauthorized';
-		status.agentDetail = 'No local token found. Run scripts/setup.ps1, then scripts/deploy.ps1.';
+		status.agentDetail = 'No local token found in Yuna’s settings file (%APPDATA%\\Yuna\\.env). Restart Yuna to create it.';
 		sendStatus();
 		return;
 	}
@@ -740,36 +778,74 @@ async function browserRunning(): Promise<boolean> {
 	}
 }
 
-async function openManagedBrowser(url = 'http://localhost:8088/'): Promise<void> {
-	if (await browserRunning()) {
-		status.browser = 'running';
-		sendStatus();
-		return;
-	}
+function browserExecutable(): string | undefined {
 	const candidates = [
 		join(process.env.ProgramFiles || '', 'Google/Chrome/Application/chrome.exe'),
 		join(process.env['ProgramFiles(x86)'] || '', 'Google/Chrome/Application/chrome.exe'),
 		join(process.env.LOCALAPPDATA || '', 'Google/Chrome/Application/chrome.exe'),
 		join(process.env['ProgramFiles(x86)'] || '', 'Microsoft/Edge/Application/msedge.exe'),
 	];
-	const executable = candidates.find((file) => existsSync(file));
-	if (!executable) {
-		capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: 'I need Chrome or Edge installed to open the Yuna browser.' });
-		return;
-	}
-	// A clearly separate profile: Yuna never copies or attaches to your personal browser profile.
-	const profile = join(app.getPath('appData'), 'Yuna', 'Yuna Managed Browser');
+	return candidates.find((file) => existsSync(file));
+}
+
+// A clearly separate profile: Yuna never copies or attaches to your personal browser profile.
+const browserProfile = () => join(app.getPath('appData'), 'Yuna', 'Yuna Managed Browser');
+
+/**
+ * Starts the managed browser: DevTools on loopback only, its own profile. In the background (at startup) it opens no
+ * window until Yuna or the owner opens a page. Returns whether it came up.
+ */
+async function launchBrowser(url: string, background: boolean): Promise<'started' | 'missing' | 'failed'> {
+	const executable = browserExecutable();
+	if (!executable) return 'missing';
+	const profile = browserProfile();
 	mkdirSync(profile, { recursive: true });
 	const child = spawn(
 		executable,
 		// --disable-backgrounding-occluded-windows: covered (not minimised) windows keep rendering, so clicks still land.
-		[`--remote-debugging-port=${CDP_PORT}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', url],
+		[`--remote-debugging-port=${CDP_PORT}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', ...(background ? ['--no-startup-window'] : [url])],
 		{ detached: true, stdio: 'ignore' },
 	);
-	child.unref(); // the browser holds the user's pages; it outlives Yuna by design
-	for (let i = 0; i < 20 && !(await browserRunning()); i++) await new Promise((r) => setTimeout(r, 250));
-	status.browser = (await browserRunning()) ? 'running' : 'stopped';
+	child.unref();
+	for (let i = 0; i < 40 && !(await browserRunning()); i++) await new Promise((r) => setTimeout(r, 250));
+	const running = await browserRunning();
+	status.browser = running ? 'running' : 'stopped';
 	sendStatus();
+	return running ? 'started' : 'failed';
+}
+
+/** Closes the managed browser gracefully over its loopback DevTools socket (Chrome saves its session as usual). */
+async function closeBrowser(): Promise<void> {
+	const version = (await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`, { signal: AbortSignal.timeout(1500) })).json()) as { webSocketDebuggerUrl?: string };
+	const url = version.webSocketDebuggerUrl || '';
+	if (!/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\//.test(url)) throw new Error('unexpected DevTools address');
+	await new Promise<void>((done) => {
+		const socket = new WebSocket(url);
+		const timer = setTimeout(() => (socket.terminate(), done()), 5000);
+		socket.on('open', () => socket.send(JSON.stringify({ id: 1, method: 'Browser.close' })));
+		socket.on('close', () => (clearTimeout(timer), done()));
+		socket.on('error', () => (clearTimeout(timer), done()));
+	});
+	status.browser = 'stopped';
+	sendStatus();
+}
+
+/** Makes sure the managed browser runs (for Yuna's own tasks); opens no extra window when it already does. */
+async function openManagedBrowser(url = 'about:blank'): Promise<void> {
+	if (await browserRunning()) {
+		status.browser = 'running';
+		sendStatus();
+		return;
+	}
+	if ((await launchBrowser(url, false)) === 'missing') capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: 'I need Chrome or Edge installed to open the Yuna browser.' });
+}
+
+/** The owner asked to see the browser (tray, home): a window, also when it runs in the background. */
+async function showManagedBrowser(): Promise<void> {
+	const executable = browserExecutable();
+	if (!(await browserRunning()) || !executable) return openManagedBrowser('about:blank');
+	// Same profile: Chrome hands this to the running instance, which opens a window.
+	spawn(executable, [`--user-data-dir=${browserProfile()}`, 'about:blank'], { detached: true, stdio: 'ignore' }).unref();
 }
 
 // ---------------------------------------------------------------- hotkey, tray, home window
@@ -841,7 +917,7 @@ function updateTray(): void {
 				click: (item) => updateSettings({ invisible: item.checked }),
 			},
 			{ type: 'separator' },
-			{ label: 'Open the Yuna browser', click: () => void openManagedBrowser() },
+			{ label: 'Open the Yuna browser', click: () => void showManagedBrowser() },
 			{ label: 'Settings…', click: () => openHome('general') },
 			{ label: 'Activity…', click: () => openHome('activity') },
 			{ type: 'separator' },
@@ -1108,7 +1184,7 @@ function registerIpc(): void {
 				}
 			: null,
 	);
-	ipcMain.on('yuna:open-browser', () => void openManagedBrowser());
+	ipcMain.on('yuna:open-browser', () => void showManagedBrowser());
 	ipcMain.on('yuna:diag', (event, message: unknown) => {
 		if (capsule && event.sender.id === capsule.webContents.id && typeof message === 'string') log(`capsule: ${message.replace(/[^\w .:=()/-]/g, '').slice(0, 120)}`);
 	});
@@ -1125,9 +1201,39 @@ function registerIpc(): void {
 
 // ---------------------------------------------------------------- startup: Docker, Yuna's services, Ollama, model
 
-const REPO_ROOT = resolve(app.getAppPath(), '../..');
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$/;
 let supervisor: Supervisor | null = null;
+
+/** Runs a program with no window and hands over each output line as it arrives. Never through a shell. */
+function runStreaming(cmd: string, args: string[], onLine: (line: string) => void, timeoutMs = 60_000): Promise<RunResult> {
+	return new Promise((done) => {
+		let stderr = '';
+		const child = spawn(cmd, args, { windowsHide: true, shell: false });
+		const timer = setTimeout(() => child.kill(), timeoutMs);
+		const lines = (keep: boolean) => {
+			let rest = '';
+			return (data: Buffer) => {
+				const text = rest + data.toString('utf8');
+				const parts = text.split(/\r?\n/);
+				rest = parts.pop() ?? '';
+				for (const line of parts) {
+					onLine(line);
+					if (keep) stderr = (stderr + line + '\n').slice(-4000);
+				}
+			};
+		};
+		child.stdout?.on('data', lines(false));
+		child.stderr?.on('data', lines(true));
+		child.on('error', (error) => {
+			clearTimeout(timer);
+			done({ code: -1, stdout: '', stderr: String(error) });
+		});
+		child.on('close', (code) => {
+			clearTimeout(timer);
+			done({ code: code ?? -1, stdout: '', stderr });
+		});
+	});
+}
 
 /** Runs a program with no window and collects its output. Never through a shell. */
 function runHidden(cmd: string, args: string[], timeoutMs = 60_000): Promise<RunResult> {
@@ -1153,6 +1259,10 @@ const supervisorDeps: SupervisorDeps = {
 	env: process.env,
 	exists: existsSync,
 	run: runHidden,
+	runStreaming,
+	browserUp: browserRunning,
+	startBrowser: () => launchBrowser('about:blank', true),
+	closeBrowser,
 	spawn: (cmd, args, env) => {
 		const child = spawn(cmd, args, { windowsHide: true, shell: false, stdio: 'ignore', env: { ...process.env, ...env } });
 		return {
@@ -1190,7 +1300,11 @@ const supervisorDeps: SupervisorDeps = {
 };
 
 function startSupervisor(): void {
-	supervisor = new Supervisor(supervisorDeps, { repoRoot: REPO_ROOT });
+	// The installed app ships a hash of its service sources; compose labels the images it builds with it.
+	const versionFile = join(STACK_ROOT, 'STACK_VERSION');
+	const stackVersion = app.isPackaged && existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : '';
+	if (stackVersion) process.env.YUNA_STACK_VERSION = stackVersion;
+	supervisor = new Supervisor(supervisorDeps, { repoRoot: STACK_ROOT, envFile: process.env.YUNA_ENV_FILE, stackVersion });
 	supervisor.on('stages', (stages: StartupStage[]) => {
 		broadcast('yuna:startup', stages);
 		const changed = stages.find((stage) => stage.state === 'error' || stage.state === 'action');
@@ -1215,6 +1329,17 @@ function registerStartupIpc(): void {
 	});
 	ipcMain.handle('yuna:startup:install', async (event, what: unknown) => {
 		if (!fromHome(event.sender)) return { ok: false };
+		if (what === 'services') {
+			if (!supervisor) return { ok: false };
+			log('setting up Yuna’s services (owner pressed Set up)');
+			await supervisor.setUpServices();
+			log(`services setup ${supervisor.stages.find((stage) => stage.id === 'services')?.state}`);
+			return { ok: supervisor.stages.find((stage) => stage.id === 'services')?.state === 'ready' };
+		}
+		if (what === 'browser') {
+			await shell.openExternal('https://www.google.com/chrome/');
+			return { ok: true, opened: true };
+		}
 		if (what === 'docker') {
 			await shell.openExternal('https://www.docker.com/products/docker-desktop/');
 			return { ok: true, opened: true };
@@ -1282,6 +1407,12 @@ app.on('web-contents-created', (_event, contents) => {
 
 // Launching Yuna again opens its home window; `--settings[=tab]` opens it at that settings section.
 app.on('second-instance', (_event, argv) => {
+	// `Yuna.exe --quit` (scripts, the uninstaller): quit the running Yuna cleanly, stopping only what she started.
+	if (argv.includes('--quit')) {
+		log('quit requested by a second launch (--quit)');
+		app.quit();
+		return;
+	}
 	const flag = argv.find((arg) => arg.startsWith('--settings'));
 	openHome(flag ? flag.split('=')[1] || 'general' : undefined);
 });
@@ -1310,6 +1441,7 @@ app.whenReady().then(async () => {
 	tray = new Tray(trayIcon());
 	tray.on('click', () => void activate('tray'));
 	registerHotkey();
+	prepareLocalEnv();
 	connectAgent();
 	startSupervisor();
 	updateTray();
@@ -1335,6 +1467,33 @@ app.whenReady().then(async () => {
 	});
 });
 
+/**
+ * Safety net: Electron's native shutdown sometimes stalls after Yuna has cleaned up (seen 12-06 in about half of the
+ * quits after 30 s or more of running; the main thread is blocked, so no timer in this process would run). That left a
+ * windowless Yuna with its GPU, network and audio helpers, holding the single-instance lock so Yuna couldn't be started
+ * again. Started just before the final quit, a small hidden watchdog checks 6 s later and, only if this very process is
+ * still running (same PID *and* same start time, so never an unrelated program), ends it and notes it in the log. On a
+ * normal exit the watchdog closes together with Yuna and does nothing.
+ */
+function startQuitWatchdog(): void {
+	const started = new Date(Date.now() - process.uptime() * 1000).toISOString();
+	const quote = (text: string) => `'${text.replace(/'/g, "''")}'`;
+	const watchdog = [
+		'Start-Sleep -Seconds 6',
+		`$p = Get-Process -Id ${process.pid} -ErrorAction SilentlyContinue`,
+		`if ($p -and [math]::Abs(($p.StartTime.ToUniversalTime() - [datetime]::Parse(${quote(started)}).ToUniversalTime()).TotalSeconds) -lt 5) {`,
+		`  Add-Content -LiteralPath ${quote(logFile())} -Value ((Get-Date).ToUniversalTime().ToString('o') + ' quit: shutdown stalled; the watchdog ended Yuna')`,
+		// Yuna's helper processes (GPU, network, audio) exit with her. This watchdog does too (Node puts the processes it
+		// starts in a job that closes with Yuna), which is why the log line comes first.
+		`  Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+		'}',
+	].join('\n');
+	// Not detached: a PowerShell started without a console never runs its command (measured).
+	const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', watchdog], { windowsHide: true, shell: false, stdio: 'ignore' });
+	child.on('error', (error) => log(`quit: watchdog didn't start: ${String(error).slice(0, 120)}`));
+	child.unref();
+}
+
 let servicesStopped = false;
 app.on('before-quit', (event) => {
 	quitting = true;
@@ -1344,9 +1503,14 @@ app.on('before-quit', (event) => {
 		// Stop what Yuna started (her own Ollama, her services if she brought them up), then quit for real.
 		event.preventDefault();
 		servicesStopped = true;
-		log(`quit: stopping what Yuna started (ollama: ${supervisor.startedOllama}, services: ${supervisor.startedServices})`);
+		log(`quit: stopping what Yuna started (ollama: ${supervisor.startedOllama}, services: ${supervisor.startedServices}, browser: ${supervisor.startedBrowser})`);
 		void Promise.race([supervisor.stop(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => {
 			log('quit: done');
+			// Close the agent connection before Electron's own teardown starts (bisecting the startup steps tied the
+			// intermittent shutdown stall to it; this alone didn't cure it, hence the watchdog).
+			agent?.stop();
+			agent = null;
+			startQuitWatchdog();
 			app.quit();
 		});
 	}
@@ -1361,3 +1525,4 @@ app.on('will-quit', () => {
 app.on('window-all-closed', () => {
 	if (PREVIEW) app.quit();
 });
+app.on('quit', (_event, code) => log(`quit: exiting (${code})`));

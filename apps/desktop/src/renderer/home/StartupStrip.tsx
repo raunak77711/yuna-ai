@@ -1,4 +1,4 @@
-// Startup progress for the whole stack: Docker -> Yuna's services -> Ollama -> agent -> local model. Shown at the top of
+// Startup progress for the whole stack: Docker -> Yuna's services -> Ollama -> agent -> local model, and the Yuna browser. Shown at the top of
 // the home window until everything is ready; a stage that needs the owner says why and offers the one useful action.
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -19,11 +19,21 @@ export function StartupStrip({ openSettings }: { openSettings: (tab: string) => 
 		setBusy(true);
 		if (blocking.action === 'install_ollama') await yuna.install('ollama');
 		else if (blocking.action === 'install_docker') await yuna.install('docker');
+		else if (blocking.action === 'build_services') await yuna.install('services'); // progress arrives as stage updates
+		else if (blocking.action === 'install_browser') await yuna.install('browser');
 		else if (blocking.action === 'download_model' || blocking.action === 'choose_model') openSettings('ai');
 		else await yuna.retryStartup();
 		setBusy(false);
 	};
-	const actionLabel = { install_ollama: 'Install Ollama', install_docker: 'Get Docker Desktop', download_model: 'Choose & download', choose_model: 'Choose a model', retry: 'Retry' } as const;
+	const actionLabel = {
+		install_ollama: 'Install Ollama',
+		install_docker: 'Get Docker Desktop',
+		download_model: 'Choose & download',
+		choose_model: 'Choose a model',
+		retry: 'Retry',
+		build_services: 'Set up',
+		install_browser: 'Get Chrome',
+	} as const;
 	return (
 		<div className={`startup-strip ${blocking ? 'is-blocked' : ''}`} role="status" aria-live="polite">
 			<ol className="startup-steps" aria-label="Starting Yuna">

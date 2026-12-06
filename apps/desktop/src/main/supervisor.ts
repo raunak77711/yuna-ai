@@ -1,15 +1,16 @@
 // Brings up everything Yuna needs, in order, without visible windows: Docker Desktop -> Yuna's services (agent, stt)
-// -> Ollama on Windows (GPU) -> the agent -> the local model. Anything already running is reused, never duplicated, and
+// -> Ollama on Windows (GPU) -> the agent -> the local model, and (independently of those) the managed Yuna browser. Anything already running is reused, never duplicated, and
 // on quit only what this supervisor started is stopped. Model weights are never downloaded here: a missing model is
-// reported so the owner can press Download.
+// reported so the owner can press Download, and the one-time service build (Python packages, the English Whisper speech
+// models) runs only when the owner presses Set up.
 //
 // All process and network access goes through `SupervisorDeps`, so the sequence is unit-tested with fakes
 // (supervisor.test.ts) and main.ts supplies the real implementations.
 import { EventEmitter } from 'node:events';
 
-export type StageId = 'docker' | 'services' | 'ollama' | 'agent' | 'model';
+export type StageId = 'docker' | 'services' | 'ollama' | 'agent' | 'model' | 'browser';
 export type StageState = 'waiting' | 'starting' | 'ready' | 'error' | 'action';
-export type StageAction = 'install_docker' | 'install_ollama' | 'download_model' | 'choose_model' | 'retry';
+export type StageAction = 'install_docker' | 'install_ollama' | 'download_model' | 'choose_model' | 'retry' | 'build_services' | 'install_browser';
 export interface StartupStage {
 	id: StageId;
 	label: string;
@@ -37,10 +38,16 @@ export interface SupervisorDeps {
 	env: Record<string, string | undefined>;
 	exists(path: string): boolean;
 	run(cmd: string, args: string[], timeoutMs?: number): Promise<RunResult>;
+	/** Like run, but hands over each output line as it arrives (stdout and stderr). */
+	runStreaming(cmd: string, args: string[], onLine: (line: string) => void, timeoutMs?: number): Promise<RunResult>;
 	spawn(cmd: string, args: string[], env: Record<string, string>): Child;
 	launch(path: string): void;
 	fetchJson(url: string, init?: { method?: string; body?: unknown; timeoutMs?: number }): Promise<any>;
 	agentStatus(): Promise<AgentAiStatus | null>;
+	/** The managed Yuna browser (its own profile, DevTools on loopback). */
+	browserUp(): Promise<boolean>;
+	startBrowser(): Promise<'started' | 'missing' | 'failed'>;
+	closeBrowser(): Promise<void>;
 	sleep(ms: number): Promise<void>;
 	now(): number;
 }
@@ -51,11 +58,17 @@ export interface SupervisorOptions {
 	composeTimeoutMs?: number;
 	ollamaTimeoutMs?: number;
 	agentTimeoutMs?: number;
+	buildTimeoutMs?: number;
+	/** Yuna's settings file: values for docker compose and, through YUNA_ENV_FILE, for the agent container. */
+	envFile?: string;
+	/** Hash of the service sources this app shipped (installed app only); images carry it as the ai.yuna.stack label. */
+	stackVersion?: string;
 }
 
 export const OLLAMA_API = 'http://127.0.0.1:11434';
 const SERVICES = ['agent', 'stt'];
-const LABELS: Record<StageId, string> = { docker: 'Docker', services: 'Yuna services', ollama: 'Ollama', agent: 'Agent', model: 'Local model' };
+const LABELS: Record<StageId, string> = { docker: 'Docker', services: 'Yuna services', ollama: 'Ollama', agent: 'Agent', model: 'Local model', browser: 'Yuna browser' };
+const IMAGES = ['yuna-agent:latest', 'yuna-stt:latest'];
 // Applied only to an Ollama this supervisor starts. Loopback only; KV cache and flash attention fit 8 GB GPUs better;
 // one model in memory at a time, so the reasoning and vision models swap instead of overflowing VRAM.
 export const OLLAMA_ENV = { OLLAMA_HOST: '127.0.0.1:11434', OLLAMA_FLASH_ATTENTION: '1', OLLAMA_KV_CACHE_TYPE: 'q8_0', OLLAMA_MAX_LOADED_MODELS: '1' };
@@ -63,6 +76,8 @@ export const OLLAMA_ENV = { OLLAMA_HOST: '127.0.0.1:11434', OLLAMA_FLASH_ATTENTI
 export class Supervisor extends EventEmitter {
 	stages: StartupStage[];
 	startedServices = false;
+	startedBrowser = false;
+	private building: Promise<void> | null = null;
 	private ollamaChild: Child | null = null;
 	private running: Promise<void> | null = null;
 	private readonly deps: SupervisorDeps;
@@ -71,7 +86,7 @@ export class Supervisor extends EventEmitter {
 	constructor(deps: SupervisorDeps, options: SupervisorOptions) {
 		super();
 		this.deps = deps;
-		this.options = { pollMs: 2000, dockerTimeoutMs: 180_000, composeTimeoutMs: 240_000, ollamaTimeoutMs: 30_000, agentTimeoutMs: 90_000, ...options };
+		this.options = { pollMs: 2000, dockerTimeoutMs: 180_000, composeTimeoutMs: 240_000, ollamaTimeoutMs: 30_000, agentTimeoutMs: 90_000, buildTimeoutMs: 3_600_000, envFile: '', stackVersion: '', ...options };
 		this.stages = (Object.keys(LABELS) as StageId[]).map((id) => ({ id, label: LABELS[id], state: 'waiting', message: '' }));
 	}
 
@@ -95,8 +110,49 @@ export class Supervisor extends EventEmitter {
 		return this.start();
 	}
 
+	/**
+	 * The one-time build of Yuna's services on this PC, started only by the owner (it downloads Python packages and the
+	 * English Whisper speech models). Progress is reported on the services stage; when it succeeds, startup carries on.
+	 */
+	setUpServices(): Promise<void> {
+		this.building ??= this.build().finally(() => {
+			this.building = null;
+		});
+		return this.building;
+	}
+
+	private async build(): Promise<void> {
+		this.set('services', 'starting', 'Setting up Yuna’s services: preparing…');
+		let last = '';
+		const steps = new Map<string, string>();
+		const result = await this.deps.runStreaming(
+			'docker',
+			[...this.compose(), 'build', '--progress', 'plain', ...SERVICES],
+			(line) => {
+				if (line.trim()) last = line.trim();
+				const step = line.match(/\[(agent|stt)(?:\s+[\w-]+)?\s+(\d+)\/(\d+)\]/) // "[stt 5/7]", or with the build stage: "[agent base 3/7]";
+				if (!step) return;
+				const text = `${step[1]}: step ${step[2]} of ${step[3]}`;
+				if (steps.get(step[1]) === text) return;
+				steps.set(step[1], text);
+				this.set('services', 'starting', `Setting up Yuna’s services (${[...steps.values()].join(', ')})…`);
+			},
+			this.options.buildTimeoutMs,
+		).catch((error) => ({ code: -1, stdout: '', stderr: String(error) }));
+		if (result.code !== 0) {
+			const why = (result.stderr.trim().split(/\r?\n/).pop() || last || 'unknown error').replace(/^#\d+\s+/, '').slice(0, 200);
+			this.set('services', 'error', `Setting up Yuna’s services didn’t finish: ${why}`, 'build_services');
+			return;
+		}
+		await this.start();
+	}
+
 	/** Stop only what this supervisor started. Docker Desktop is left running: it may serve other containers. */
 	async stop(): Promise<void> {
+		if (this.startedBrowser) {
+			this.startedBrowser = false;
+			await this.deps.closeBrowser().catch(() => undefined);
+		}
 		if (this.ollamaChild) {
 			this.ollamaChild.kill();
 			this.ollamaChild = null;
@@ -113,13 +169,33 @@ export class Supervisor extends EventEmitter {
 	}
 
 	private compose(): string[] {
-		return ['compose', '-p', 'yuna', '-f', `${this.options.repoRoot}\\docker-compose.yml`];
+		return ['compose', '-p', 'yuna', '-f', `${this.options.repoRoot}\\docker-compose.yml`, ...(this.options.envFile ? ['--env-file', this.options.envFile] : [])];
 	}
 
 	private async sequence(): Promise<void> {
 		for (const step of [this.docker, this.services, this.ollama, this.agent, this.model]) {
-			if (!(await step.call(this))) return; // later stages stay "waiting" with the reason on the failed one
+			if (!(await step.call(this))) break; // later stages stay "waiting" with the reason on the failed one
 		}
+		await this.browser(); // needs none of the above
+	}
+
+	private async browser(): Promise<void> {
+		this.set('browser', 'starting', 'Checking the Yuna browser…');
+		if (await this.deps.browserUp().catch(() => false)) {
+			this.set('browser', 'ready', this.startedBrowser ? 'The Yuna browser is running in the background (started by Yuna).' : 'The Yuna browser is open.');
+			return;
+		}
+		const started = await this.deps.startBrowser().catch(() => 'failed' as const);
+		if (started === 'missing') {
+			this.set('browser', 'error', 'Yuna’s browser uses Chrome or Edge, and neither is installed.', 'install_browser');
+			return;
+		}
+		if (started !== 'started') {
+			this.set('browser', 'error', 'The Yuna browser didn’t start. Retry, or open it from the tray.', 'retry');
+			return;
+		}
+		this.startedBrowser = true;
+		this.set('browser', 'ready', 'The Yuna browser is running in the background (its own profile, closed when Yuna quits).');
 	}
 
 	private async until(check: () => Promise<boolean>, timeoutMs: number): Promise<boolean> {
@@ -169,6 +245,17 @@ export class Supervisor extends EventEmitter {
 
 	private async services(): Promise<boolean> {
 		this.set('services', 'starting', 'Checking Yuna’s services…');
+		const images = await this.deps.run('docker', ['image', 'inspect', ...IMAGES, '--format', '{{index .Config.Labels "ai.yuna.stack"}}'], 20_000).catch(() => ({ code: -1, stdout: '', stderr: '' }));
+		if (images.code !== 0) {
+			this.set('services', 'action', 'Yuna’s services need a one-time setup on this PC. It downloads about 2 GB (Python packages and the English speech-recognition models) and takes 5–15 minutes. Press Set up when you’re ready.', 'build_services');
+			return false;
+		}
+		// The installed app knows which sources it shipped; images built from older ones would run an older agent.
+		const labels = images.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+		if (this.options.stackVersion && (labels.length !== IMAGES.length || labels.some((label) => label !== this.options.stackVersion))) {
+			this.set('services', 'action', 'Yuna was updated, so her services need rebuilding. Most of it is reused, so it takes a few minutes. Press Set up when you’re ready.', 'build_services');
+			return false;
+		}
 		const before = await this.servicesHealthy().catch(() => ({ healthy: false, anyRunning: false }));
 		if (before.healthy) {
 			this.set('services', 'ready', 'Agent and speech recognition are running.');
@@ -178,8 +265,8 @@ export class Supervisor extends EventEmitter {
 		const up = await this.deps.run('docker', [...this.compose(), 'up', '-d', '--no-build', '--wait', '--wait-timeout', '180', ...SERVICES], this.options.composeTimeoutMs);
 		if (up.code !== 0) {
 			const missing = /no such image|pull access denied|image .* not found|No such image/i.test(up.stderr);
-			const message = missing ? 'Yuna’s services haven’t been built on this PC yet. Run scripts/deploy.ps1 once, then retry.' : `Yuna’s services didn’t start: ${up.stderr.trim().split(/\r?\n/).pop()?.slice(0, 200) || 'unknown error'}`;
-			this.set('services', 'error', message, 'retry');
+			const message = missing ? 'Yuna’s services haven’t been set up on this PC yet.' : `Yuna’s services didn’t start: ${up.stderr.trim().split(/\r?\n/).pop()?.slice(0, 200) || 'unknown error'}`;
+			this.set('services', 'error', message, missing ? 'build_services' : 'retry');
 			return false;
 		}
 		this.startedServices = !before.anyRunning;
@@ -230,7 +317,7 @@ export class Supervisor extends EventEmitter {
 			return this.status !== null;
 		}, this.options.agentTimeoutMs);
 		if (!ok) {
-			this.set('agent', 'error', 'The agent didn’t answer. Check that .env has YUNA_LOCAL_TOKEN, then retry.', 'retry');
+			this.set('agent', 'error', 'The agent didn’t answer. See Settings → Diagnostics, then retry.', 'retry');
 			return false;
 		}
 		this.set('agent', 'ready', this.status?.mode === 'hybrid' ? 'Connected (Hybrid: Gemini only for jobs you switched on).' : 'Connected (Local only).');

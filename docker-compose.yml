@@ -20,8 +20,10 @@ services:
       context: .
       dockerfile: services/agent/Dockerfile
       target: base
+      labels:
+        ai.yuna.stack: ${YUNA_STACK_VERSION:-dev} # which service sources the installed app built this from
     image: yuna-agent:latest
-    env_file: .env
+    env_file: ${YUNA_ENV_FILE:-.env} # the installed app passes its settings file (%APPDATA%\Yuna\.env); scripts use the repository .env
     environment:
       YUNA_STT_URL: http://stt:8790
       YUNA_DATA_DIR: /data
@@ -43,6 +45,8 @@ services:
       args:
         WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
         WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-tiny.en}
+      labels:
+        ai.yuna.stack: ${YUNA_STACK_VERSION:-dev}
     image: yuna-stt:latest
     environment:
       WHISPER_MODEL: ${WHISPER_MODEL:-base.en}

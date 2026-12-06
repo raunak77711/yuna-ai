@@ -394,7 +394,7 @@ export function Ai() {
 						<Toggle label={CLOUD_LABEL[role]} disabled={!hybrid} checked={ai.gemini_roles.includes(role)} onChange={(on) => void save({ gemini_roles: on ? [...ai.gemini_roles, role] : ai.gemini_roles.filter((r) => r !== role) })} />
 					</Row>
 				))}
-				<Row id="gemini" label="Connection" status={<Pill tone={!hybrid ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off'}>{!hybrid ? 'not used' : g?.ok ? 'connected' : g?.configured ? (g?.checked ? 'problem' : 'checking…') : 'no key'}</Pill>} hint={!hybrid ? 'Local only never contacts Google.' : g?.ok ? `${g.reasoning_model} · keys: ${g.keys_configured}` : g?.detail || 'Add GEMINI_API_KEY to .env on this PC, then run scripts/deploy.ps1.'} />
+				<Row id="gemini" label="Connection" status={<Pill tone={!hybrid ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off'}>{!hybrid ? 'not used' : g?.ok ? 'connected' : g?.configured ? (g?.checked ? 'problem' : 'checking…') : 'no key'}</Pill>} hint={!hybrid ? 'Local only never contacts Google.' : g?.ok ? `${g.reasoning_model} · keys: ${g.keys_configured}` : g?.detail || 'Add GEMINI_API_KEY to Yuna’s settings file (%APPDATA%\\Yuna\\.env), then restart Yuna.'} />
 			</Group>
 		</>
 	);

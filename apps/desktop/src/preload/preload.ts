@@ -38,7 +38,7 @@ const api = {
 	// startup (Docker, Yuna's services, Ollama, model) and the AI settings tab
 	startup: () => ipcRenderer.invoke('yuna:startup:get'),
 	retryStartup: () => ipcRenderer.invoke('yuna:startup:retry'),
-	install: (what: 'ollama' | 'docker') => ipcRenderer.invoke('yuna:startup:install', what),
+	install: (what: 'ollama' | 'docker' | 'services' | 'browser') => ipcRenderer.invoke('yuna:startup:install', what),
 	gpu: () => ipcRenderer.invoke('yuna:gpu'),
 	pullModel: (model: string) => ipcRenderer.invoke('yuna:ai:pull', model),
 	// the tiny floating logo

@@ -26,7 +26,7 @@ interface Bridge {
 	appInfo(): Promise<AppInfo | null>;
 	startup(): Promise<StartupStage[]>;
 	retryStartup(): Promise<boolean>;
-	install(what: 'ollama' | 'docker'): Promise<{ ok: boolean; detail?: string }>;
+	install(what: 'ollama' | 'docker' | 'services' | 'browser'): Promise<{ ok: boolean; detail?: string }>;
 	gpu(): Promise<Gpu | null>;
 	pullModel(model: string): Promise<{ ok: boolean; error?: string }>;
 	on: Record<'event' | 'status' | 'settings' | 'activated' | 'settingsTab' | 'assistant' | 'levels' | 'startup' | 'pullProgress', (listener: Listener<any>) => Off>;
@@ -75,7 +75,7 @@ export const yuna = {
 	appInfo: () => bridge?.appInfo() ?? Promise.resolve(null),
 	startup: () => bridge?.startup() ?? Promise.resolve([] as StartupStage[]),
 	retryStartup: () => bridge?.retryStartup() ?? Promise.resolve(false),
-	install: (what: 'ollama' | 'docker') => bridge?.install(what) ?? Promise.resolve({ ok: false }),
+	install: (what: 'ollama' | 'docker' | 'services' | 'browser') => bridge?.install(what) ?? Promise.resolve({ ok: false }),
 	gpu: () => bridge?.gpu() ?? Promise.resolve(null),
 	pullModel: (model: string) => bridge?.pullModel(model) ?? Promise.resolve({ ok: false, error: 'not connected' }),
 	wakeTest: (wav: ArrayBuffer) => bridge?.voice('wake-test', wav) ?? Promise.resolve(null),
@@ -103,7 +103,7 @@ export interface StartupStage {
 	label: string;
 	state: 'waiting' | 'starting' | 'ready' | 'error' | 'action';
 	message: string;
-	action?: 'install_docker' | 'install_ollama' | 'download_model' | 'choose_model' | 'retry';
+	action?: 'install_docker' | 'install_ollama' | 'download_model' | 'choose_model' | 'retry' | 'build_services' | 'install_browser';
 }
 export interface Gpu {
 	name: string;

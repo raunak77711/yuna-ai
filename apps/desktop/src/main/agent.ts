@@ -62,10 +62,10 @@ export class AgentConnection extends EventEmitter {
 		socket.on('close', (code) => {
 			this.socket = null;
 			if (code === 4401) {
-				this.setState('unauthorized', 'The local token was rejected. Run scripts/setup.ps1 and restart.');
+				this.setState('unauthorized', 'The local token was rejected: Yuna and her service use different settings files. See Troubleshooting (docs/troubleshooting.md), then restart.');
 				return;
 			}
-			this.setState('offline', 'Yuna service is not reachable. Run scripts/deploy.ps1.');
+			this.setState('offline', 'Yuna’s service isn’t reachable yet. It starts with Docker; see the startup steps on the home page.');
 			this.scheduleReconnect();
 		});
 		socket.on('error', () => {

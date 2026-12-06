@@ -14,8 +14,11 @@
     "start": "npm run build && electron .",
     "preview": "npm run build && electron . --preview",
     "screenshots": "npm run build && electron . --preview --capture",
-    "test": "node --test --experimental-strip-types src/main/geometry.test.ts src/main/desktop.test.ts src/main/supervisor.test.ts src/main/agent.test.ts src/main/paths.test.ts src/main/vscode.test.ts src/renderer/lib/speech-plan.test.ts src/shared/orb.test.ts src/shared/reminders.test.ts",
-    "package": "npm run build && electron-builder --win dir --publish never"
+    "test": "node --test --experimental-strip-types src/main/geometry.test.ts src/main/desktop.test.ts src/main/supervisor.test.ts src/main/agent.test.ts src/main/paths.test.ts src/main/vscode.test.ts src/renderer/lib/speech-plan.test.ts src/shared/orb.test.ts src/shared/reminders.test.ts src/main/firstrun.test.ts",
+    "package": "npm run build && npm run build:winhost && npm run build:stack && electron-builder --win nsis --x64 --publish never",
+    "build:winhost": "dotnet publish native/winhost/WinHost.csproj -c Release -r win-x64 --self-contained true -p:SatelliteResourceLanguages=en -o build/winhost",
+    "build:stack": "node scripts/stage-stack.mjs",
+    "package:dir": "npm run build && npm run build:winhost && npm run build:stack && electron-builder --win dir --x64 --publish never"
   },
   "build": {
     "appId": "ai.yuna.desktop",
@@ -33,17 +36,46 @@
         "to": "brand"
       },
       {
-        "from": "native/winhost/bin/Release/net10.0-windows10.0.19041.0",
+        "from": "build/winhost",
         "to": "winhost",
         "filter": [
           "**/*",
           "!**/*.pdb"
         ]
+      },
+      {
+        "from": "build/stack",
+        "to": "stack",
+        "filter": [
+          "**/*",
+          ".env.example",
+          ".dockerignore"
+        ]
       }
     ],
     "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "../../assets/brand/yuna-mark-256.png",
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Yuna",
+      "artifactName": "Yuna-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh"
     }
   },
   "dependencies": {
