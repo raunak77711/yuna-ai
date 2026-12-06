@@ -85,3 +85,37 @@ Next:
 - [ ] Download a model (Settings → AI) and measure load time, VRAM, planning latency and JSON compliance; then set defaults.
 - [ ] Try the consent card and *Launch on startup* by hand.
 - [ ] Phases 2–9 of the local-first brief, each with its own design.
+
+## 2026-12-06 — Roadmap phases 2–9 and final verification
+
+Done (details in docs/validation.md, section "Roadmap phases 2–9 and final verification"):
+- [x] Phase 2: mute, unmute, Stop and silence settings for the voice.
+- [x] Phase 3: a tiny floating logo with Arise/Hide.
+- [x] Phase 4: reading the browser page and documents (PDF, EPUB with size limits).
+- [x] Phase 5: writing into other apps.
+- [x] Phase 6: reminders.
+- [x] Phase 7: Daraz shopping. Yuna clicks only the product you approved.
+- [x] Phase 8: file and system guard rails.
+  - Move, create folder and recycle, each confirmed and then verified.
+  - Protected places are refused.
+  - Folders move only within one drive.
+  - Recycling never deletes for good without saying so.
+  - Reading the clipboard asks first.
+  - An "Actions Yuna took" audit view.
+- [x] Phase 9: one-click Windows installer (NSIS).
+  - First run without scripts: the token and key are generated into %APPDATA%\Yuna.
+  - The services are built from the bundled stack and rebuilt after an update.
+  - A startup stage for the managed browser.
+  - Quit is bounded by a watchdog.
+  - The uninstaller keeps your data unless you say otherwise.
+- [x] Final checks:
+  - 339 agent tests in Docker.
+  - 63 desktop tests; typecheck and build are clean.
+  - The installer was built, installed silently, ran, quit and uninstalled.
+  - Local only showed no Google traffic.
+  - Hybrid consent: declining and Stop both checked live.
+
+Needs you:
+- [ ] Download a model in Settings → AI. None was downloaded for you.
+- [ ] Sign in to Daraz, Gmail and other sites in the managed browser before using them.
+- [ ] Try the installer on a fresh machine, and click through the uninstall questions.

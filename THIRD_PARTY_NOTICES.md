@@ -34,6 +34,8 @@ Yuna's own code is in `apps/`, `services/`, `scripts/` and `tests/`. The compone
 | websockets | 15.0.1 | BSD-3-Clause |
 | Pydantic | 2.14.x | MIT |
 | cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
+| pypdf (reading PDF books and documents) | 7.2.0 | BSD-3-Clause |
+| tzdata (time zones for reminders) | 2026.6 | Apache-2.0 |
 | Python (python:3.12-slim image) | 3.12 | PSF |
 
 ## Desktop
@@ -50,6 +52,8 @@ Yuna's own code is in `apps/`, `services/`, `scripts/` and `tests/`. The compone
 | electron-builder | 26.18.0 | MIT |
 | Motion (motion/react), animation in the home window | 15.0.1 | MIT |
 | lucide-react, icons in the home window | 1.88.0 | ISC |
+| .NET 10 runtime and Windows Desktop runtime (bundled with `yuna-winhost` in the installer; self-contained publish) | 10.0 | MIT (dotnet/runtime, dotnet/wpf) |
+| NSIS (installer and uninstaller, via electron-builder) | 3.0.4 | zlib/libpng |
 
 ## Local models
 

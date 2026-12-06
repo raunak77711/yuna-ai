@@ -75,14 +75,14 @@ and Stop answering no. Same shape as phase 1's cloud consent.
 - [x] Window management: minimise, maximise, restore.
 
 ## Phase 9 — one-click Windows packaging
-- [ ] First run without scripts: token and key generated into %APPDATA%\Yuna, compose project shipped in resources,
+- [x] First run without scripts: token and key generated into %APPDATA%\Yuna, compose project shipped in resources,
       images built on first start with visible progress, managed browser started by the supervisor.
-- [ ] Startup stage for the managed browser; shutdown closes it if Yuna started it.
-- [ ] NSIS installer (electron-builder) with winhost, uninstaller (optionally removes containers), logs, diagnostics.
-- [ ] Safe update path documented (install over, data in %APPDATA% kept, additive DB migrations).
-- [ ] Build the installer and start the packaged app.
+- [x] Startup stage for the managed browser; shutdown closes it if Yuna started it.
+- [x] NSIS installer (electron-builder) with winhost, uninstaller (optionally removes containers), logs, diagnostics.
+- [x] Safe update path documented (install over, data in %APPDATA% kept, additive DB migrations).
+- [x] Build the installer and start the packaged app.
 
 ## Final verification
-- [ ] Agent tests on Windows and in Docker; desktop tests, typecheck, build, package.
-- [ ] Startup and shutdown live; Local only contacts no Google host; Hybrid consent and cancellation.
-- [ ] Review: no unrestricted control path; security, privacy, reliability, unfinished features listed.
+- [x] Agent tests on Windows and in Docker; desktop tests, typecheck, build, package.
+- [x] Startup and shutdown live; Local only contacts no Google host; Hybrid consent and cancellation.
+- [x] Review: no unrestricted control path; security, privacy, reliability, unfinished features listed.

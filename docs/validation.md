@@ -222,3 +222,28 @@ Same laptop: Windows 11, RTX 4060 Laptop 8 GB, 32 GB RAM, Docker Desktop, Ollama
 | doctor.ps1 | `mode: local`, Gemini "not used (Local only: nothing is sent to Google)" |
 
 **Not measured yet:** no model has been downloaded, so load time, VRAM use, planning latency and JSON compliance of the local models are open. The consent card and *Launch on startup* with the new startup flow were not exercised by a person.
+
+## Roadmap phases 2–9 and final verification (2026-12-06)
+
+Same laptop. Branch `feat/local-models`.
+
+**Tests:** 339 agent tests pass in a host venv (Python 3.13) and in the Docker `agent-tests` image (Python 3.12). 63 desktop tests pass (`npm test`: geometry, desktop allowlist and file-command refusals, paths, supervisor including the setup, update and browser stages, first-run settings file, agent connection, VS Code detection, speech plan, orb, reminders). Typecheck, `npm run build` and `npm run package` are clean. There is no lint script in the project.
+
+| What | Result |
+|---|---|
+| Daraz search (Phase 7, live, signed out) | 40 of 40 listings parsed from the site's own JSON. The add-to-cart marker found the exact "Add to Cart" button while "Buy Now" was on the page. Signed out, the login prompt was detected (a visible password field). Adding to a signed-in cart was **not** tried. |
+| `yuna-winhost` guarded file commands (Phase 8, real disk, test folder `~/yuna-guard-test`) | 21 of 21 checks: move and verify, never replace, folder names, create, a non-empty folder needs `recursive`, recycle to the Recycle Bin (`in_recycle_bin: true`), and refusals for Windows, Program Files, ProgramData, AppData, `.ssh`, drive root, the home folder itself, `..` escape, relative paths, UNC paths, device names and a junction into AppData. Refusals were probed with read-only `files.info`. Each run sends two small test items (`note.txt`, folder `full`) from `~/yuna-guard-test` to the Recycle Bin. |
+| Local only: what the agent talks to (live, sampled `/proc/net/tcp` while exercising 5 routes and 3 utterances, 20 s) | stt, the Yuna browser's DevTools port, Ollama. Nothing else. The startup log shows only Ollama requests. |
+| Hybrid, page text declined (live: Gemini on for main reasoning, `ask_page` on a fixture page) | The card asked "Send what's on this page to Gemini…?". Declined: "OK, I didn't send the page to Gemini." The agent log has no Gemini request after the question. The only Google traffic was Hybrid's key check when switching modes: listing models, and the fixed smoke-test prompt "Reply with the single word: ready". Settings were put back to Local only. |
+| Hybrid, Stop while the question is open (live) | Task `cancelled`, consent logged `denied`, nothing sent. |
+| Installer (Phase 9) | `Yuna-Setup-0.1.0.exe`, 172 MB, unsigned, per-user. A silent install put the app, the self-contained `yuna-winhost`, the staged services (`STACK_VERSION` c55aab66be33edc7) and the shortcuts in place. The installed app started, connected to the agent, reached "Choose a local model" and quit cleanly. A silent uninstall removed the app and shortcuts and kept the settings, log, containers and the `yuna_yuna-data` volume (both questions default to No). The interactive uninstall questions were not clicked through. |
+| Set up of the services (the same `compose build` the button runs, from the staged sources) | Both images built and labelled `ai.yuna.stack=c55aab66be33edc7`. The progress parser matched every step of the real output (`[stt 5/7]`, `[agent base 3/7]`). With the labels in place the services stage was ready. With older labels it asked to rebuild. |
+| Yuna browser stage | Chrome with `--no-startup-window`: DevTools answered, no window opened. On quit, Yuna closed only a browser she started (graceful `Browser.close` over loopback CDP). One started by hand was left open. |
+| Quit | Bisecting the startup steps tied an intermittent, pre-existing shutdown stall to the agent connection. It was present in the earlier commit too. The stall left a windowless Yuna holding the single-instance lock. The socket now closes before Electron's teardown, and a watchdog (same PID and start time) ends a stalled process 6 s after Quit. Measured over 13 start/quit cycles: no Yuna process was ever left behind. Clean exits took about 1 s; stalled ones were ended at about 6.7 s and logged. |
+
+**Not verified:**
+- No local model has been downloaded, so local planning, answering and drafting were exercised only by tests.
+- Signed-in Daraz cart, Gmail/X/LinkedIn composers and the Claude Code hand-off in VS Code need the owner's accounts.
+- The installer was not tried on a fresh machine.
+- The interactive uninstall answers were not clicked through.
+- Reminders firing as Windows notifications were not watched live over hours.
