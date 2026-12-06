@@ -222,7 +222,11 @@ class Controller:
 		if kind == "empty":
 			return
 		if kind == "stop":
+			shopping = getattr(self.assistant, "shopping", None)
+			ends_shopping = shopping is not None and shopping.active and re.search(r"\b(shop|shopping|buy|buying|cart|daraz)\b", intent.text)
 			await self.stop()
+			if ends_shopping:
+				await self.assistant.run_tool("stop_shopping", {})  # "never mind, I don't want to shop now": close its tab too
 		elif kind in VOICE_UI:
 			self._emit(EventType.ui, VOICE_UI[kind])
 			if kind == "speech_mute":

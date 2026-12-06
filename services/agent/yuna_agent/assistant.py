@@ -30,6 +30,7 @@ from . import intents
 from .contracts import EventType
 from .browse import BrowseSkill
 from .reminders import ReminderSkill
+from .shopping import ShoppingSkill, shopping_followup
 from .writing import WritingSkill
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
@@ -113,6 +114,7 @@ class Assistant:
 		self._apps_at = 0.0
 		self.browse = BrowseSkill(self)
 		self.writing = WritingSkill(self)
+		self.shopping = ShoppingSkill(self)
 		self.reminders = ReminderSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
@@ -238,6 +240,9 @@ class Assistant:
 		self.context.history.append(("user", text))
 		self.context.language = detect_language(text)
 		routed = route_locally(text)
+		if self.shopping.active and (followup := shopping_followup(text)) is not None:
+			await self.run_tool(*followup)  # "open the second one", "add it to my cart": only mean this while shopping
+			return True
 		if self.reminders.awaiting_answer():
 			# The last thing Yuna asked was about a reminder: this is the answer, unless it's clearly something else.
 			if routed is None or routed[0] == "set_reminder":
@@ -305,6 +310,7 @@ class Assistant:
 		b = self.browse
 		w = self.writing
 		r = self.reminders
+		shop = self.shopping
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -345,6 +351,11 @@ class Assistant:
 			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
 			Tool("open_draft_again", "Open the last email or post draft again (after signing in, say).", {}, w.open_draft_again, lane="writing", permission="change"),
 			Tool("ask_claude_code", "Open Claude Code in VS Code with a request filled in for the user to send (optionally in a named project folder). Never sends or accepts changes.", {"prompt": Param(S, "the request for Claude, in the user's words"), "project": Param(S, "project folder name, if the user named one", required=False)}, w.ask_claude_code, permission="change"),
+			Tool("shop", "Search Daraz (daraz.com.np) in the Yuna browser, read the listings and say the top picks within the user's budget.", {"query": Param(S, "what to buy and any budget, in the user's words, e.g. 'headphones under 3000'")}, shop.shop, lane="shopping"),
+			Tool("open_product", "Open one of the Daraz results (1 = first).", {"number": Param(N, "1-based position in the results")}, shop.open_product, lane="shopping", audit_values=("number",)),
+			Tool("compare_products", "Compare Daraz results by price, rating and reviews.", {"numbers": Param(S, "1-based positions to compare, e.g. '1, 2'")}, shop.compare_products, audit_values=("numbers",)),
+			Tool("add_to_cart", "Add the open Daraz product (or result number N) to the cart after the user confirms. Never checks out or pays.", {"number": Param(N, "result number, if not the open product", required=False)}, shop.add_to_cart, permission="destructive", audit_values=("number",)),
+			Tool("stop_shopping", "Stop shopping: cancel the search and close the shopping tab.", {}, shop.stop_shopping),
 			Tool("set_reminder", "Set a reminder from what the user said (when + what). Ambiguous times are asked back, never guessed.", {"request": Param(S, "the user's words, e.g. 'remind me tomorrow at 10 am to call the bank'"), "answer": Param(B, "true when the words answer Yuna's last question about a reminder", required=False)}, r.set_reminder, permission="change"),
 			Tool("list_reminders", "Say the user's upcoming reminders.", {}, r.list_reminders),
 			Tool("delete_reminder", "Delete a reminder (words from it) or 'all', after the user confirms.", {"which": Param(S, "words from the reminder, or 'all'")}, r.delete_reminder, permission="change"),
@@ -728,6 +739,10 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(what|which) tabs (are|do i have) open$|^list (the |my )?tabs$"), lambda m: ("list_tabs", {})),
 	(re.compile(r"^what('s| is) on (this|the) page$|^what can i do (here|on this page)$"), lambda m: ("describe_page", {})),
 	(re.compile(r"^open (?P<s>wikipedia|daraz|x|twitter|linkedin|gmail)( in the yuna browser)?$"), lambda m: ("browse", {"site": m.group("s")})),
+	# shopping on Daraz (the cart only after a yes; never checkout or payment)
+	(re.compile(r"^(never ?mind|forget it|cancel)\b.*\b(shop|shopping|buy|buying)\b|^(stop|cancel|quit) (the )?shopping\b|^i don'?t want to (shop|buy)"), lambda m: ("stop_shopping", {})),
+	(re.compile(r"^search daraz for (?P<q>.+)$"), lambda m: ("shop", {"query": m.group("q")})),
+	(re.compile(r"^(?:find|search|look|shop|get|buy)(?: me)?(?: for)? (?P<q>.+?) (?:on|from|in) daraz(?P<tail>.*)$"), lambda m: ("shop", {"query": (m.group("q") + m.group("tail")).strip()})),
 	# reminders
 	(re.compile(r"^(what are|list|show|read|tell me) (me )?(my |all )?(my )?reminders\b|^what reminders do i have|^do i have any reminders"), lambda m: ("list_reminders", {})),
 	(re.compile(r"^(delete|remove|cancel|clear) (all )?(of )?(my |the )?reminders?(?: (?:about|for|to) (?P<w>.+))?$"), lambda m: ("delete_reminder", {"which": m.group("w") or ("all" if re.search(r"reminders\b", m.string) else "")})),

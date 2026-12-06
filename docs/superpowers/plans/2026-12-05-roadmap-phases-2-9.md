@@ -60,10 +60,10 @@ and Stop answering no. Same shape as phase 1's cloud consent.
 - [x] Voice: create (read back from the database), list, delete; Settings → Reminders to edit and delete.
 
 ## Phase 7 — Daraz shopping
-- [ ] Search Daraz in the Yuna browser, read listings (name, price, rating, reviews), filter by budget, compare,
+- [x] Search Daraz in the Yuna browser, read listings (name, price, rating, reviews), filter by budget, compare,
       show the top picks, open the chosen product.
-- [ ] Add to cart only after a Confirmation; never checkout or pay (no tool can click those).
-- [ ] "Never mind, I don't want to shop now": cancel the shopping lane and close the shopping tab.
+- [x] Add to cart only after a Confirmation; never checkout or pay (no tool can click those).
+- [x] "Never mind, I don't want to shop now": cancel the shopping lane and close the shopping tab.
 
 ## Phase 8 — file and system guard rails
 - [ ] Typed actions: move file, create folder, recycle (never permanent), read clipboard — each with a Confirmation
