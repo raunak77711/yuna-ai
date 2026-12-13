@@ -11,7 +11,7 @@ import { AudioManager } from '../../lib/audio';
 import { englishVoices } from '../../lib/speech';
 import { mockView } from '../mock';
 import { relative } from '../sections/LiveControl';
-import { type ActivityItem, type AiStatus, api, type AuditEntry, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type Workflow, yuna } from '../service';
+import { type ActivityItem, type AiStatus, api, type AuditEntry, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type SiteGrant, type Workflow, yuna } from '../service';
 import { useYuna } from '../store';
 import { Confirm, Group, Pill, Row, Segmented, Select, Slider, Toggle } from './controls';
 
@@ -403,6 +403,32 @@ export function Ai() {
 
 // ------------------------------------------------------------------ Permissions
 
+const SITE_WORDS: Record<string, string> = { click: 'click', fill: 'type', upload: 'attach files', submit: 'submit after your yes', blocked: 'blocked' };
+
+/** Websites the owner has said yes (or no) to. Removing one means Yuna asks again next time. */
+function SiteGrants() {
+	const [sites, setSites] = useState<SiteGrant[]>([]);
+	const load = () => void api.sites().then(setSites);
+	useEffect(load, []);
+	return (
+		<Group title="Websites Yuna may act on" note="Looking, reading and scrolling need no permission. Clicking, typing and attaching are asked once per website. Sending, posting, buying, deleting and uploading still ask every time.">
+			{sites.length === 0 && <Row id="perm-sites" label="No websites yet" hint="Yuna asks the first time she needs to click or type on one." />}
+			{sites.map((site) => (
+				<Row key={site.host} id={`site-${site.host}`} label={site.host} hint={site.capabilities.map((c) => SITE_WORDS[c] ?? c).join(', ')}>
+					<button className="h-btn is-small is-ghost" onClick={() => void api.forgetSite(site.host).then(load)} aria-label={`Forget permission for ${site.host}`}>
+						Forget
+					</button>
+					{!site.capabilities.includes('blocked') && (
+						<button className="h-btn is-small is-ghost" onClick={() => void api.blockSite(site.host).then(load)} aria-label={`Block ${site.host}`}>
+							Block
+						</button>
+					)}
+				</Row>
+			))}
+		</Group>
+	);
+}
+
 export function Permissions() {
 	const { settings, status, update } = useYuna();
 	const [data, setData] = useState<Diagnostics | null>(null);
@@ -413,11 +439,14 @@ export function Permissions() {
 				<Row id="perm-desktop" label="Desktop automation" hint="Open and switch apps, volume, media keys, typing into the app you’re in." status={<Pill tone={status.windows === 'ready' ? 'ok' : 'warn'}>{status.windows === 'ready' ? 'helper ready' : status.windows === 'starting' ? 'helper starting' : 'helper missing'}</Pill>}>
 					<Toggle label="Desktop automation" checked={settings.allowDesktop} onChange={(v) => void update({ allowDesktop: v })} />
 				</Row>
-				<Row id="perm-files" label="File access" hint="Find files and folders by name and open them. Yuna never reads file contents.">
+				<Row id="perm-files" label="File access" hint="Find files by name, open them, read documents aloud, and attach a file you choose to a website after you say yes.">
 					<Toggle label="File access" checked={settings.allowFiles} onChange={(v) => void update({ allowFiles: v })} />
 				</Row>
-				<Row id="perm-screen" label="Screen access" hint="Screenshots, and a look at the screen when you ask Yuna to find something (sent to Gemini).">
+				<Row id="perm-screen" label="Screen access" hint="Screenshots, reading what’s on screen, and watching a window while an indicator shows. It stays on this PC unless you switch Gemini on for it and agree each time.">
 					<Toggle label="Screen access" checked={settings.allowScreen} onChange={(v) => void update({ allowScreen: v })} />
+				</Row>
+				<Row id="perm-camera" label="Camera" hint="Only after you say yes each time, in a window that shows the picture. Nothing is saved until you say so.">
+					<Toggle label="Camera" checked={settings.allowCamera} onChange={(v) => void update({ allowCamera: v })} />
 				</Row>
 				<Row id="perm-capture" label="Hide Yuna from screenshots and recordings" hint="On by default. Turn it off to record a demo with the assistant visible.">
 					<Toggle label="Hide Yuna from screenshots and recordings" checked={settings.hideFromCapture} onChange={(v) => void update({ hideFromCapture: v })} />
@@ -443,6 +472,7 @@ export function Permissions() {
 					</div>
 				</div>
 			</Group>
+			<SiteGrants />
 			<Group title="Always asks first" note="These can’t be turned off. Yuna also never solves CAPTCHAs or sign-in challenges; she pauses and hands them to you.">
 				<div className="s-locked" id="set-perm-approval">
 					{['Submitting a form, placing an order or paying', 'Ticking a consent or declaration box', 'Anything after the details changed since you approved', 'Typing your details on a different site than the one you started on (refused)'].map((text) => (

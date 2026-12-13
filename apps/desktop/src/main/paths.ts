@@ -26,7 +26,7 @@ export function pathEnv(home: string, yunaData: string, env: NodeJS.ProcessEnv =
 }
 
 const CREDENTIAL_FOLDERS = ['.ssh', '.aws', '.azure', '.gnupg', '.kube', '.docker', '.config\\gcloud'];
-const DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'epub', 'pdf']);
+const DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'epub', 'pdf', 'docx', 'pptx', 'xlsx']);
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024; // the agent's WebSocket takes 16 MB; base64 adds a third
 
 function key(p: string): string {
@@ -59,12 +59,27 @@ export function protectedReason(path: string, env: PathEnv): string | null {
 	return null;
 }
 
+// Keys, password stores and settings secrets are never attached to a website, whoever asks.
+const SECRET_EXTENSIONS = new Set(['pem', 'key', 'pfx', 'p12', 'ppk', 'kdbx', 'kdb', 'env', 'keystore', 'jks', 'ovpn', 'rdp']);
+const SECRET_NAMES = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|\.npmrc|\.netrc|\.git-credentials|credentials(\.json)?|secrets?\.(json|ya?ml|txt))$/i;
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+/** Null when `path` (of `size` bytes) may be attached to a website after the owner's yes, else what to tell them. */
+export function checkUploadPath(path: string, size: number, env: PathEnv): string | null {
+	const reason = protectedReason(path, env);
+	if (reason) return `That file is protected: ${reason}.`;
+	const name = win32.basename(win32.normalize(path));
+	if (SECRET_NAMES.test(name) || SECRET_EXTENSIONS.has(win32.extname(name).slice(1).toLowerCase())) return 'That looks like a key or password file, so I never upload it.';
+	if (size > MAX_UPLOAD_BYTES) return 'That file is too large to upload (over 200 MB).';
+	return null;
+}
+
 /** Null when `path` (of `size` bytes) is a document Yuna may read aloud, else what to tell the user. */
 export function checkDocumentPath(path: string, size: number, env: PathEnv): string | null {
 	const reason = protectedReason(path, env);
 	if (reason) return `That file is protected: ${reason}.`;
 	const ext = win32.extname(path).slice(1).toLowerCase();
-	if (!DOCUMENT_EXTENSIONS.has(ext)) return "I can't read that kind of file aloud. I read EPUB, PDF, text and Markdown.";
+	if (!DOCUMENT_EXTENSIONS.has(ext)) return "I can't read that kind of file aloud. I read PDF, Word, PowerPoint, Excel, EPUB, text and Markdown.";
 	if (size > MAX_DOCUMENT_BYTES) return 'That file is too large to read (over 10 MB).';
 	return null;
 }

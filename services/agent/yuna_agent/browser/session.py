@@ -7,6 +7,7 @@ the low-level operations. Only the controller calls the mutating methods, and on
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import socket
@@ -20,6 +21,15 @@ from .cdp import CDPConnection, CDPDisconnected, CDPError
 
 log = logging.getLogger("yuna.browser")
 EXTRACT_JS = (Path(__file__).parent / "extract.js").read_text(encoding="utf-8")
+MAP_JS = EXTRACT_JS + "\n;" + (Path(__file__).parent / "pagemap.js").read_text(encoding="utf-8")
+# Keys Yuna can press on a page: name -> (key, code, Windows virtual key code, text it types).
+KEYS = {
+	"enter": ("Enter", "Enter", 13, "\r"), "tab": ("Tab", "Tab", 9, ""), "shift_tab": ("Tab", "Tab", 9, ""),
+	"escape": ("Escape", "Escape", 27, ""), "arrow_down": ("ArrowDown", "ArrowDown", 40, ""), "arrow_up": ("ArrowUp", "ArrowUp", 38, ""),
+	"arrow_left": ("ArrowLeft", "ArrowLeft", 37, ""), "arrow_right": ("ArrowRight", "ArrowRight", 39, ""),
+	"page_down": ("PageDown", "PageDown", 34, ""), "page_up": ("PageUp", "PageUp", 33, ""), "space": (" ", "Space", 32, " "),
+}
+AX_ROLES = {"button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "tab", "menuitem", "heading", "option"}
 
 
 class PageHidden(CDPError):
@@ -173,9 +183,73 @@ class BrowserSession:
 			user_edits=raw.get("user_edits", []),
 		)
 
+	async def current_url(self, target_id: str) -> str:
+		return str(await self.evaluate(target_id, "location.href", timeout=4) or "")
+
+	async def page_map(self, target_id: str) -> dict:
+		"""The semantic map of the page as it is now (pagemap.js)."""
+		raw = await self.evaluate(target_id, f"{MAP_JS}\n;window.__yunaMap()", timeout=10)
+		if not isinstance(raw, dict):
+			raise CDPError("page did not return a map")
+		return raw
+
+	async def shows(self, target_id: str, text: str) -> bool:
+		"""Whether the text is on the page outside editable boxes (so a draft still being typed doesn't count)."""
+		return bool(await self.evaluate(target_id, f"{MAP_JS}\n;window.__yunaShows({json.dumps(text)})", timeout=8))
+
+	async def feed(self, target_id: str) -> dict:
+		raw = await self.evaluate(target_id, f"{MAP_JS}\n;window.__yunaFeed()", timeout=8)
+		return raw if isinstance(raw, dict) else {}
+
+	async def accessibility(self, target_id: str) -> list[dict]:
+		"""Chrome's own accessibility tree (what a screen reader gets), trimmed to named controls and headings. It sees
+		into shadow roots and naming rules the DOM script can miss. Elements are addressed as "ax:<backend node id>"."""
+		session_id = await self._session(target_id)
+		result = await self.cdp.send("Accessibility.getFullAXTree", {}, session_id=session_id, timeout=10)
+		nodes = []
+		for node in result.get("nodes", []):
+			role = str(node.get("role", {}).get("value", ""))
+			name = str(node.get("name", {}).get("value", "") or "").strip()
+			backend = node.get("backendDOMNodeId")
+			if node.get("ignored") or role not in AX_ROLES or not name or backend is None:
+				continue
+			nodes.append({"id": f"ax:{backend}", "role": role, "name": name[:120]})
+			if len(nodes) >= 600:
+				break
+		return nodes
+
 	async def bounds(self, target_id: str, element_id: str) -> Rect | None:
+		if element_id.startswith("ax:"):
+			return await self._ax_bounds(target_id, int(element_id[3:]))
+		if element_id.startswith("point:"):
+			x, y = (float(part) for part in element_id[6:].split(","))
+			return Rect(x=x - 1, y=y - 1, width=2, height=2)
 		rect = await self._call(target_id, f"window.__yunaBounds({json.dumps(element_id)})")
 		return Rect(**rect) if isinstance(rect, dict) else None
+
+	async def _ax_bounds(self, target_id: str, backend_id: int) -> Rect | None:
+		session_id = await self._session(target_id)
+		try:
+			await self.cdp.send("DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_id}, session_id=session_id, timeout=4)
+			quads = (await self.cdp.send("DOM.getContentQuads", {"backendNodeId": backend_id}, session_id=session_id, timeout=4)).get("quads") or []
+		except CDPError:
+			return None
+		if not quads:
+			return None
+		xs, ys = quads[0][0::2], quads[0][1::2]
+		return Rect(x=min(xs), y=min(ys), width=max(xs) - min(xs), height=max(ys) - min(ys))
+
+	async def _object_id(self, target_id: str, element_id: str) -> str:
+		session_id = await self._session(target_id)
+		result = await self.cdp.send(
+			"Runtime.evaluate",
+			{"expression": f"{MAP_JS}\n;window.__yunaElement({json.dumps(element_id)})", "returnByValue": False},
+			session_id=session_id,
+		)
+		object_id = result.get("result", {}).get("objectId")
+		if not object_id:
+			raise CDPError("that control is no longer on the page")
+		return object_id
 
 	async def find(self, target_id: str, query: str) -> dict | None:
 		found = await self._call(target_id, f"window.__yunaFind({json.dumps(query)})")
@@ -262,6 +336,94 @@ class BrowserSession:
 			)
 		finally:
 			await self._acting(target_id, False)
+
+	async def type_into(self, target_id: str, element_id: str, value: str, replace: bool = True) -> None:
+		"""Type into any editor a person could type in (input, textarea, contenteditable), with real input events. Password
+		fields are refused: credentials are typed by the user, never by Yuna."""
+		session_id = await self._session(target_id)
+		await self._acting(target_id, True)
+		try:
+			if element_id.startswith("ax:"):
+				await self.cdp.send("DOM.focus", {"backendNodeId": int(element_id[3:])}, session_id=session_id)
+			else:
+				await self._call(
+					target_id,
+					f"""(() => {{ const e = window.__yunaElement({json.dumps(element_id)}); if (!e) throw new Error('field gone');
+					if ((e.getAttribute('type') || '').toLowerCase() === 'password') throw new Error('password field');
+					e.scrollIntoView({{block: 'center', behavior: 'instant'}}); e.focus();
+					if ({json.dumps(replace)}) {{
+						if (e.isContentEditable) {{ const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('delete'); }}
+						else if ('value' in e) {{ const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set; set.call(e, ''); e.dispatchEvent(new Event('input', {{bubbles: true}})); }}
+					}} }})()""",
+				)
+			await self.cdp.send("Input.insertText", {"text": value}, session_id=session_id)
+		finally:
+			await self._acting(target_id, False)
+
+	async def read_text(self, target_id: str, element_id: str) -> str:
+		"""What an editor currently holds, as the page shows it (never a password)."""
+		value = await self._call(
+			target_id,
+			f"""(() => {{ const e = window.__yunaElement({json.dumps(element_id)}); if (!e) return null;
+			if ((e.getAttribute('type') || '').toLowerCase() === 'password') return '';
+			return e.isContentEditable ? e.innerText : ('value' in e ? e.value : e.innerText); }})()""",
+		)
+		if value is None:
+			raise CDPError("field is no longer on the page")
+		return str(value)
+
+	async def press_key(self, target_id: str, key: str) -> None:
+		name, code, virtual, text = KEYS[key]
+		session_id = await self._session(target_id)
+		event = {"key": name, "code": code, "windowsVirtualKeyCode": virtual, "nativeVirtualKeyCode": virtual, "modifiers": 8 if key == "shift_tab" else 0}
+		await self._acting(target_id, True)
+		try:
+			down = {"type": "keyDown", "text": text, **event} if text else {"type": "rawKeyDown", **event}
+			await self.cdp.send("Input.dispatchKeyEvent", down, session_id=session_id, timeout=5)
+			await self.cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", **event}, session_id=session_id, timeout=5)
+		finally:
+			try:
+				await self._acting(target_id, False)
+			except (CDPError, asyncio.TimeoutError):
+				pass  # the key navigated away
+
+	async def scroll_element(self, target_id: str, element_id: str, screens: int) -> None:
+		"""Move a scrolling container (or the page) by whole screens of that container: how feeds advance."""
+		await self._call(
+			target_id,
+			f"""(() => {{ const e = {json.dumps(element_id)} ? window.__yunaElement({json.dumps(element_id)}) : null;
+			const box = e || document.scrollingElement; box.scrollBy({{top: box.clientHeight * {int(screens)}, behavior: 'smooth'}}); }})()""",
+		)
+
+	async def set_files(self, target_id: str, element_id: str, paths: list[str]) -> None:
+		"""Attach local files to a file input, as the file picker would. The paths are on the PC running the browser."""
+		object_id = await self._object_id(target_id, element_id)
+		session_id = await self._session(target_id)
+		await self.cdp.send("DOM.setFileInputFiles", {"files": paths, "objectId": object_id}, session_id=session_id, timeout=15)
+
+	async def navigate(self, target_id: str, url: str) -> None:
+		session_id = await self._session(target_id)
+		await self.cdp.send("Page.navigate", {"url": url}, session_id=session_id)
+
+	async def go_back(self, target_id: str) -> bool:
+		session_id = await self._session(target_id)
+		history = await self.cdp.send("Page.getNavigationHistory", {}, session_id=session_id)
+		index = history.get("currentIndex", 0)
+		if index <= 0:
+			return False
+		await self.cdp.send("Page.navigateToHistoryEntry", {"entryId": history["entries"][index - 1]["id"]}, session_id=session_id)
+		return True
+
+	async def capture(self, target_id: str, full_page: bool = False) -> bytes:
+		"""A PNG of what the tab shows, or of the whole page from top to bottom (bounded height)."""
+		session_id = await self._session(target_id)
+		params: dict = {"format": "png"}
+		if full_page:
+			metrics = await self.cdp.send("Page.getLayoutMetrics", {}, session_id=session_id)
+			size = metrics.get("cssContentSize") or metrics.get("contentSize") or {}
+			params.update(captureBeyondViewport=True, clip={"x": 0, "y": 0, "width": size.get("width", 1280), "height": min(size.get("height", 720), 12000), "scale": 1})
+		result = await self.cdp.send("Page.captureScreenshot", params, session_id=session_id, timeout=30)
+		return base64.b64decode(result.get("data", ""))
 
 	async def is_visible(self, target_id: str) -> bool:
 		"""False when the tab isn't showing: window minimised, or another tab in front. Chrome renders no frames for

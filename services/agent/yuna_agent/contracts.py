@@ -179,7 +179,7 @@ class Question(BaseModel):
 
 class Task(BaseModel):
 	task_id: str = Field(default_factory=lambda: new_id("task"))
-	kind: Literal["form_fill", "guide", "answer", "research", "workflow"]
+	kind: Literal["form_fill", "guide", "answer", "research", "workflow", "browse", "publish", "sign_in"]
 	goal: str
 	target_id: str | None = None
 	target_url: str = ""
@@ -207,6 +207,9 @@ class ActionKind(str, Enum):
 	click = "click"
 	submit = "submit"
 	navigate = "navigate"
+	scroll = "scroll"
+	key = "key"  # one key press sent to the page
+	upload = "upload"  # attach a local file to a file input
 
 
 class Action(BaseModel):
@@ -218,8 +221,9 @@ class Action(BaseModel):
 	target_id: str
 	element_id: str
 	value: str | None = None
-	# "type" sends real keystrokes; "set" assigns the value (date/time inputs ignore typed text).
-	input_method: Literal["type", "set"] = "type"
+	# "type" sends real keystrokes; "set" assigns the value (date/time inputs ignore typed text); "rich" types into any
+	# focusable editor, including contenteditable post composers.
+	input_method: Literal["type", "set", "rich"] = "type"
 	discloses_profile_data: bool = False
 	consequential: bool = False
 	approval_id: str | None = None

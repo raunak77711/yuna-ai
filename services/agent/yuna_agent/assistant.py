@@ -25,9 +25,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote_plus
 
-from . import intents
+from . import intents, routes
 from .contracts import EventType
+from .feed import FeedSkill
+from .screen import ScreenSkill
+from .web import SITE_NAMES, SITE_URLS, Refused, WebSkill, site_url
 from .browse import BrowseSkill
 from .files import FileSkill
 from .reminders import ReminderSkill
@@ -58,7 +62,11 @@ FILE_KINDS = {
 	"photo": ["jpg", "jpeg", "png", "heic", "webp"], "image": ["jpg", "jpeg", "png", "webp", "gif"], "video": ["mp4", "mov", "mkv", "avi"],
 	"song": ["mp3", "m4a", "flac", "wav"], "code": ["py", "ts", "tsx", "js", "cs", "java", "go", "rs"],
 }
-WEBSITES = {"news": "https://news.google.com/?hl=en-NP&gl=NP&ceid=NP:en", "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "github": "https://github.com"}
+# Said on their own while Yuna is scrolling, these don't end the scroll; any other request does.
+SCROLL_SAFE = {
+	"feed_control", "keep_scrolling", "describe_video", "describe_page", "describe_screen", "set_volume", "media_control",
+	"where_am_i", "list_elements", "take_screenshot", "hide_yuna",
+}
 RISKY_BUTTON = re.compile(r"\b(send|delete|remove|buy|pay|purchase|order|checkout|submit|post|publish|transfer|unsubscribe|uninstall)\b", re.I)
 
 
@@ -94,6 +102,7 @@ class Context:
 	last_files: list[dict] = field(default_factory=list)
 	last_music: dict = field(default_factory=dict)  # query, results, index, title
 	last_app: str = ""
+	last_list: str = ""  # "files" or "page": what "open the second one" refers to
 	foreground: dict = field(default_factory=dict)  # the window the user was in when Yuna opened
 	language: str = "en"
 
@@ -114,6 +123,9 @@ class Assistant:
 		self._apps: list[dict] = []
 		self._apps_at = 0.0
 		self.browse = BrowseSkill(self)
+		self.web = WebSkill(self)
+		self.feed = FeedSkill(self)
+		self.screen = ScreenSkill(self)
 		self.writing = WritingSkill(self)
 		self.shopping = ShoppingSkill(self)
 		self.files = FileSkill(self)
@@ -122,11 +134,12 @@ class Assistant:
 
 	# ------------------------------------------------------------------ speaking
 
-	def say(self, text: str, kind: str = "result") -> None:
+	def say(self, text: str, kind: str = "result", private: bool = False) -> None:
 		"""Captioned and spoken: by Gemini Live when a voice session is open (it rephrases in the user's language),
-		otherwise by the shell's local voice."""
-		self.context.history.append(("yuna", text))
-		self.bus.emit(EventType.say, {"text": text, "kind": kind}, source="assistant")
+		otherwise by the shell's local voice. `private` words (read from a page or the screen) are spoken by the shell
+		only: they are never relayed to a cloud voice, and are kept out of the planner's conversation history."""
+		self.context.history.append(("yuna", "(read something from the screen aloud)" if private else text))
+		self.bus.emit(EventType.say, {"text": text, "kind": kind, **({"private": True} if private else {})}, source="assistant")
 
 	@contextlib.asynccontextmanager
 	async def busy(self, label: str):
@@ -147,7 +160,10 @@ class Assistant:
 			task.cancel()
 		self._lanes.clear()
 		reading = self.browse.reader.stop()  # "stop" also ends reading aloud (the position is kept)
-		return bool(running) or reading
+		scrolling = self.feed.halt()
+		self.screen.halt()  # and screen watching and the camera
+		self.web.choices = []
+		return bool(running) or reading or scrolling
 
 	def _start_in_lane(self, lane: str, coroutine: Awaitable) -> asyncio.Task:
 		previous = self._lanes.get(lane)
@@ -196,13 +212,15 @@ class Assistant:
 			return {"ok": False, "detail": f"missing {', '.join(missing)}"}
 		generation = self.generation
 		log.info("tool %s", name)
+		if name not in SCROLL_SAFE:
+			self.feed.halt()  # a different request replaces the scrolling
 
 		async def execute() -> dict:
 			try:
 				result = await tool.handler(**args)
 			except asyncio.CancelledError:
 				raise
-			except (DesktopUnavailable, DesktopError, BrowserUnavailable) as error:
+			except (DesktopUnavailable, DesktopError, BrowserUnavailable, Refused) as error:
 				result = {"ok": False, "detail": str(error), "say": str(error)}  # an honest reason, always said
 			except Exception as error:  # a tool bug must never take the assistant down
 				log.exception("tool %s failed", name)
@@ -211,7 +229,7 @@ class Assistant:
 			if generation != self.generation:
 				return {"ok": False, "detail": "cancelled"}
 			if announce and result.get("say"):
-				self.say(result["say"], "result" if result.get("ok") else "error")
+				self.say(result["say"], "result" if result.get("ok") else "error", private=bool(result.get("private")))
 			return result
 
 		if tool.slow:
@@ -314,6 +332,8 @@ class Assistant:
 		r = self.reminders
 		shop = self.shopping
 		f = self.files
+		web = self.web
+		page = {"permission": "change", "slow": True}
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
@@ -324,8 +344,8 @@ class Assistant:
 			Tool("open_folder", "Open a standard folder in File Explorer.", {"folder": Param(S, "folder", enum=["downloads", "documents", "desktop", "pictures", "music", "videos", "home"])}, self.open_folder),
 			Tool("find_files", "Find the user's files by name words and/or kind, newest first.", {"query": Param(S, "words in the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=list(FILE_KINDS)), "folders": Param(B, "look for folders (projects) instead of files", required=False)}, self.find_files, lane="files"),
 			Tool("open_found", "Open one of the files or folders from the last find_files result (1 = first).", {"number": Param(N, "1-based position in the last results"), "with_app": Param(S, "'vscode' to open a folder/project in VS Code", required=False)}, self.open_found),
-			Tool("open_website", "Open a website in the user's default browser: a URL, or a known site (news, youtube, gmail, github).", {"site": Param(S, "URL or site name")}, self.open_website),
-			Tool("take_screenshot", "Save a screenshot of the screen to Pictures\\Screenshots.", {}, self.take_screenshot),
+			Tool("open_website", "Open a website in the Yuna browser: a URL, or a known site (news, youtube, gmail, github, linkedin…).", {"site": Param(S, "URL or site name")}, self.open_website, lane="browser"),
+			Tool("take_screenshot", "Save a picture to Pictures\\Screenshots: the screen, one window, the web page, the whole web page, or a region to crop.", {"target": Param(S, "what to capture", required=False, enum=["screen", "window", "page", "full_page", "region"])}, self.screen.screenshot),
 			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing", permission="change"),
 			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing", permission="change"),
 			Tool("read_selection", "Read the text the user has selected (to summarise, translate or answer about it).", {}, self.read_selection),
@@ -342,12 +362,36 @@ class Assistant:
 			Tool("close_tab", "Close a Yuna-browser tab: 'this' for the current one, a number, or title words.", {"which": Param(S, "'this', a number, or title words", required=False)}, b.close_tab),
 			Tool("scroll_page", "Scroll the current Yuna-browser page.", {"direction": Param(S, "direction", enum=["down", "up", "top", "bottom"])}, b.scroll_page),
 			Tool("find_on_page", "Find and highlight text on the current page.", {"text": Param(S, "text to find")}, b.find_on_page),
-			Tool("describe_page", "Say what's on the current page: title, sections, buttons and fields.", {}, b.describe_page),
+			Tool("describe_page", "Say what's on the current page: title, sections, buttons and fields.", {}, web.overview),
+			# ---- operating any page (web.py): what's on it, then acting on it by number or name
+			Tool("list_content", "Read out the videos, results, posts or articles on the current page, numbered in page order. more=true reads the next ones.", {"more": Param(B, "true to continue from where the last list ended", required=False)}, web.list_content, slow=True),
+			Tool("item_details", "Tell more about one numbered item from the list (title, creator, details).", {"number": Param(N, "1-based position; -1 for the last")}, web.item_details),
+			Tool("open_item", "Open a numbered item from the last list on the page (or the last found file).", {"number": Param(N, "1-based position; -1 for the last", required=False)}, self.open_item, lane="page", **page),
+			Tool("describe_video", "Say what the video in view is about and who made it, from the page's own text.", {"question": Param(S, "the user's question", required=False)}, web.describe_video, slow=True),
+			Tool("go_back", "Go back to the previous page in the Yuna browser.", {}, web.go_back, lane="page"),
+			Tool("click_element", "Click a button, link or control on the current page, by its name as the user said it. Anything that sends, posts, buys or deletes is shown for approval first.", {"name": Param(S, "what to click, e.g. 'sign in' or 'the download button'")}, web.click_element, lane="page", **page),
+			Tool("type_into", "Type the user's words into a box on the current page. Never a password; never sends.", {"text": Param(S, "exactly what to type"), "field": Param(S, "which box, e.g. 'search' or 'comment'", required=False), "submit": Param(B, "true to press Enter in a search box", required=False)}, web.type_into, lane="page", **page),
+			Tool("search_here", "Search the current website using its own search box.", {"query": Param(S, "what to search for")}, web.search_here, lane="page", **page),
+			Tool("search_youtube", "Search YouTube in the Yuna browser and read out the results.", {"query": Param(S, "what to search for")}, self.search_youtube, slow=True),
+			Tool("press_key", "Press a key on the page to move around or activate.", {"key": Param(S, "key", enum=["enter", "tab", "shift_tab", "escape", "space", "arrow_down", "arrow_up", "arrow_left", "arrow_right", "page_down", "page_up"])}, web.press_key, lane="page", **page),
+			Tool("list_elements", "List the page's buttons, links, headings or fields.", {"kind": Param(S, "which", enum=["buttons", "links", "headings", "fields"])}, web.list_elements),
+			Tool("where_am_i", "Say which page is open and what has the focus.", {}, web.where_am_i),
+			Tool("keep_scrolling", "Keep moving through a short-video feed (Shorts, TikTok) or a long page until told to stop. Never likes, follows or comments.", {}, self.feed.start),
+			Tool("feed_control", "Steer the scrolling: pause, resume, faster, slower, next, previous or stop.", {"action": Param(S, "action", enum=["start", "pause", "resume", "faster", "slower", "next", "previous", "stop"])}, self.feed.control),
+			Tool("sign_in", "Help the user sign in: open the sign-in page and wait while they type their own password.", {"site": Param(S, "website, if not the current one", required=False)}, web.sign_in, slow=True, permission="change"),
+			Tool("publish_post", "Publish a post on LinkedIn, X or the open page. Shows the exact text and waits for a yes before pressing Post.", {"text": Param(S, "the exact post text; empty publishes the last draft", required=False), "platform": Param(S, "where", required=False, enum=["linkedin", "x"])}, web.publish_post, slow=True, permission="destructive"),
+			Tool("upload_file", "Attach one of the user's files to the upload control on the current page, after a yes that names the file and website. Does not submit.", {"query": Param(S, "words from the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=["photo", "pdf", "document", "presentation", "spreadsheet", "video", "screenshot", "invoice", "image"]), "number": Param(N, "1-based position in the last found files", required=False), "field": Param(S, "which upload box", required=False)}, web.upload_file, slow=True, permission="destructive"),
+			Tool("forget_site", "Remove Yuna's saved permission to act on a website.", {"site": Param(S, "website")}, web.forget_site, permission="change", audit_values=("site",)),
+			Tool("list_sites", "Say which websites Yuna is allowed to act on.", {}, web.list_sites),
+			# ---- seeing the screen, and the camera (screen.py)
+			Tool("describe_screen", "Say what's on the screen or answer a question about it (an error, what to do next).", {"question": Param(S, "the user's question", required=False)}, self.screen.describe, slow=True),
+			Tool("screen_share", "Live screen mode with a visible indicator: start, pause, resume or stop watching a window.", {"action": Param(S, "action", enum=["start", "pause", "resume", "stop"]), "target": Param(S, "app or window name, when starting", required=False)}, self.screen.share, audit_values=("action",)),
+			Tool("camera", "The webcam: open (asks first), capture a photo, retake, save it, or close.", {"action": Param(S, "action", enum=["open", "capture", "retake", "save", "close"])}, self.screen.camera, slow=True, lane="camera", permission="destructive", audit_values=("action",)),
 			Tool("read_page", "Read the current page's main article aloud (menus and ads removed).", {}, b.read_page, lane="reading"),
 			Tool("summarize_page", "Summarise the current page in a few sentences.", {}, b.summarize_page),
 			Tool("ask_page", "Answer a question about the current page from its text.", {"question": Param(S, "the question")}, b.ask_page),
 			Tool("read_wikipedia", "Open a Wikipedia article and read it aloud section by section, or just say its summary.", {"topic": Param(S, "article topic"), "summary": Param(B, "true for a short summary only", required=False)}, b.read_wikipedia, lane="reading"),
-			Tool("read_book", "Find one of the user's books or documents (EPUB, PDF, TXT, Markdown) by name and read it aloud from where they left off.", {"query": Param(S, "words from the file name")}, b.read_book, lane="reading"),
+			Tool("read_book", "Find one of the user's books or documents (PDF, Word, PowerPoint, Excel, EPUB, TXT, Markdown) by name and read it aloud from where they left off.", {"query": Param(S, "words from the file name")}, b.read_book, lane="reading"),
 			Tool("reading_control", "Control reading aloud: pause, resume (continue reading, also a book read before), skip a paragraph, go back, next chapter, stop, or say where we are.", {"action": Param(S, "action", enum=["pause", "resume", "skip", "back", "next_chapter", "stop", "where"])}, b.reading_control),
 			Tool("ask_reading", "Answer a question about the article, chapter or book being read (or just read).", {"question": Param(S, "the question")}, b.ask_reading),
 			Tool("write_email", "Draft an email from the user's request and open it ready to send (Gmail in the Yuna browser, or the default mail app). Never sends.", {"request": Param(S, "what the email should say, in the user's words"), "to": Param(S, "email addresses the user said", required=False), "subject": Param(S, "subject if the user gave one", required=False), "via": Param(S, "where to open it", required=False, enum=["gmail", "mail_app"])}, w.write_email, lane="writing", permission="change"),
@@ -403,12 +447,18 @@ class Assistant:
 		return scored[0][2] if scored else None
 
 	async def open_app(self, name: str) -> dict:
-		if intents.clean(name) in ("youtube", "युट्युब"):
-			return await self.open_website("youtube")
+		wanted = intents.clean(name)
+		if wanted in ("browser", "the browser", "yuna browser", "the yuna browser", "ब्राउजर"):
+			await self.desktop.call("browser.open", timeout=20)
+			return {"ok": True, "say": "The Yuna browser is open."}
+		if SITE_NAMES.get(wanted, wanted) in SITE_URLS:
+			return await self.open_website(wanted)  # websites open in Yuna's browser, never the default one
 		folder = KNOWN_FOLDERS.get(intents.clean(name))
 		if folder:
 			return await self.open_folder(folder)
 		app = await self.find_app(name)
+		if app is None and re.match(r"^[\w-]+(\.[\w-]+)+$", wanted):
+			return await self.open_website(wanted)
 		if app is None:
 			return {"ok": False, "say": f"I couldn't find an app called {name} on this computer."}
 		async with self.busy(f"Opening {app['name']}"):
@@ -561,6 +611,7 @@ class Assistant:
 			result = await self.desktop.call("files.find", timeout=15, query=query, extensions=extensions, limit=6, folders=bool(folders))
 		files = result.get("files", [])
 		self.context.last_files = files
+		self.context.last_list = "files"
 		if not files:
 			return {"ok": True, "say": f"I didn't find any {kind or 'file'}{' matching ' + query if query else ''} in your folders.", "files": []}
 		first = files[0]
@@ -582,18 +633,20 @@ class Assistant:
 		return {"ok": True, "say": f"Opened {item['name']}.", "kind": result.get("kind")}
 
 	async def open_website(self, site: str) -> dict:
-		key = intents.clean(site)
-		url = WEBSITES.get(key) or (site if re.match(r"^https?://", site) else None)
-		if url is None and re.match(r"^[\w-]+(\.[\w-]+)+(/.*)?$", site.strip()):
-			url = "https://" + site.strip()
-		if url is None:
-			url = f"https://www.google.com/search?q={site.replace(' ', '+')}"
-		await self.desktop.call("open.uri", uri=url)
-		return {"ok": True, "say": f"Opened {key if key in WEBSITES else url.split('/')[2]} in your browser."}
+		"""Always the Yuna browser: its own profile, started by Yuna, so it can be read and operated afterwards."""
+		url = site_url(site) or f"https://www.google.com/search?q={quote_plus(site.strip())}"
+		return await self.browse.browse(url)
 
-	async def take_screenshot(self) -> dict:
-		result = await self.desktop.call("screenshot")
-		return {"ok": True, "say": "Screenshot saved to Pictures, Screenshots.", "path": result.get("path")}
+	async def search_youtube(self, query: str) -> dict:
+		opened = await self.browse.browse(f"https://www.youtube.com/results?search_query={quote_plus(query)}")
+		if not opened.get("ok"):
+			return opened
+		return await self.web.list_content()
+
+	async def open_item(self, number: float = 0) -> dict:
+		if self.context.last_list == "files" and self.context.last_files and not self.web.choices:
+			return await self.open_found(int(number) or 1)
+		return await self.web.open_item(number)
 
 	# ---- text
 
@@ -729,7 +782,7 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	# media
 	(re.compile(r"^(that'?s not it|not that( one)?|wrong song|another one|play (a )?different (one|song))\b|(त्यो|tyo) (होइन|हैन|hoina|haina).*(अर्को|अर्कै|arko|arkai)"), lambda m: ("_alternative_song", {})),
 	(re.compile(r"^(next|skip)( song| track| one| video)?$|^(play )?(the )?next (song|track|video)\b|(अर्को|arko) (गीत|गाना|song|gana|geet)|skip गर"), lambda m: ("media_control", {"action": "next"})),
-	(re.compile(r"^(previous|go back)( song| track)?$|^(play )?(the )?previous (song|track)\b|अघिल्लो (गीत|गाना)"), lambda m: ("media_control", {"action": "previous"})),
+	(re.compile(r"^previous( song| track)?$|^go back (a )?(song|track)$|^(play )?(the )?previous (song|track)\b|अघिल्लो (गीत|गाना)"), lambda m: ("media_control", {"action": "previous"})),
 	(re.compile(r"^(pause|stop)( the| this)? (music|song|video|playback)\b|^pause( it)?$|(गीत|गाना|music|song|भिडियो).*(रोक|pause|पज|बन्द)"), lambda m: ("media_control", {"action": "pause"})),
 	(re.compile(r"^(resume|unpause|continue)( the)? (music|song|video|playback)\b|^(play|resume) (it )?again$|^resume$|(गीत|गाना|music).*(फेरि|चलाऊ|resume)"), lambda m: ("media_control", {"action": "resume"})),
 	(re.compile(r"^play (?P<q>(?!it\b|again\b|the next\b|next\b|previous\b).+?)(?: on youtube| in youtube)?$"), lambda m: ("play_music", {"query": m.group("q")})),
@@ -740,7 +793,7 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(what does wikipedia say about|wikipedia summary (of|for)|summari[sz]e the wikipedia (page|article) (on|about|for)) (?P<t>.+)$"), lambda m: ("read_wikipedia", {"topic": m.group("t"), "summary": True})),
 	(re.compile(r"^(summari[sz]e|give me a summary of) (this|the) (page|article)$|^what('s| is) this (page|article) about$"), lambda m: ("summarize_page", {})),
 	(re.compile(r"^(continue|keep|resume) reading\b|^read on$|^continue (my|the) book$"), lambda m: ("reading_control", {"action": "resume"})),
-	(re.compile(r"^(read|open and read|start reading) (me )?(my |the )?(book|document|pdf|epub|file|novel|text file) (called |named |titled )?(?P<q>.+)$"), lambda m: ("read_book", {"query": m.group("q")})),
+	(re.compile(r"^(read|open and read|start reading) (me )?(my |the )?(book|document|pdf|epub|file|novel|text file|word document|spreadsheet|presentation|slides) (called |named |titled )?(?P<q>.+)$"), lambda m: ("read_book", {"query": m.group("q")})),
 	(re.compile(r"^(close|shut) (this|that|the current|the) tab$"), lambda m: ("close_tab", {"which": "this"})),
 	(re.compile(r"^close the (?P<w>.+?) tab$"), lambda m: ("close_tab", {"which": m.group("w")})),
 	(re.compile(r"^scroll (?P<d>down|up)( a bit| more)?$|^(scroll|go|jump) to the (?P<d2>top|bottom)( of the page)?$"), lambda m: ("scroll_page", {"direction": m.group("d") or m.group("d2")})),
@@ -786,15 +839,33 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 COMPOUND = re.compile(r"\b(and then|then)\b| अनि | ani | kholera |खोलेर|kholera|र (?=\S+ (बजाऊ|खोल|गर))", re.I)
 
 
+# Commands that carry the user's own words (to post, type or search for). Those words are never read as commands.
+OWN_WORDS = ("publish_post", "type_into", "search_youtube", "search_here")
+
+
+def carries_own_words(text: str) -> bool:
+	routed = route_locally(text)
+	return routed is not None and routed[0] in OWN_WORDS
+
+
 def route_locally(text: str) -> tuple[str, dict] | None:
 	"""Instant, model-free understanding of common single commands in English, Nepali and mixed speech. Compound
 	requests ("open VS Code and run the project") go to the planner, which can sequence steps."""
-	cleaned = intents.clean(intents.strip_wake(text))
-	if COMPOUND.search(f" {cleaned} "):
+	original = intents.strip_wake(text).strip()
+	cleaned = intents.clean(original)
+	# Words to be typed or posted are one piece, however many "and then"s they contain, and are never trimmed.
+	verbatim = bool(re.match(r"^(please\s+)?(post|publish|type)\b", cleaned))
+	if not verbatim and COMPOUND.search(f" {cleaned} "):
 		return None
 	cleaned = re.sub(r"^(please|can you|could you|yuna|ok|okay|hey)\s+", "", cleaned)
-	cleaned = re.sub(r"\s+(please|na|न|है|hai|for me)$", "", cleaned)
+	if not verbatim:
+		cleaned = re.sub(r"\s+(please|na|न|है|hai|for me)$", "", cleaned)
 	cleaned = re.sub(r"^(अलि|ali|a bit|a little)\s+", "", cleaned)
+	for pattern, build in routes.PATTERNS:
+		match = pattern.search(cleaned)
+		if match:
+			name, args = build(match)
+			return name, routes.restore_case(args, original, match)
 	for pattern, build in PATTERNS:
 		match = pattern.search(cleaned)
 		if match:

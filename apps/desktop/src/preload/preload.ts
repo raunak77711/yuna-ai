@@ -45,6 +45,11 @@ const api = {
 	orbReady: () => ipcRenderer.send('yuna:orb:ready'),
 	orbClick: () => ipcRenderer.send('yuna:orb:click'),
 	orbDrag: (phase: 'start' | 'move' | 'end', x: number, y: number) => ipcRenderer.send('yuna:orb:drag', phase, x, y),
+	// camera, picture preview and watching-indicator windows (main checks which window is asking)
+	mediaReady: () => ipcRenderer.send('yuna:media:ready'),
+	mediaReply: (id: number, ok: boolean, detail = '') => ipcRenderer.send('yuna:media:reply', id, ok, detail),
+	mediaButton: (button: 'close' | 'folder' | 'pause' | 'resume' | 'stop') => ipcRenderer.send('yuna:media:button', button),
+	mediaSave: (png: ArrayBuffer, choose: boolean) => ipcRenderer.invoke('yuna:media:save', png, choose),
 	// reading aloud: the agent saves the position; the capsule reports what it finished
 	readingProgress: (docId: string, index: number, state: 'spoken' | 'interrupted') => ipcRenderer.invoke('yuna:command', { type: 'reading_progress', doc_id: docId, index, state }),
 	on: {
@@ -68,6 +73,7 @@ const api = {
 		orb: (listener: Listener) => subscribe('yuna:orb', listener),
 		orbLeave: (listener: Listener) => subscribe('yuna:orb-leave', listener),
 		speechStop: (listener: Listener) => subscribe('yuna:speech-stop', listener),
+		media: (listener: Listener) => subscribe('yuna:media', listener),
 	},
 };
 

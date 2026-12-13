@@ -40,3 +40,7 @@ Start with `powershell -ExecutionPolicy Bypass -File scripts/doctor.ps1` (from t
 | A file was "deleted permanently" instead of recycled | Windows can't recycle items larger than the Recycle Bin's limit, or on a drive where recycling is off. Windows asks in its own warning first; Yuna then says plainly that it can't be restored. |
 | Overlay ring is off target | Report the `highlight …` lines from `yuna.log` along with the display scale. The mapping was verified at 125 % on one display; other setups are unverified. |
 | Leftover `find.exe` using CPU (seen 12-05) | A Git Bash `find / … playwright/index.mjs` from an earlier tooling session was still running. It's unrelated to Yuna; end it in Task Manager. |
+
+## Docker says "additional privileges requested: pass --allow=fs.read=..."
+
+The terminal reported the folder with a lower-case drive letter (`c:\...`), which Docker's builder treats as a different place. `scripts/deploy.ps1` corrects it. When running `docker compose build` by hand, first `cd` to the folder written with an upper-case letter (`C:\...`).

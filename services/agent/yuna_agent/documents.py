@@ -1,4 +1,5 @@
-"""Readable documents: an article from a web page, a Wikipedia article, or a local book (TXT, Markdown, EPUB, PDF).
+"""Readable documents: an article from a web page, a Wikipedia article, or a local file (TXT, Markdown, EPUB, PDF,
+Word, PowerPoint, Excel).
 
 Everything becomes `Document(title, chapters=[Chapter(title, paragraphs)])`. Only text that was really extracted is
 kept; a PDF with no text layer (a scan) is reported as such, never guessed. Parsing runs in the agent; the file bytes
@@ -13,10 +14,12 @@ import posixpath
 import re
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from xml.etree import ElementTree
 
-MAX_UNPACKED = 60 * 1024 * 1024  # an EPUB whose contents add up to more than this is refused unread (zip bombs)
+MAX_UNPACKED = 60 * 1024 * 1024  # an EPUB or Office file whose contents add up to more is refused unread (zip bombs)
+MAX_ROWS = 2000  # per worksheet: more than anyone will listen to
 MAX_PARAGRAPH = 1200  # a very long paragraph is split at sentence ends so speech and progress stay granular
 
 
@@ -176,8 +179,8 @@ def html_blocks(markup: str) -> list[tuple[str, str]]:
 
 
 def _safe_xml(raw: bytes) -> ElementTree.Element:
-	"""EPUB metadata is untrusted XML. Entity and DOCTYPE declarations (entity expansion, external entities) are refused
-	outright: a real EPUB's container and package files don't need them."""
+	"""EPUB and Office files hold untrusted XML. Entity and DOCTYPE declarations (entity expansion, external entities) are
+	refused outright: real files don't need them."""
 	if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
 		raise ElementTree.ParseError("declarations are not allowed")
 	return ElementTree.fromstring(raw)
@@ -225,6 +228,166 @@ def _epub(name: str, data: bytes) -> tuple[str, list[Chapter]]:
 	return title.strip(), chapters
 
 
+# ---------------------------------------------------------------- Word, PowerPoint, Excel (zipped XML; no extra library)
+
+
+def _office(data: bytes, kind: str) -> zipfile.ZipFile:
+	try:
+		archive = zipfile.ZipFile(io.BytesIO(data))
+	except zipfile.BadZipFile as error:
+		# A password-protected Office file is not a zip at all.
+		raise DocumentError(f"That {kind} file is damaged or password-protected, so I couldn't open it.") from error
+	if sum(info.file_size for info in archive.infolist()) > MAX_UNPACKED:
+		raise DocumentError(f"That {kind} file is too large to read.")
+	return archive
+
+
+def _part(archive: zipfile.ZipFile, path: str) -> ElementTree.Element | None:
+	try:
+		return _safe_xml(archive.read(path))
+	except KeyError:
+		return None
+
+
+def _tag(element: ElementTree.Element) -> str:
+	return element.tag.rsplit("}", 1)[-1]
+
+
+def _attr(element: ElementTree.Element, name: str) -> str:
+	return next((value for key, value in element.attrib.items() if key.rsplit("}", 1)[-1] == name), "")
+
+
+def _run_text(paragraph: ElementTree.Element) -> str:
+	pieces = []
+	for element in paragraph.iter():
+		if _tag(element) == "t" and element.text:
+			pieces.append(element.text)
+		elif _tag(element) in ("tab", "br"):
+			pieces.append(" ")
+	return re.sub(r"\s+", " ", "".join(pieces)).strip()
+
+
+def _linked(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
+	"""Relationship id -> path inside the archive, for `part`."""
+	folder, name = posixpath.split(part)
+	rels = _part(archive, posixpath.join(folder, "_rels", f"{name}.rels"))
+	if rels is None:
+		return {}
+	out = {}
+	for relation in rels:
+		target = relation.get("Target", "")
+		out[relation.get("Id", "")] = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
+	return out
+
+
+def _docx(name: str, data: bytes) -> list[Chapter]:
+	body = _part(_office(data, "Word"), "word/document.xml")
+	if body is None:
+		raise DocumentError("That Word file looks damaged, so I couldn't open it.")
+	chapters = [Chapter(name)]
+	for paragraph in (element for element in body.iter() if _tag(element) == "p"):
+		text = _run_text(paragraph)
+		if not text:
+			continue
+		heading = any(_tag(el) == "pStyle" and re.match(r"(?i)(heading ?[12]|title)$", _attr(el, "val")) for el in paragraph.iter())
+		if heading:
+			chapters.append(Chapter(text))
+		else:
+			chapters[-1].paragraphs.append(text)
+	return chapters
+
+
+def _pptx(data: bytes) -> list[Chapter]:
+	archive = _office(data, "PowerPoint")
+	presentation = _part(archive, "ppt/presentation.xml")
+	if presentation is None:
+		raise DocumentError("That PowerPoint file looks damaged, so I couldn't open it.")
+	links = _linked(archive, "ppt/presentation.xml")
+	chapters = []
+	# The order slides are shown in, which need not be the order of their file names.
+	for number, entry in enumerate((el for el in presentation.iter() if _tag(el) == "sldId"), 1):
+		relation = next((value for key, value in entry.attrib.items() if key.endswith("}id")), "")
+		slide = _part(archive, links.get(relation, ""))
+		if slide is None:
+			continue
+		lines = [text for element in slide.iter() if _tag(element) == "p" and (text := _run_text(element))]
+		if lines:
+			chapters.append(Chapter(f"Slide {number}: {lines[0][:60]}", lines))
+	return chapters
+
+
+def _date_styles(archive: zipfile.ZipFile) -> set[int]:
+	"""The cell style numbers whose numbers are really dates."""
+	styles = _part(archive, "xl/styles.xml")
+	if styles is None:
+		return set()
+	custom = {
+		_attr(el, "numFmtId") for el in styles.iter()
+		if _tag(el) == "numFmt" and re.search(r"[ymdh]", re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", _attr(el, "formatCode")), re.I)
+	}
+	dated = {str(n) for n in (*range(14, 23), *range(27, 37), *range(45, 48))} | custom
+	cells = next((el for el in styles if _tag(el) == "cellXfs"), None)
+	return {index for index, xf in enumerate(cells if cells is not None else []) if _attr(xf, "numFmtId") in dated}
+
+
+def _cell(cell: ElementTree.Element, shared: list[str], dates: set[int]) -> str:
+	kind = cell.get("t", "n")
+	if kind == "inlineStr":
+		return _run_text(cell)
+	value = next((el.text or "" for el in cell if _tag(el) == "v"), "")
+	if not value:
+		return ""
+	if kind == "s":
+		return shared[int(value)] if value.isdigit() and int(value) < len(shared) else ""
+	if kind == "b":
+		return "yes" if value == "1" else "no"
+	if kind == "n" and int(cell.get("s", "0") or 0) in dates:
+		try:
+			moment = datetime(1899, 12, 30) + timedelta(days=float(value))
+		except (ValueError, OverflowError):
+			return value
+		return moment.strftime("%d %B %Y" if moment.time() == datetime.min.time() else "%d %B %Y %H:%M")
+	if kind == "n":
+		try:
+			number = float(value)
+		except ValueError:
+			return value
+		return str(int(number)) if number.is_integer() and abs(number) < 1e15 else f"{number:.10g}"
+	return value
+
+
+def _xlsx(data: bytes) -> list[Chapter]:
+	"""Each sheet is a chapter and each row one line, with the column letter before each value so gaps aren't lost.
+	A formula is read as the value the spreadsheet last calculated; nothing is recalculated here."""
+	archive = _office(data, "Excel")
+	workbook = _part(archive, "xl/workbook.xml")
+	if workbook is None:
+		raise DocumentError("That Excel file looks damaged, so I couldn't open it.")
+	table = _part(archive, "xl/sharedStrings.xml")
+	shared = [_run_text(item) for item in table if _tag(item) == "si"] if table is not None else []
+	dates, links = _date_styles(archive), _linked(archive, "xl/workbook.xml")
+	chapters = []
+	for sheet in (el for el in workbook.iter() if _tag(el) == "sheet"):
+		relation = next((value for key, value in sheet.attrib.items() if key.endswith("}id")), "")
+		content = _part(archive, links.get(relation, ""))
+		if content is None:
+			continue
+		lines = []
+		for row in (el for el in content.iter() if _tag(el) == "row"):
+			values = [
+				f"{re.sub(r'[0-9]', '', cell.get('r', ''))} {text}".strip()
+				for cell in row if _tag(cell) == "c" and (text := _cell(cell, shared, dates))
+			]
+			if values:
+				lines.append(f"Row {row.get('r', len(lines) + 1)}: {'; '.join(values)}.")
+			if len(lines) >= MAX_ROWS:
+				lines.append(f"The sheet is longer than this; I stop after {MAX_ROWS} rows.")
+				break
+		if lines:
+			chapters.append(Chapter(sheet.get("name") or f"Sheet {len(chapters) + 1}", lines))
+	return chapters
+
+
 # ---------------------------------------------------------------- PDF
 
 
@@ -254,19 +417,26 @@ def _pdf(name: str, data: bytes) -> list[Chapter]:
 
 # ---------------------------------------------------------------- entry points
 
-READABLE = {".txt", ".md", ".markdown", ".epub", ".pdf"}
+READABLE = {".txt", ".md", ".markdown", ".epub", ".pdf", ".docx", ".pptx", ".xlsx"}
 
 
 def parse_document(name: str, data: bytes, location: str = "") -> Document:
 	stem, extension = posixpath.splitext(name.replace("\\", "/").rsplit("/", 1)[-1])
 	extension = extension.lower()
 	if extension not in READABLE:
-		raise DocumentError("I can read text, Markdown, EPUB and PDF files.")
+		raise DocumentError("I can read PDF, Word, PowerPoint, Excel, EPUB, text and Markdown files.")
 	title = stem
 	if extension == ".epub":
 		title, chapters = _epub(stem, data)
 	elif extension == ".pdf":
 		chapters = _pdf(stem, data)
+	elif extension in (".docx", ".pptx", ".xlsx"):
+		try:
+			chapters = _docx(stem, data) if extension == ".docx" else _pptx(data) if extension == ".pptx" else _xlsx(data)
+		except DocumentError:
+			raise
+		except (ElementTree.ParseError, zipfile.BadZipFile, KeyError, ValueError, OSError) as error:
+			raise DocumentError("That file looks damaged, so I couldn't read it.") from error
 	else:
 		text = data.decode("utf-8-sig", "replace")
 		chapters = _markdown(stem, text) if extension in (".md", ".markdown") else _plain(stem, text)

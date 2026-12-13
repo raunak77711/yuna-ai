@@ -32,6 +32,7 @@ export class AudioManager {
 	sensitivity = 0.5;
 	outputActive = false; // Yuna is talking: require clearer speech to count as barge-in (speaker echo)
 	endOfSpeechMs = 750; // Settings → Voice: a pause this long ends what the owner is saying; shorter pauses don't
+	sealed = false; // words from a page or the screen are being read out: the cloud voice gets silence, barge-in or not
 
 	constructor(private readonly callbacks: AudioCallbacks) {}
 
@@ -122,7 +123,7 @@ export class AudioManager {
 		if (this.route === 'live') {
 			// Echo guard: while Yuna is talking, her own voice from the speakers must not reach Gemini as "the user".
 			// Silence is sent instead until the user clearly speaks over her (barge-in), then the real audio flows.
-			const guarded = this.outputActive && !this.inSpeech;
+			const guarded = this.sealed || (this.outputActive && !this.inSpeech);
 			this.liveBuffer.push(guarded ? new Float32Array(frame.length) : frame);
 			if (this.liveBuffer.length >= 5) {
 				this.callbacks.liveChunk(toBase64(floatToPcm16(concat(this.liveBuffer))));
@@ -146,7 +147,7 @@ export class AudioManager {
 				this.inSpeech = true;
 				this.silenceFrames = 0;
 				this.segment = [...this.preRoll];
-				if (this.route === 'live' && this.outputActive) {
+				if (this.route === 'live' && this.outputActive && !this.sealed) { // never replay audio of private words
 					// Barge-in over Yuna: the user's first syllables were replaced by silence above; send them now.
 					this.liveBuffer = [...this.preRoll.slice(-12)];
 				}

@@ -2,8 +2,8 @@
 // required state, validation errors, receipts and element bounds. It never reads cookies, storage or hidden inputs,
 // and password fields are reported without their value.
 (() => {
-	if (window.__yunaVersion === 3) return;
-	window.__yunaVersion = 3;
+	if (window.__yunaVersion === 4) return;
+	window.__yunaVersion = 4;
 	const ATTR = 'data-yuna-id';
 	let sequence = 0;
 	window.__yunaActing = false;
@@ -247,4 +247,6 @@
 	};
 
 	window.__yunaElement = (id) => collect(`[${ATTR}="${id}"]`)[0] || null;
+	window.__yunaId = elementId;
+	window.__yunaCollect = collect;
 })();

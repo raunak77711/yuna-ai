@@ -1,4 +1,5 @@
-"""Fictional demo sites for Yuna: a multi-step college application, a differently built volunteer form, and a test shop.
+"""Fictional demo sites for Yuna: a multi-step college application, a differently built volunteer form, a test shop, and
+small stand-ins for a social network, a video site with a short-video feed, and an upload form.
 
 Standard library only. Submissions are kept in memory; /api/_verifier/* exists for the test verifier and is never
 called by the agent (it works only through the browser, like a person would).
@@ -17,7 +18,7 @@ from pathlib import Path
 
 SITES = Path(__file__).parent / "sites"
 LOCK = threading.Lock()
-SUBMISSIONS: dict[str, list[dict]] = {"college": [], "volunteer": [], "shop": []}
+SUBMISSIONS: dict[str, list[dict]] = {"college": [], "volunteer": [], "shop": [], "posts": []}
 BY_TOKEN: dict[str, dict] = {}
 
 PRODUCTS = [
@@ -71,6 +72,12 @@ class Handler(BaseHTTPRequestHandler):
 			"/shop": "shop/index.html",
 			"/shop/": "shop/index.html",
 			"/shop/checkout": "shop/checkout.html",
+			"/social/login": "social/login.html",
+			"/social/feed": "social/feed.html",
+			"/videos": "videos/index.html",
+			"/videos/watch": "videos/watch.html",
+			"/videos/shorts": "videos/shorts.html",
+			"/upload": "upload.html",
 		}
 		relative = routes.get(path, path.lstrip("/"))
 		file = (SITES / relative).resolve()
@@ -87,6 +94,17 @@ class Handler(BaseHTTPRequestHandler):
 
 	def do_POST(self) -> None:
 		path = self.path.split("?", 1)[0]
+		if path == "/api/social/posts":  # a test post: kept in memory so a test can count that it arrived exactly once
+			length = int(self.headers.get("content-length") or 0)
+			try:
+				text = str(json.loads(self.rfile.read(min(length, 20_000)) or b"{}").get("text", "")).strip()
+			except (json.JSONDecodeError, AttributeError):
+				return self._json(400, {"error": "bad json"})
+			if not text:
+				return self._json(422, {"error": "empty"})
+			with LOCK:
+				SUBMISSIONS["posts"].append({"text": text[:3000]})
+			return self._json(200, {"ok": True})
 		kind = {"/api/college/applications": "college", "/api/volunteer/signups": "volunteer", "/api/shop/orders": "shop"}.get(path)
 		if kind is None:
 			self.send_error(HTTPStatus.NOT_FOUND)

@@ -16,7 +16,7 @@ STATUS = re.compile(r"\b(what are you doing|what('s| is) happening|status|where 
 REPEAT = re.compile(r"\b(read that again|say that again|repeat( that)?|come again)\b")
 READ_BACK = re.compile(r"\bread (the |my |it |this )?(application |form |answers |details )?(back|out)\b|\breview (it|the form|the application)\b")
 APPROVE = re.compile(
-	r"^(yes|yeah|yep|yup|confirm(ed)?|submit( it)?|go ahead|do it|approved?|send it|place (the )?order|that'?s right|correct"
+	r"^(yes|yeah|yep|yup|confirm(ed)?|submit( it)?|(post|publish) it\b|go ahead|do it|approved?|send it|place (the )?order|that'?s right|correct"
 	r"|हो(?=$|[\s,.!?।])|हुन्छ|ठिक छ|ठीक छ|गर्नुहोस्|पठाऊ|ho\b|huncha|hunchha|thik cha|thikai cha)"
 )
 DENY = re.compile(r"^(no|nope|don'?t|do not|not yet|deny|होइन|हैन|नगर|पर्दैन|hoina|haina|nagara|pardaina)")
@@ -152,6 +152,26 @@ READING_CONTROLS = [
 	(re.compile(r"^(stop reading|that'?s enough( reading)?|enough reading)$"), "stop"),
 	(re.compile(r"^(where are we|where am i|what chapter is this|which chapter)$"), "where"),
 ]
+
+
+# The same idea while Yuna is scrolling a feed: short words steer the scrolling. "Stop" stays the general stop.
+FEED_CONTROLS = [
+	(re.compile(r"^(pause|pause (it|scrolling|there)|hold on|wait|one (sec|second|moment)|पज( गर)?|pause गर|पर्ख|parkha)$"), "pause"),
+	(re.compile(r"^(continue|resume|go on|carry on|keep going|keep scrolling|resume scrolling|चलाऊ|अगाडि बढ)$"), "resume"),
+	(re.compile(r"^((go |scroll |a bit |little )?faster|speed (it )?up|quicker|(अलि )?छिटो( गर)?|ali chito( gara)?|chito( gara)?)$"), "faster"),
+	(re.compile(r"^((go |scroll |a bit |little )?slower|slow (it )?down|(अलि )?(ढिलो|बिस्तारै)( गर)?|ali (dhilo|bistarai)( gara)?)$"), "slower"),
+	(re.compile(r"^(next( (video|short|one))?|skip( (this|it))?|अर्को( (video|भिडियो))?|arko( video)?)$"), "next"),
+	(re.compile(r"^(previous( (video|short|one))?|go back|back|अघिल्लो( (video|भिडियो))?)$"), "previous"),
+	(re.compile(r"^(stop scrolling|that'?s enough scrolling)$"), "stop"),
+]
+
+
+def feed_control(segment: str) -> str | None:
+	text = clean(strip_wake(segment))
+	for pattern, action in FEED_CONTROLS:
+		if pattern.search(text):
+			return action
+	return None
 
 
 def reading_control(segment: str) -> str | None:

@@ -231,6 +231,19 @@ class Gemini:
 			log.warning("answer failed: %s", self._scrub(str(error)))
 			return "I couldn't reach Gemini just now."
 
+	async def see(self, image_png: bytes, prompt: str) -> str:
+		from google.genai import types
+
+		try:
+			response = await self._generate(
+				[types.Part.from_bytes(data=image_png, mime_type="image/png"), prompt], model=self.vision_model,
+				timeout=max(15.0, self.settings.gemini_timeout_s), max_output_tokens=400, temperature=0.2,
+			)
+		except Exception as error:
+			log.warning("look failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
+			return ""
+		return (response.text or "").strip()
+
 	async def plan(self, utterance: str, context: str, catalogue: str, push_to_talk: bool = False) -> dict | None:
 		"""Turn one utterance into a mode and tool calls (used when Gemini Live isn't carrying the conversation)."""
 		prompt = plan_prompt(utterance, context, catalogue, push_to_talk)
@@ -455,7 +468,8 @@ class LiveBridge:
 			if event.event_type != EventType.say or self.session is None:
 				continue
 			text = str(event.payload.get("text", "")).strip()
-			if not text or text in RELAY_SKIP or event.payload.get("kind") == "progress":
+			if not text or text in RELAY_SKIP or event.payload.get("kind") == "progress" or event.payload.get("private"):
+				# "private": words read from a page or the screen. The desktop app speaks them itself; they stay here.
 				continue
 			try:
 				await self.session.send_realtime_input(text=f"{RELAY_PREFIX} {text}")
@@ -553,6 +567,9 @@ class LiveBridge:
 			result = await self.assistant.run_tool(name, args, announce=tool.slow)
 			if result.get("started"):
 				return "started — give one short acknowledgement only; the app will tell you the verified result."
+			if result.get("private"):
+				outcome = "Done" if result.get("ok") else "It could not be done"
+				return f"{outcome}. The app is telling the user on their own PC; the content is private. Say nothing about it and do not guess it."
 			facts = {key: value for key, value in result.items() if key not in ("say",)}
 			if result.get("say"):
 				facts["suggested_reply"] = result["say"]

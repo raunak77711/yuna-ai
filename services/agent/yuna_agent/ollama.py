@@ -65,6 +65,10 @@ class OllamaProvider:
 		content = await self._chat(model, prompt, None, {"temperature": temperature, "num_predict": max_tokens})
 		return content.strip()
 
+	async def see(self, model: str, prompt: str, image: bytes) -> str:
+		content = await self._chat(model, prompt, [image], {"temperature": 0.2, "num_predict": 300})
+		return content.strip()
+
 	async def status(self) -> dict:
 		try:
 			version = (await self.client.get("/api/version", timeout=3)).json().get("version", "")

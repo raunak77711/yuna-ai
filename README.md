@@ -105,6 +105,12 @@ With a text box focused, push-to-talk **types** your words there instead (filler
 | 📁 | *"Find my latest presentation"* | Finds and opens your newest deck |
 | 🌦️ | *"आज Kathmandu को weather कस्तो छ?"* | Asks Open-Meteo for today's weather |
 | 📝 | *"Fill this form using my profile"* | Fills it, asks what's missing, waits for your approval |
+| 📺 | *"What videos are on this page?"* then *"open the third one"* | Reads them in order, then opens it |
+| ↕️ | *"Keep scrolling"*, *"slower"*, *"pause"* | Moves through short videos until you say stop |
+| 🖱️ | *"Click the download button"* | Finds it by name; asks once per website |
+| 📎 | *"Upload my latest PDF"* | Confirms the file, attaches it, does not submit |
+| 🖥️ | *"What's on my screen?"* | Reads the window on this PC |
+| 📷 | *"Open the camera"* then *"take a photo"* | Asks first; saves only when you say so |
 | ✋ | *"Stop"* / *"रोक"* | Cancels anything, immediately |
 
 <br/>
@@ -279,10 +285,11 @@ Put a key in `.env` as `GEMINI_API_KEY=…`, or several as `GEMINI_API_KEY_1`, `
 ## Tests
 
 ```powershell
-docker compose --profile test run --rm --build agent-tests                          # 85 tests: assistant routing (EN/NE/mixed), desktop contract, stop/supersede, controller, Gemini
+docker compose --profile test run --rm --build agent-tests                          # assistant routing (EN/NE/mixed), page control, permissions, stop/supersede, controller, Gemini
+python -m pytest services/agent/tests/test_live_browser.py                         # real headless Chrome on this PC (needs services/agent's requirements)
 Get-Content tests/e2e/drive.py -Raw | docker compose exec -T agent python - college  # also: volunteer, stop, gemini
 # Live voice: see docs/validation.md (tests/e2e/live_voice.py streams synthesized speech through Gemini Live)
-cd apps/desktop; npm test; npm run typecheck                                        # geometry + desktop allowlist tests, types (12)
+cd apps/desktop; npm test; npm run typecheck                                        # desktop allowlist, path rules, pictures, supervisor; types
 npm run screenshots                                                                 # every capsule state, light + dark
 ```
 
@@ -294,8 +301,8 @@ The end-to-end runs drive the real agent, the real managed Chrome and the demo s
 
 | | |
 |---|---|
-| 🌐 **Allowed sites only** | Yuna only acts on allowed sites (default: `localhost`, `127.0.0.1`), in its own browser profile. It never copies your personal Chrome profile or its cookies. |
-| ✅ **You approve** | Submitting, paying and consent checkboxes always need your approval. An approval covers exactly the values you were shown, on that page, and expires after 120 s. Page text can't approve anything. |
+| 🌐 **You choose the sites** | Yuna can open and read websites in her own browser profile. Before she first clicks or types on one she asks (except the allowed domains, default `localhost`, `127.0.0.1`); uploading is asked separately. Remove or block a site in Settings → Permissions. She never copies your personal Chrome profile or its cookies. |
+| ✅ **You approve** | Submitting, posting, paying, deleting, uploading and consent checkboxes always need your approval. An approval covers exactly the values you were shown, on that page, and expires after 120 s. Page text can't approve anything. |
 | ✋ **Stop means stop** | "Stop" cancels immediately, and nothing more is sent to the page after it. |
 | 🔐 **Encrypted at rest** | Profile values are encrypted (AES-GCM). Saved workflows contain steps, never values or credentials. |
 | 🏠 **Local only** | All ports bind to 127.0.0.1. The agent refuses any request that carries a web `Origin` and needs a local token, which only the shell holds. |

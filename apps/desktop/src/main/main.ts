@@ -29,7 +29,9 @@ import { AgentConnection } from './agent';
 import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
-import { checkDocumentPath, pathEnv, protectedReason } from './paths';
+import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
+import { MediaWindows } from './mediaWindows';
+import { checkDocumentPath, checkUploadPath, pathEnv, protectedReason } from './paths';
 import { claudeExtensionVersion, vscodeCandidates } from './vscode';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
@@ -167,6 +169,8 @@ const secureWebPreferences = {
 	spellcheck: false,
 	backgroundThrottling: false, // the capsule's audio/waveform must keep running while not focused
 };
+
+let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
 
 function broadcast(channel: string, payload: unknown): void {
 	for (const window of [capsule, homeWindow, ...overlays.values()]) {
@@ -607,7 +611,7 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		agent?.send({ type: 'desktop_result', request_id: request.id, ok: false, error: request.error });
 		return;
 	}
-	const refusal = permissionRefusal(request.cmd, settings);
+	const refusal = permissionRefusal(request.cmd, settings, request.args);
 	if (refusal) {
 		log(`desktop ${request.cmd} refused by settings`);
 		agent?.send({ type: 'desktop_result', request_id: request.id, ok: false, error: refusal });
@@ -616,7 +620,22 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 	let reply: WinHostReply;
 	switch (request.cmd) {
 		case 'screenshot':
-			reply = await saveScreenshot();
+			reply = await saveScreenshot(request.args.target as 'window' | 'region' | undefined, Number(request.args.hwnd ?? 0));
+			break;
+		case 'screen.capture':
+			reply = await captureForVision(Number(request.args.hwnd ?? 0));
+			break;
+		case 'screen.share':
+			reply = await withMedia((windows) => windows.share(request.args.state as 'on' | 'paused' | 'off', String(request.args.label ?? '')));
+			break;
+		case 'camera':
+			reply = await withMedia((windows) => windows.camera(request.args.action as 'open' | 'capture' | 'retake' | 'save' | 'close'));
+			break;
+		case 'image.save':
+			reply = await savePicture(String(request.args.name), String(request.args.data_b64));
+			break;
+		case 'files.check_upload':
+			reply = checkUpload(String(request.args.path));
 			break;
 		case 'ui.hide':
 			dismiss();
@@ -696,25 +715,83 @@ function readDocument(path: string): WinHostReply {
 	}
 }
 
-// The user's permission switches (Settings → Permissions), enforced here in the shell: the agent can ask, the shell says no.
-async function saveScreenshot(): Promise<WinHostReply> {
-	// Yuna's own windows are content-protected, so they are not in the picture.
-	const display = activeDisplay();
+async function withMedia(run: (windows: MediaWindows) => Promise<WinHostReply>): Promise<WinHostReply> {
+	if (!media) return { ok: false, error: "That isn't available right now." };
 	try {
-		const sources = await desktopCapturer.getSources({
-			types: ['screen'],
-			thumbnailSize: { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) },
-		});
-		const source = sources.find((s) => s.display_id === String(display.id)) || sources[0];
-		if (!source) return { ok: false, error: "I couldn't capture the screen." };
-		const folder = join(app.getPath('pictures'), 'Screenshots');
-		mkdirSync(folder, { recursive: true });
-		const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-		const file = join(folder, `Yuna ${stamp}.png`);
-		writeFileSync(file, source.thumbnail.toPNG());
-		return { ok: true, result: { path: file, width: source.thumbnail.getSize().width, height: source.thumbnail.getSize().height } };
+		return await run(media);
+	} catch {
+		return { ok: false, error: "I couldn't open that window." };
+	}
+}
+
+// Yuna's own windows are content-protected, so they are not in these pictures. A window that can't be captured (or no
+// window asked for) means the display Yuna was opened on.
+async function capturePicture(hwnd: number): Promise<Electron.NativeImage | null> {
+	const display = activeDisplay();
+	const thumbnailSize = { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) };
+	if (hwnd) {
+		const window = sourceForWindow(await desktopCapturer.getSources({ types: ['window'], thumbnailSize }), hwnd);
+		if (window && !window.thumbnail.isEmpty()) return window.thumbnail;
+	}
+	const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
+	return (sources.find((s) => s.display_id === String(display.id)) || sources[0])?.thumbnail ?? null;
+}
+
+/** Writes a PNG to Pictures\Screenshots and shows it, so the owner sees what was kept. */
+async function keepPicture(kind: string, png: Buffer): Promise<WinHostReply> {
+	const folder = join(app.getPath('pictures'), 'Screenshots');
+	mkdirSync(folder, { recursive: true });
+	const file = join(folder, pictureName(kind, new Date()));
+	writeFileSync(file, png);
+	await media?.preview(png, file).catch(() => log('picture preview could not be shown'));
+	return { ok: true, result: { path: file } };
+}
+
+async function saveScreenshot(target: 'window' | 'region' | undefined, hwnd: number): Promise<WinHostReply> {
+	try {
+		const image = await capturePicture(target === 'window' ? hwnd : 0);
+		if (!image) return { ok: false, error: "I couldn't capture the screen." };
+		return await keepPicture(target === 'window' ? 'window' : 'screen', image.toPNG());
 	} catch {
 		return { ok: false, error: "I couldn't capture the screen." };
+	}
+}
+
+// A look for the vision model the owner chose: downscaled, handed to the agent, never written to disk.
+async function captureForVision(hwnd: number): Promise<WinHostReply> {
+	try {
+		const image = await capturePicture(hwnd);
+		if (!image) return { ok: false, error: "I couldn't look at the screen." };
+		const { width, height } = image.getSize();
+		return { ok: true, result: { data_b64: image.resize(fitWithin(width, height)).toPNG().toString('base64') } };
+	} catch {
+		return { ok: false, error: "I couldn't look at the screen." };
+	}
+}
+
+async function savePicture(kind: string, base64: string): Promise<WinHostReply> {
+	const png = decodePng(base64);
+	if (!png) return { ok: false, error: "That isn't a picture." };
+	try {
+		return await keepPicture(kind, png);
+	} catch {
+		return { ok: false, error: "I couldn't save the picture." };
+	}
+}
+
+// Before a file is attached to a website: it exists, it's the owner's own, and it isn't a key or password store.
+function checkUpload(path: string): WinHostReply {
+	try {
+		const asked = resolve(path);
+		const real = realpathSync.native(asked);
+		const info = statSync(real);
+		if (!info.isFile()) return { ok: false, error: "That isn't a file." };
+		const env = pathEnv(app.getPath('home'), app.getPath('userData'));
+		const refusal = checkUploadPath(asked, info.size, env) ?? checkUploadPath(real, info.size, env);
+		if (refusal) return { ok: false, error: refusal };
+		return { ok: true, result: { name: basename(real), size: info.size } };
+	} catch {
+		return { ok: false, error: "I couldn't find that file." };
 	}
 }
 
@@ -757,6 +834,7 @@ function connectAgent(): void {
 	agent = new AgentConnection(token);
 	agent.on('state', (state, detail) => {
 		if (state !== status.connection) log(`agent ${state}${detail ? ` (${detail})` : ''}`);
+		if (state !== 'connected') media?.close('share'); // no agent, nothing is watching: the indicator goes too
 		status.connection = state;
 		status.agentDetail = detail;
 		sendStatus();
@@ -1041,7 +1119,10 @@ function updateSettings(patch: Partial<Settings>): Settings {
 		settings.hideFromCapture = patch.hideFromCapture !== false; // anything but an explicit false keeps protection on
 		for (const window of [capsule, ...overlays.values()]) if (window && !window.isDestroyed()) window.setContentProtection(settings.hideFromCapture);
 		log(`screen-capture protection ${settings.hideFromCapture ? 'on' : 'off'}`);
+		media?.protect(settings.hideFromCapture);
 	}
+	if (patch.allowCamera === false) media?.close('camera'); // switching it off ends it at once
+	if (patch.allowScreen === false) media?.close('share');
 	if (patch.hideFromCapture !== undefined && orb && !orb.isDestroyed()) orb.setContentProtection(settings.hideFromCapture);
 	broadcast('yuna:settings', settings);
 	updateTray();
@@ -1064,6 +1145,9 @@ const AGENT_ROUTES: Array<[string, RegExp]> = [
 	['PUT', /^\/v1\/ai\/config$/],
 	['POST', /^\/v1\/ai\/models\/unload$/],
 	['DELETE', /^\/v1\/ai\/models\/[A-Za-z0-9][A-Za-z0-9._:\/-]{0,120}$/],
+	['GET', /^\/v1\/sites$/],
+	['DELETE', /^\/v1\/sites\/[a-z0-9.-]{1,200}$/],
+	['PUT', /^\/v1\/sites\/[a-z0-9.-]{1,200}\/block$/],
 ];
 
 function fromOurWindow(sender: Electron.WebContents): boolean {
@@ -1420,11 +1504,22 @@ app.on('second-instance', (_event, argv) => {
 app.whenReady().then(async () => {
 	loadSettings();
 	nativeTheme.themeSource = settings.theme;
-	// Microphone only for Yuna's own local pages; everything else is refused.
-	session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
-		callback(permission === 'media' && contents.getURL().startsWith('file://'));
+	// Microphone only for Yuna's own local pages, video only for the camera window; everything else is refused.
+	media = new MediaWindows({
+		renderer: RENDERER,
+		webPreferences: secureWebPreferences,
+		protect: () => settings.hideFromCapture,
+		paths: () => pathEnv(app.getPath('home'), app.getPath('userData')),
+		say: (words) => void agent?.send({ type: 'utterance', text: words, input_mode: 'keyboard' }),
 	});
-	session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => permission === 'media' && (origin || '').startsWith('file://'));
+	session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+		const video = !!(details as { mediaTypes?: string[] }).mediaTypes?.includes('video');
+		callback(permission === 'media' && mediaAllowed(contents.getURL(), video, !!media?.isCamera(contents)) && (!video || settings.allowCamera));
+	});
+	session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) => {
+		const video = details.mediaType === 'video';
+		return permission === 'media' && mediaAllowed(origin || '', video, !!media?.isCamera(contents)) && (!video || settings.allowCamera);
+	});
 	registerIpc();
 	registerStartupIpc();
 	if (PREVIEW) {
@@ -1497,6 +1592,7 @@ function startQuitWatchdog(): void {
 let servicesStopped = false;
 app.on('before-quit', (event) => {
 	quitting = true;
+	media?.closeAll();
 	// Stop any running task cleanly: no new browser action starts after Yuna exits.
 	agent?.send({ type: 'control', control: 'stop' });
 	if (supervisor && !servicesStopped) {

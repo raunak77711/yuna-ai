@@ -3,6 +3,7 @@
 Yuna writes the draft (the local model by default; Gemini only if the owner put reasoning on Gemini), opens the place it
 goes with the draft filled in, and stops. Sending, posting and publishing are the owner's own click: nothing here
 presses keys, clicks, or calls a send API. Recipients are filled only with addresses the owner actually said.
+(Publishing a post on request is a separate step in web.py, with the text shown and an approval for that one post.)
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ class WritingSkill:
 		self.a = assistant
 		self.pages = assistant.browse.pages
 		self.last_draft: tuple[str, str] | None = None  # (url, where) of the last composer, for "open the draft again"
+		self.last_text = ""
 		self.settle_s = 3.0  # time for VS Code to open a folder before the Claude link goes to it
 
 	# ---------------------------------------------------------------- drafting
@@ -122,6 +124,7 @@ class WritingSkill:
 			return {"ok": False, "say": problem}
 		text, cut = fit_post(text, POST_LIMITS[platform])
 		extra = " I shortened it to fit." if cut else ""
+		self.last_text = text  # "post it" publishes this draft, after showing it again
 		if platform == "x":
 			return await self._open_composer("https://x.com/intent/post?" + urlencode({"text": text}, quote_via=quote), "X", extra)
 		return await self._open_composer("https://www.linkedin.com/feed/?" + urlencode({"shareActive": "true", "text": text}, quote_via=quote), "LinkedIn", extra)

@@ -30,6 +30,7 @@ from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
 from .confirm import Confirmations
 from .permissions import PermissionGate
+from .sites import SiteAccess
 from .reminders import ReminderScheduler
 from .store import Store
 
@@ -42,8 +43,9 @@ WHISPER_HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "tha
 
 bus = EventBus()
 browser = BrowserSession(settings.browser_cdp_host, settings.browser_cdp_port)
-gate = PermissionGate(settings.allowed_domains)
 store = Store(settings.data_dir, __import__("os").environ.get("YUNA_DATA_KEY", ""))
+sites = SiteAccess(store)
+gate = PermissionGate(settings.allowed_domains, sites)
 gemini = Gemini(settings)
 consents = CloudConsent(bus)
 brain = Brain(settings, store, OllamaProvider(settings.ollama_url, settings.ollama_timeout_s), gemini, consent=consents.ask)
@@ -472,6 +474,27 @@ async def put_profile(key: str, request: Request):
 @app.delete("/v1/profile/{key}")
 async def delete_profile(key: str):
 	store.delete_profile_fact(key)
+	return {"ok": True}
+
+
+@app.get("/v1/sites")
+async def get_sites():
+	"""Which websites Yuna may act on, as granted by the owner."""
+	return {"sites": sites.list(), "always_allowed": settings.allowed_domains}
+
+
+@app.delete("/v1/sites/{host}")
+async def delete_site(host: str):
+	if not sites.revoke(host):
+		raise HTTPException(404, "no such site")
+	return {"ok": True}
+
+
+@app.put("/v1/sites/{host}/block")
+async def block_site(host: str):
+	if not re.match(r"^[\w.-]{1,253}$", host):
+		raise HTTPException(400, "not a website name")
+	sites.block(host)
 	return {"ok": True}
 
 

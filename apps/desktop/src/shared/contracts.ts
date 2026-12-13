@@ -119,7 +119,8 @@ export interface Settings {
 	launchAtLogin: boolean; // mirrored to Windows' login items by the shell
 	allowDesktop: boolean; // Windows actions through yuna-winhost (apps, windows, volume, media, typing)
 	allowFiles: boolean; // finding and opening files and folders
-	allowScreen: boolean; // screenshots, local OCR of a window, and the vision model's look at the screen
+	allowScreen: boolean; // screenshots, local OCR of a window, watching a window, and the vision model's look at the screen
+	allowCamera: boolean; // the webcam; each time it is turned on still asks first
 	capsuleSize: 'compact' | 'regular' | 'large';
 	speakerDeviceId: string; // output for Gemini Live's voice and Yuna's sounds ('default' = Windows default)
 	speechMuted: boolean; // "be quiet": Yuna speaks nothing (captions stay) until "unmute". Not the microphone, not the task
@@ -162,6 +163,7 @@ export const defaultSettings: Settings = {
 	allowDesktop: true,
 	allowFiles: true,
 	allowScreen: true,
+	allowCamera: true,
 	capsuleSize: 'regular',
 	speakerDeviceId: 'default',
 	speechMuted: false,

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in — Ripple (test site)</title>
+<style>body{font:15px/1.6 system-ui,sans-serif;max-width:360px;margin:64px auto;padding:0 20px}label{display:block;margin:12px 0}input{width:100%;padding:8px}button{padding:10px 18px}</style></head>
+<body>
+<h1>Sign in to Ripple</h1>
+<p>A fictional test site. Any email works; the password is never sent anywhere.</p>
+<form id="signin">
+	<label for="email">Email</label><input id="email" type="email" autocomplete="username" required>
+	<label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required>
+	<button type="submit">Sign in</button>
+</form>
+<script>
+document.getElementById('signin').addEventListener('submit', (event) => {
+	event.preventDefault();
+	localStorage.setItem('ripple-signed-in', '1');
+	location.href = '/social/feed';
+});
+</script>
+</body>
+</html>

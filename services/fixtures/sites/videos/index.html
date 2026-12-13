@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Clipboardia — videos (test site)</title>
+<style>body{font:14px/1.5 system-ui,sans-serif;margin:0 auto;max-width:960px;padding:16px}#grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card img{width:100%;aspect-ratio:16/9}.card h3{font-size:14px;margin:6px 0 2px}</style></head>
+<body>
+<header><nav><a href="/videos">Home</a> <a href="/videos/shorts">Shorts</a> <a href="/social/login">Sign in</a></nav></header>
+<main>
+<h1>Recommended</h1>
+<div id="grid"></div>
+<button type="button" id="more">Show more</button>
+</main>
+<script>
+const videos = [
+	['How mountains get their names', 'Summit Stories', '12:04', '120K views'],
+	['Cooking dal bhat for twenty people', 'Kitchen of Mina', '18:40', '45K views'],
+	['A quiet hour of rain on a tin roof', 'Calm Corner', '1:00:00', '2M views'],
+	['Fixing a bicycle chain in two minutes', 'Pedal Shop', '2:11', '8K views'],
+	['Why the night sky is dark', 'Plain Physics', '9:55', '310K views'],
+	['Learning the madal: first rhythms', 'Folk Room', '14:20', '22K views'],
+	['Ten knots worth knowing', 'Rope Walk', '11:02', '90K views'],
+	['The history of the paper kite', 'Old Things', '7:48', '15K views'],
+	['Growing tomatoes on a balcony', 'Green Ledge', '6:30', '64K views'],
+	['Mending a torn sleeve by hand', 'Small Repairs', '5:05', '11K views'],
+	['Birds of the valley at dawn', 'Early Walks', '16:12', '73K views'],
+	['How a water clock keeps time', 'Old Things', '8:21', '19K views'],
+];
+const pixel = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="%23888"/></svg>';
+let shown = 0;
+function show(count) {
+	for (const [title, channel, length, views] of videos.slice(shown, shown + count)) {
+		const n = ++shown;
+		const card = document.createElement('article');
+		card.className = 'card';
+		card.innerHTML = `<a href="/videos/watch?v=${n}" tabindex="-1"><img alt="" src='${pixel}'><span>${length}</span></a>
+			<h3><a href="/videos/watch?v=${n}">${title}</a></h3><a class="channel" href="/@${channel.replace(/\s/g, '')}">${channel}</a><div>${views}</div>`;
+		document.getElementById('grid').append(card);
+	}
+}
+show(9);
+document.getElementById('more').onclick = () => show(3);
+window.__videos = videos;
+</script>
+</body>
+</html>

@@ -52,6 +52,11 @@ COMMANDS = {
 	"clipboard.read",  # only after the owner said yes to that one read
 	"windows.state",  # minimise / maximise / restore one window
 	"notify",  # a Windows notification (reminders)
+	"files.check_upload",  # may this file be handed to a website? (shell: File access, protected places; reads nothing)
+	"image.save",  # save a picture of a web page to Pictures\\Screenshots
+	"screen.capture",  # one window or the screen as an image, to look at; nothing is saved
+	"screen.share",  # show / update / remove the "Yuna is watching your screen" indicator
+	"camera",  # the webcam window: open, capture, retake, save, close
 }
 
 

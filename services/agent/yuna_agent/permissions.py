@@ -17,6 +17,20 @@ os.environ.setdefault("BROWSER_USE_SETUP_LOGGING", "false")
 from browser_use.domains import DomainRules  # noqa: E402  (reused from the vendored Browser Use 1.0.11)
 
 from .contracts import TERMINAL_STATUSES, Action, ActionKind, ApprovalRequest, Task, TaskStatus, now_ms
+from .sites import LOOK, SiteAccess, site_host
+
+CAPABILITY = {
+	ActionKind.navigate: "navigate",
+	ActionKind.scroll: "scroll",
+	ActionKind.click: "click",
+	ActionKind.key: "click",
+	ActionKind.fill: "fill",
+	ActionKind.select: "fill",
+	ActionKind.check: "fill",
+	ActionKind.upload: "upload",
+	ActionKind.submit: "submit",
+}
+SCROLL_KEYS = {"arrow_down", "arrow_up", "page_down", "page_up"}
 
 
 def origin_of(url: str) -> str:
@@ -37,14 +51,36 @@ class Decision:
 
 
 class PermissionGate:
-	def __init__(self, allowed_domains: list[str]) -> None:
+	def __init__(self, allowed_domains: list[str], sites: SiteAccess | None = None) -> None:
 		self.rules = DomainRules.of(allowed_domains)
+		self.sites = sites
 		self._executed_action_ids: set[str] = set()
 
 	def domain_blocked(self, url: str) -> str | None:
+		"""Why Yuna may not act on this page at all: not a web page, or a site that was never allowed."""
 		if not url.startswith(("http://", "https://")):
 			return f"Yuna only acts on web pages, not {url[:40]!r}"
-		return self.rules.blocked(url)
+		if self.sites is not None and self.sites.blocked(url):
+			return f"you blocked {site_host(url)}"
+		reason = self.rules.blocked(url)
+		if reason and self.sites is not None and self.sites.capabilities(url):
+			return None
+		return reason
+
+	def capability_missing(self, url: str, capability: str) -> str | None:
+		"""Why this kind of action isn't permitted on this page, or None."""
+		if not url.startswith(("http://", "https://")):
+			return f"Yuna only acts on web pages, not {url[:40]!r}"
+		if self.sites is not None and self.sites.blocked(url):
+			return f"you blocked {site_host(url)}"
+		reason = self.rules.blocked(url)
+		if not reason:
+			return None
+		if self.sites is None:
+			return None if capability in LOOK else reason
+		if self.sites.allows(url, capability):
+			return None
+		return f"you haven't allowed Yuna to {capability} on {site_host(url)}"
 
 	def authorize(self, action: Action, task: Task, page_url: str, current_params_hash: str | None = None) -> Decision:
 		# 1. Stale work: a superseded or cancelled generation can never execute, even if it was already queued.
@@ -60,7 +96,9 @@ class PermissionGate:
 		# 3. Target: Yuna stays on the tab the task was bound to, on an allowed origin.
 		if task.target_id and action.target_id != task.target_id:
 			return Decision(False, "action targets a different tab than the task")
-		blocked = self.domain_blocked(page_url)
+		# Arrow and page keys only move the view; every other key can activate or send something.
+		capability = "scroll" if action.kind == ActionKind.key and action.value in SCROLL_KEYS else CAPABILITY[action.kind]
+		blocked = self.capability_missing(page_url, capability)
 		if blocked:
 			return Decision(False, blocked)
 		# 4. Disclosure: profile data is only typed into the origin the task started on.

@@ -8,6 +8,10 @@ Integrity rules enforced here and in PermissionGate:
 - a flow only acts while its generation is current, and the gate refuses anything planned for an older one;
 - "stop" bumps the generation immediately, without any model call, and reports an action already in flight;
 - approvals are bound to revision, origin, button and a hash of the material values, and expire.
+
+Page actions asked for directly ("click Sign in", "open the third one") go through the same gate. They run under a
+short-lived `page_task`, so they don't disturb a half-filled form; "stop" and the next page action invalidate it.
+Anything that posts, sends, buys or deletes becomes a full task with its own approval (approve_and_click).
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
 from . import intents
-from .assistant import route_locally
+from .assistant import carries_own_words, route_locally
 from .browser.cdp import CDPDisconnected, CDPError
 from .browser.session import BrowserSession, BrowserUnavailable
 from .config import Settings
@@ -49,6 +53,7 @@ from .events import EventBus
 from .matcher import CONSENT, best_option, express_value, normalize, option_for_label, place_field
 from .screen_find import ocr_match
 from .permissions import PermissionGate, origin_of, params_hash
+from .sites import site_host
 from .store import Store
 
 log = logging.getLogger("yuna.controller")
@@ -71,6 +76,7 @@ class Controller:
 		self.confirmations = None  # yes/no for non-form actions (confirm.py)
 		self.assistant = None  # set by app.py: the desktop assistant shares this controller's stop
 		self.task: Task | None = None
+		self.page_task: Task | None = None  # the current one-off page action (click, type, open an item)
 		self.last_completed: Task | None = None
 		self._flow: asyncio.Task | None = None
 		self._waiter: asyncio.Future | None = None  # answer or approval the flow is waiting for
@@ -82,6 +88,7 @@ class Controller:
 		self._selected_target: dict | None = None
 		self._seen_commands: OrderedDict[str, None] = OrderedDict()
 		self._last_spoken = ""
+		self._last_private = False
 		self._acks: list[str] = []
 		self._written: dict[str, str] = {}  # element id -> value Yuna last wrote (to recognise user edits)
 		self._workflow_hints: dict[str, str] = {}
@@ -99,10 +106,11 @@ class Controller:
 			fields.setdefault("execution_generation", task.execution_generation)
 		self.bus.emit(event_type, payload or {}, **fields)
 
-	def say(self, text: str, kind: str = "info") -> None:
-		"""Speak and caption. The shell drops a `say` whose generation is older than the task's current one."""
-		self._last_spoken = text
-		self._emit(EventType.say, {"text": text, "kind": kind})
+	def say(self, text: str, kind: str = "info", private: bool = False) -> None:
+		"""Speak and caption. The shell drops a `say` whose generation is older than the task's current one. `private`
+		words quote a page: they are spoken on this PC and never handed to a cloud voice."""
+		self._last_spoken, self._last_private = text, private
+		self._emit(EventType.say, {"text": text, "kind": kind, **({"private": True} if private else {})})
 
 	def publish(self) -> None:
 		if self.task is None:
@@ -193,14 +201,23 @@ class Controller:
 			if answer in ("approve", "deny"):
 				return
 		self._final_answer_heard = text
+		# "Post this: Do not miss it. See you!" is one request: not split at sentences, not mistaken for filling a form.
+		if self.assistant is not None and not self._awaiting_reply() and carries_own_words(text):
+			if await self.assistant.handle(text.strip()):
+				return
 		for segment in intents.segments(text):
 			reading = getattr(getattr(self.assistant, "browse", None), "reader", None)
 			action = intents.reading_control(segment) if reading is not None and reading.active is not None else None
 			if action is not None:
 				await self.assistant.run_tool("reading_control", {"action": action})
 				continue
+			feed = getattr(self.assistant, "feed", None)
+			steer = intents.feed_control(segment) if feed is not None and feed.running else None
+			if steer is not None:
+				await self.assistant.run_tool("feed_control", {"action": steer})
+				continue
 			task = self.task
-			waiting = bool(task and task.status in (TaskStatus.needs_input, TaskStatus.needs_approval))
+			waiting = self._awaiting_reply()
 			intent = intents.classify(
 				segment,
 				question_pending=bool(task and task.question and task.status == TaskStatus.needs_input),
@@ -215,6 +232,14 @@ class Controller:
 				if await self.assistant.handle(segment):
 					continue
 			await self._dispatch(intent)
+
+	def _awaiting_reply(self) -> bool:
+		"""A question or a form is waiting on the user, so what they say next is about it first."""
+		task = self.task
+		return bool(task and (
+			(task.status == TaskStatus.needs_input and task.question)
+			or (task.kind == "form_fill" and task.status in (TaskStatus.needs_input, TaskStatus.needs_approval))
+		))
 
 	async def _dispatch(self, intent: intents.Intent) -> None:
 		kind = intent.kind
@@ -244,7 +269,7 @@ class Controller:
 		elif kind == "status":
 			self.say(self.describe_status())
 		elif kind == "repeat":
-			self.say(self._last_spoken or "I haven't said anything yet.")
+			self.say(self._last_spoken or "I haven't said anything yet.", private=self._last_private)
 		elif kind == "read_back":
 			self.say(self.read_back())
 		elif kind == "remember":
@@ -315,6 +340,7 @@ class Controller:
 			self.confirmations.deny_all()  # and no pending file/cart/clipboard action goes ahead
 		if self.assistant is not None:
 			self.assistant.cancel_all()  # desktop actions in flight (opening an app, finding a song) end here too
+		self.end_page_task()  # anything planned for a page action is stale from this instant
 		if task is None or task.status in TERMINAL_STATUSES:
 			self.say("Stopped.", "result")
 			return
@@ -327,9 +353,12 @@ class Controller:
 			task.status = TaskStatus.outcome_unknown
 			task.status_detail = "Stopped while a click was being sent; I can't undo it."
 			self.say("I stopped. The last click was already sent, so its result is unconfirmed.", "result")
-		else:
+		elif task.kind == "form_fill":
 			task.status_detail = "Stopped by you. Everything already filled stays on the page."
 			self.say("Stopped. What's already filled stays on the page.", "result")
+		else:
+			task.status_detail = "Stopped by you. Nothing else will be done."
+			self.say("Stopped. Nothing else will be done.", "result")
 		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
 		self.publish()
 
@@ -349,7 +378,11 @@ class Controller:
 		if task is None:
 			self.say("There's nothing to continue.")
 			return
-		if task.status == TaskStatus.paused or task.status == TaskStatus.outcome_unknown or task.status == TaskStatus.blocked:
+		if task.kind != "form_fill" and task.status not in TERMINAL_STATUSES:
+			# Only a form can be picked up from the page. Anything else is asked for again, so nothing is ever re-sent.
+			self.say("I'm waiting for you." if task.status == TaskStatus.needs_input else "Ask me again and I'll pick it up from what's on the page.")
+			return
+		if task.kind == "form_fill" and task.status in (TaskStatus.paused, TaskStatus.outcome_unknown, TaskStatus.blocked):
 			self._supersede("resumed")
 			task.status = TaskStatus.running
 			task.status_detail = "Checking the page again."
@@ -388,6 +421,8 @@ class Controller:
 			self.say("I don't see a page open in the Yuna browser.", "error")
 			return
 		blocked = self.gate.domain_blocked(target.get("url", ""))
+		if blocked and await self.allow_site(target.get("url", ""), "fill"):
+			blocked = None
 		if blocked:
 			self.say("I'm not allowed to fill forms on this site. You can allow it in settings.", "error")
 			self._emit(EventType.error, {"kind": "permission", "message": blocked})
@@ -727,16 +762,17 @@ class Controller:
 		self._written[field.field_id] = observed
 		self._ack_if_corrected(task_field)
 
-	async def _execute(self, action: Action, page_url: str, current_hash: str | None = None) -> ActionResult:
-		task = self.task
+	async def _execute(self, action: Action, page_url: str, current_hash: str | None = None, task: Task | None = None) -> ActionResult:
+		task = task or self.task
 		assert task is not None
 		async with self.browser.execution_lock:
 			# Give the user the turn: while they're speaking, no new mutation starts (bounded wait).
 			while time.monotonic() < self._hold_until:
 				await asyncio.sleep(0.05)
-			await self._running.wait()
-			if action.kind in (ActionKind.click, ActionKind.submit):
-				await self._wait_until_visible(action.target_id, action.execution_generation)
+			if task is self.task:
+				await self._running.wait()  # "pause" holds the task it paused, not a new page request
+			if action.kind in (ActionKind.click, ActionKind.submit, ActionKind.key):
+				await self._wait_until_visible(action.target_id, action.execution_generation, task)
 			# Checked after any wait: a stop or change while waiting makes this action stale, and the gate refuses it.
 			decision = self.gate.authorize(action, task, page_url, current_hash)
 			if not decision.allowed:
@@ -744,7 +780,9 @@ class Controller:
 			self.gate.record_executed(action)
 			self._in_flight = action
 			try:
-				if action.kind == ActionKind.fill and action.input_method == "set":
+				if action.kind == ActionKind.fill and action.input_method == "rich":
+					await self.browser.type_into(action.target_id, action.element_id, action.value or "")
+				elif action.kind == ActionKind.fill and action.input_method == "set":
 					await self.browser.set_value(action.target_id, action.element_id, action.value or "")
 				elif action.kind == ActionKind.fill:
 					await self.browser.fill_text(action.target_id, action.element_id, action.value or "")
@@ -754,6 +792,16 @@ class Controller:
 					await self.browser.set_checked(action.target_id, action.value or action.element_id, True)
 				elif action.kind in (ActionKind.click, ActionKind.submit):
 					await self.browser.click(action.target_id, action.element_id)
+				elif action.kind == ActionKind.key:
+					await self.browser.press_key(action.target_id, action.value or "")
+				elif action.kind == ActionKind.scroll:
+					await self.browser.scroll_element(action.target_id, action.element_id, int(action.value or "1"))
+				elif action.kind == ActionKind.upload:
+					await self.browser.set_files(action.target_id, action.element_id, [action.value or ""])
+				elif action.kind == ActionKind.navigate and action.element_id == "back":
+					await self.browser.go_back(action.target_id)
+				elif action.kind == ActionKind.navigate:
+					await self.browser.navigate(action.target_id, action.value or "")
 				return ActionResult(action_id=action.action_id, ok=True, outcome="done")
 			except (CDPDisconnected, asyncio.TimeoutError) as error:
 				return ActionResult(action_id=action.action_id, ok=False, outcome="unknown", detail=str(error))
@@ -762,7 +810,7 @@ class Controller:
 			finally:
 				self._in_flight = None
 
-	async def _wait_until_visible(self, target_id: str, generation: int) -> None:
+	async def _wait_until_visible(self, target_id: str, generation: int, task: Task | None = None) -> None:
 		"""A click needs the tab on screen (Chrome draws nothing for a hidden page). If it's hidden, say so once and
 		wait, without a timeout but stoppable, until it's back; then carry on from where we were."""
 		try:
@@ -770,23 +818,25 @@ class Controller:
 				return
 		except (CDPError, asyncio.TimeoutError):
 			return  # can't tell; the click reports its own problem
-		task = self.task
+		task = task or self.task
 		assert task is not None
 		previous = task.status_detail
 		task.status_detail = "Waiting for the browser window to be visible."
-		self.publish()
-		self.say("The form's tab isn't showing, so I can't click in it. Bring the browser window back and I'll carry on.")
+		if task is self.task:
+			self.publish()
+		self.say("That tab isn't showing, so I can't click in it. Bring the browser window back and I'll carry on.")
 		self._emit(EventType.notice, {"kind": "browser_hidden"})
-		while self._alive(generation):
+		while task.execution_generation == generation and task.status not in TERMINAL_STATUSES:
 			await asyncio.sleep(0.4)
 			try:
 				if await self.browser.is_visible(target_id):
 					break
 			except (CDPError, asyncio.TimeoutError):
 				continue
-		if self._alive(generation):
+		if task.execution_generation == generation and task.status not in TERMINAL_STATUSES:
 			task.status_detail = previous
-			self.publish()
+			if task is self.task:
+				self.publish()
 			self.say("Thanks. Carrying on.")
 
 	async def _highlight(self, generation: int, element_id: str, label: str, style: str) -> None:
@@ -895,6 +945,7 @@ class Controller:
 		task.status = TaskStatus.running
 		task.status_detail = "Submitting."
 		self.publish()
+		self._remember_submit(observation.url)
 		# Re-check the page right before acting: the approval covers these exact details only.
 		current = await self._observe(generation)
 		current_consents = [field for field in current.fields if CONSENT.search(field.label.lower()) and field.kind == FieldKind.checkbox]
@@ -1017,6 +1068,191 @@ class Controller:
 		task.approval.state = "granted" if approve else "denied"
 		self._resolve_waiter("approval", approve)
 
+	# ------------------------------------------------------------------ one-off page actions (same gate, same stop)
+
+	def new_page_task(self, target_id: str, url: str, goal: str) -> Task:
+		"""A short-lived task for one spoken page action. It carries the generation the gate checks."""
+		self.end_page_task()
+		self.page_task = Task(kind="browse", goal=goal[:200], target_id=target_id, target_url=url)
+		return self.page_task
+
+	def end_page_task(self) -> None:
+		if self.page_task is not None:
+			self.page_task.execution_generation += 1
+			self.page_task.status = TaskStatus.cancelled
+			self.page_task = None
+
+	def _remember_submit(self, url: str) -> None:
+		"""An approved submission records that this site may be submitted to; every submission still asks."""
+		if self.gate.sites is not None and self.gate.capability_missing(url, "submit"):
+			self.gate.sites.grant(url, ["submit"])
+
+	async def allow_site(self, url: str, capability: str = "click") -> bool:
+		"""Ask once per website before acting on it; the answer is remembered and can be revoked."""
+		if not self.gate.capability_missing(url, capability):
+			return True
+		sites = self.gate.sites
+		if sites is None or self.confirmations is None or not url.startswith(("http://", "https://")) or sites.blocked(url):
+			return False
+		host = site_host(url)
+		if capability == "upload":
+			title, what, grants = f"May I attach files on {host}?", "Attach files you choose. I'll still ask for each file.", ["click", "fill", "upload"]
+		else:
+			title, what, grants = f"May I click and type on {host}?", "Click and type for you. I'll still ask before anything is sent, posted or bought.", ["click", "fill"]
+		if not await self.confirmations.ask("site", title, [("Website", host), ("Lets Yuna", what)]):
+			return False
+		sites.grant(url, grants)
+		return True
+
+	async def act(
+		self, task: Task, kind: ActionKind, element_id: str, value: str | None = None, *,
+		input_method: str = "type", approval_id: str | None = None, current_hash: str | None = None,
+	) -> ActionResult:
+		"""Run one page action under `task`, authorised against the address the tab has right now."""
+		assert task.target_id
+		action = Action(
+			task_id=task.task_id, task_revision=task.revision, execution_generation=task.execution_generation, kind=kind,
+			target_id=task.target_id, element_id=element_id, value=value, input_method=input_method,
+			consequential=approval_id is not None, approval_id=approval_id,
+		)
+		try:
+			url = await self.browser.current_url(task.target_id)
+		except (CDPError, asyncio.TimeoutError) as error:
+			return ActionResult(action_id=action.action_id, ok=False, outcome="failed", detail=str(error))
+		return await self._execute(action, url, current_hash, task=task)
+
+	def _replace_task(self, task: Task) -> None:
+		"""A new real task replaces the old one; nothing from the old generation can run after this."""
+		if self.task and self.task.status not in TERMINAL_STATUSES:
+			self.task.execution_generation += 1
+			self.task.status = TaskStatus.cancelled
+			self._cancel_waiter("replaced")
+		self.end_page_task()
+		self.task = task
+		self._running.set()
+
+	async def approve_and_click(
+		self, *, goal: str, target_id: str, element_id: str, label: str, question: str,
+		summary: list[tuple[str, str]], material: Callable[[], Awaitable[dict[str, str] | None]],
+		verify: Callable[[], Awaitable[bool]], done: str,
+	) -> str:
+		"""Something that posts, sends, buys or deletes: show exactly what will happen, wait for a yes that is bound to
+		this task, site, control and these values, re-read them, click once, and check the result. Never retried.
+		Returns done | denied | changed | refused | unconfirmed | expired | cancelled."""
+		url = await self.browser.current_url(target_id)
+		if not await self.allow_site(url, "click"):
+			return "refused"
+		values = await material()
+		if values is None:
+			return "changed"
+		task = Task(kind="publish", goal=goal[:200], target_id=target_id, target_url=url)
+		self._replace_task(task)
+		generation = task.execution_generation
+		approval = ApprovalRequest(
+			task_id=task.task_id, task_revision=task.revision, action_kind="submit", target_origin=origin_of(url),
+			target_element=element_id, params_hash=params_hash(values), summary=summary,
+			expires_at=now_ms() + self.settings.approval_ttl_seconds * 1000,
+		)
+		task.approval = approval
+		task.status = TaskStatus.needs_approval
+		task.status_detail = f"Waiting for your go-ahead: {label}."
+		try:
+			await self._highlight(generation, element_id, label, "approval")
+			self.publish()
+			self.say(question, "approval", private=True)  # it quotes what's on the page
+			try:
+				granted = await self._wait("approval", generation, timeout=self.settings.approval_ttl_seconds)
+			except asyncio.TimeoutError:
+				approval.state = "expired"
+				self._finish_task(task, TaskStatus.cancelled, "The approval timed out. Nothing was sent.")
+				return "expired"
+			if not granted:
+				approval.state = "denied"
+				self._finish_task(task, TaskStatus.cancelled, "Not done. Nothing was sent.")
+				return "denied"
+			task.status = TaskStatus.running
+			task.status_detail = f"{label}."
+			self.publish()
+			self._remember_submit(url)
+			current = await material()
+			now_url = await self.browser.current_url(target_id)
+			self._check(generation)
+			if current is None or origin_of(now_url) != approval.target_origin or params_hash(current) != approval.params_hash:
+				approval.state = "superseded"
+				task.approval = None
+				self._finish_task(task, TaskStatus.cancelled, "The page changed after you approved, so I didn't do it.")
+				return "changed"
+			result = await self.act(
+				task, ActionKind.submit, element_id, approval_id=approval.approval_id, current_hash=params_hash(current)
+			)
+			if not result.ok and result.outcome == "refused":
+				self._finish_task(task, TaskStatus.cancelled, f"Not done: {result.detail}.")
+				return "cancelled" if task.status == TaskStatus.cancelled or "superseded" in result.detail else "refused"
+			async with self.busy("Checking that it worked"):
+				confirmed = await verify()
+			self._check(generation)
+		except Superseded:
+			return "cancelled"
+		except asyncio.CancelledError:
+			self._abandon(task)
+			raise
+		task.approval = None
+		self._emit(EventType.clear_highlight, {})
+		if confirmed:
+			task.outcome = done
+			self._finish_task(task, TaskStatus.completed, done)
+			return "done"
+		self._finish_task(task, TaskStatus.outcome_unknown, "I pressed it but couldn't confirm it worked. I won't press it again.")
+		return "unconfirmed"
+
+	def _abandon(self, task: Task) -> None:
+		"""The request behind this task was replaced or cancelled: nothing it was waiting for can still happen."""
+		if task.status in TERMINAL_STATUSES:
+			return
+		task.execution_generation += 1
+		task.approval = None
+		self._cancel_waiter("replaced")
+		self._finish_task(task, TaskStatus.cancelled, "Cancelled. Nothing was sent.")
+
+	def _finish_task(self, task: Task, status: TaskStatus, detail: str) -> None:
+		if task.status in TERMINAL_STATUSES:
+			return  # already stopped or replaced
+		task.status = status
+		task.status_detail = detail
+		self.store.record_activity(task.task_id, task.kind, status.value, task.goal, task.evidence)
+		if task is self.task:
+			self.publish()
+
+	async def wait_for_sign_in(
+		self, *, goal: str, site: str, target_id: str, url: str,
+		signed_in: Callable[[], Awaitable[bool]], timeout: float = 300, poll: float = 1.0,
+	) -> str:
+		"""Hold the task while the user signs in themselves (password, passkey, MFA, CAPTCHA). Yuna only watches for the
+		sign-in wall to go away. Returns signed_in | timeout | cancelled."""
+		task = Task(kind="sign_in", goal=goal[:200], target_id=target_id, target_url=url)
+		self._replace_task(task)
+		generation = task.execution_generation
+		task.status = TaskStatus.needs_input
+		task.blocker = "sign_in"
+		task.status_detail = f"Waiting for you to sign in to {site}. I never see or keep your password."
+		self.publish()
+		deadline = time.monotonic() + timeout
+		try:
+			while self.task is task and self._alive(generation):
+				if await signed_in():
+					if not (self.task is task and self._alive(generation)):
+						break
+					self._finish_task(task, TaskStatus.completed, f"Signed in to {site}.")
+					return "signed_in"
+				if time.monotonic() > deadline:
+					self._finish_task(task, TaskStatus.cancelled, "I stopped waiting for the sign-in.")
+					return "timeout"
+				await asyncio.sleep(poll)
+		except asyncio.CancelledError:
+			self._abandon(task)
+			raise
+		return "cancelled"
+
 	# ------------------------------------------------------------------ corrections
 
 	async def correct(self, intent: intents.Intent) -> None:
@@ -1092,7 +1328,7 @@ class Controller:
 		if task.status == TaskStatus.needs_input and task.question:
 			return f"I'm waiting for you: {task.question.prompt}"
 		if task.status == TaskStatus.needs_approval:
-			return "Everything's filled. I'm waiting for your go-ahead to submit."
+			return "I'm waiting for your go-ahead. Say yes to do it, or no." if task.kind != "form_fill" else "Everything's filled. I'm waiting for your go-ahead to submit."
 		return task.status_detail or f"The task is {task.status.value.replace('_', ' ')}."
 
 	def read_back(self) -> str:
@@ -1143,7 +1379,7 @@ class Controller:
 
 	async def where_is(self, query: str) -> None:
 		target = self._selected_target
-		if target and not self.gate.domain_blocked(target.get("url", "")) and query:
+		if target and not self.gate.capability_missing(target.get("url", ""), "inspect") and query:
 			try:
 				found = await self.browser.find(target["targetId"], query)
 				metrics = await self.browser.metrics(target["targetId"])

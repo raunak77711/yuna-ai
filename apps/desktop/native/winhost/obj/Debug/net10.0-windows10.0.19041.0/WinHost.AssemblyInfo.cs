@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("yuna-winhost")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+9bf3f36739ade57ab9b7835e877f0909c80845d8")]
 [assembly: System.Reflection.AssemblyProductAttribute("yuna-winhost")]
 [assembly: System.Reflection.AssemblyTitleAttribute("yuna-winhost")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

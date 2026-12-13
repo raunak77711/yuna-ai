@@ -46,7 +46,12 @@ export const DESKTOP_COMMANDS = {
 	'ocr.read': z.object({ hwnd: hwnd.optional() }), // Windows' own OCR of one window, on this PC
 	'keys.press': z.object({ key: z.enum(['enter', 'escape', 'tab', 'up', 'down', 'left', 'right']), hwnd: hwnd.optional() }),
 	// Handled by the shell itself, not the helper.
-	screenshot: z.object({}),
+	screenshot: z.object({ target: z.enum(['window', 'region']).optional(), hwnd: hwnd.optional() }),
+	'screen.capture': z.object({ hwnd: hwnd.optional() }), // a picture for the chosen vision model; never saved
+	'screen.share': z.object({ state: z.enum(['on', 'paused', 'off']), label: short(120).optional() }), // the on-screen indicator
+	'image.save': z.object({ name: z.string().regex(/^[\w -]{1,40}$/), data_b64: z.string().min(1).max(60_000_000) }),
+	camera: z.object({ action: z.enum(['open', 'capture', 'retake', 'save', 'close']) }),
+	'files.check_upload': z.object({ path: short(600).min(3) }), // may this file be attached to a website?
 	'ui.hide': z.object({}),
 	'ui.show': z.object({}),
 	'browser.open': z.object({}),
@@ -85,10 +90,17 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
-const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read']);
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle']);
-const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read']);
-export function permissionRefusal(cmd: string, allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean }): string | null {
+const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read', 'screen.capture', 'screen.share', 'image.save']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload']);
+const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
+export function permissionRefusal(
+	cmd: string,
+	allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean; allowCamera?: boolean },
+	args: Record<string, unknown> = {},
+): string | null {
+	// Ending something is never refused: a switch turned off mid-way must not leave a camera or an indicator up.
+	if ((cmd === 'screen.share' && args.state === 'off') || (cmd === 'camera' && args.action === 'close')) return null;
+	if (cmd === 'camera' && allow.allowCamera === false) return 'Camera access is off in Settings → Permissions.';
 	if (SCREEN_COMMANDS.has(cmd) && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
 	if (cmd === 'screenshot') return null; // taken by the shell itself, not the helper
 	if (FILE_COMMANDS.has(cmd) && !allow.allowFiles) return 'File access is off in Settings → Permissions.';

@@ -2,6 +2,8 @@
 # Run after every change:  powershell -ExecutionPolicy Bypass -File scripts/deploy.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# Some terminals pass the folder as c:\... ; Docker's builder then thinks the project's own Dockerfiles are outside it.
+$root = $root.Substring(0, 1).ToUpperInvariant() + $root.Substring(1)
 Push-Location $root
 try {
 	& (Join-Path $PSScriptRoot 'setup.ps1')

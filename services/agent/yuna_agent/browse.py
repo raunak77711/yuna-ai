@@ -11,27 +11,19 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from urllib.parse import quote_plus
 
 from .browser.cdp import CDPError
 from .browser.pages import BrowserPages, host
 from .browser.session import BrowserUnavailable
 from .documents import Document, DocumentError, from_html_blocks, parse_document, parse_wikipedia_extract, relevant_excerpt
 from .reading import Reader
+from .web import site_url
 
 log = logging.getLogger("yuna.browse")
 
-SITES = {
-	"wikipedia": "https://en.wikipedia.org",
-	"daraz": "https://www.daraz.com.np",
-	"x": "https://x.com",
-	"twitter": "https://x.com",
-	"linkedin": "https://www.linkedin.com",
-	"gmail": "https://mail.google.com",
-	"youtube": "https://www.youtube.com",
-	"github": "https://github.com",
-	"google": "https://www.google.com",
-}
-BOOK_EXTENSIONS = ["epub", "pdf", "txt", "md", "markdown"]
+BLANK_TABS = ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")
+BOOK_EXTENSIONS = ["epub", "pdf", "txt", "md", "markdown", "docx", "pptx", "xlsx"]
 QUESTION_BUDGET = 9000  # characters of page/book text given to the model with a question (fits a 4k-token context)
 
 
@@ -56,18 +48,26 @@ class BrowseSkill:
 	# ---------------------------------------------------------------- tabs and pages
 
 	async def browse(self, site: str) -> dict:
-		key = site.strip().lower().removeprefix("the ").removesuffix(".com")
-		url = SITES.get(key) or (site.strip() if re.match(r"^https?://", site.strip()) else None)
-		if url is None and re.match(r"^[\w-]+(\.[\w-]+)+(/.*)?$", site.strip()):
-			url = "https://" + site.strip()
-		if url is None:
-			url = f"https://www.google.com/search?q={site.strip().replace(' ', '+')}"
+		url = site_url(site) or f"https://www.google.com/search?q={quote_plus(site.strip())}"
+		gate = getattr(self.a.controller, "gate", None)
+		if gate is not None and gate.capability_missing(url, "navigate"):
+			return {"ok": False, "say": f"You've blocked {host(url)}, so I won't open it."}
 		async with self.a.busy("Opening the page"):
-			self.tab = await self.a._with_browser(lambda: self.pages.open(url))
+			self.tab = await self.a._with_browser(lambda: self._show(url))
 		landed = next((t for t in await self.pages.tabs() if t["id"] == self.tab), {})
 		if not landed:
 			return {"ok": False, "say": "The page didn't open."}
 		return {"ok": True, "say": f"Opened {host(landed['url']) or host(url)} in the Yuna browser.", "url": landed["url"]}
+
+	async def _show(self, url: str) -> str:
+		"""Bring the page up, reusing a tab already on that address (left as it is) or an empty one."""
+		tabs = await self.pages.tabs()
+		same = next((t for t in tabs if t["url"].rstrip("/") == url.rstrip("/")), None)
+		if same:
+			await self.pages.activate(same["id"])
+			return same["id"]
+		blank = next((t for t in tabs if t["url"] in BLANK_TABS), None)
+		return await self.pages.open(url, reuse=blank["id"] if blank else None)
 
 	async def list_tabs(self) -> dict:
 		tabs = await self.a._with_browser(self.pages.tabs)

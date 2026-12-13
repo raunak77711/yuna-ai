@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Watch — Clipboardia (test site)</title>
+<meta name="author" content="Summit Stories">
+<meta name="description" content="Local people, old maps and a few arguments: where mountain names come from. Filmed near Pokhara.">
+<style>body{font:15px/1.6 system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 20px}video{width:640px;height:360px;background:#000}</style></head>
+<body>
+<header><nav><a href="/videos">Home</a></nav></header>
+<main><video data-video-id="watch"></video><h1 id="title">A video</h1></main>
+<script>
+const names = ['How mountains get their names', 'Cooking dal bhat for twenty people', 'A quiet hour of rain on a tin roof', 'Fixing a bicycle chain in two minutes', 'Why the night sky is dark', 'Learning the madal: first rhythms'];
+const n = Number(new URLSearchParams(location.search).get('v') || 1);
+document.getElementById('title').textContent = names[n - 1] || 'A video';
+document.title = (names[n - 1] || 'A video') + ' — Clipboardia';
+</script>
+</body>
+</html>

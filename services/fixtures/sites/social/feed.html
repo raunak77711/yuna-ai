@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Feed — Ripple (test site)</title>
+<style>body{font:15px/1.6 system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 20px}button{padding:8px 16px}article{border:1px solid #ddd;border-radius:8px;padding:12px;margin:12px 0}[role=dialog]{border:2px solid #333;padding:16px;border-radius:8px;margin:12px 0}[contenteditable]{border:1px solid #999;min-height:80px;padding:8px}</style></head>
+<body>
+<header><nav><a href="/social/feed">Home</a></nav></header>
+<main>
+	<h1>Your feed</h1>
+	<button type="button" id="start">Start a post</button>
+	<div role="dialog" aria-label="Create a post" id="composer" hidden>
+		<div contenteditable="true" role="textbox" aria-label="What do you want to talk about?" id="text"></div>
+		<button type="button" id="post" disabled>Post</button>
+		<button type="button" id="close">Close</button>
+	</div>
+	<p role="status" id="status"></p>
+	<section id="posts">
+		<article><h2>Asha Rai</h2><p>Welcome to Ripple, a test network for Yuna.</p><button type="button" class="like">Like</button></article>
+	</section>
+	<button type="button" id="delete">Delete account</button>
+</main>
+<script>
+if (!localStorage.getItem('ripple-signed-in')) location.replace('/social/login');
+const $ = (id) => document.getElementById(id);
+window.__clicks = { like: 0, post: 0, delete: 0 };
+$('start').onclick = () => { $('composer').hidden = false; $('text').focus(); };
+$('close').onclick = () => { $('composer').hidden = true; };
+$('text').addEventListener('input', () => { $('post').disabled = !$('text').innerText.trim(); });
+document.querySelectorAll('.like').forEach((b) => (b.onclick = () => window.__clicks.like++));
+$('delete').onclick = () => { window.__clicks.delete++; $('status').textContent = 'Account deleted (not really: this is a test site).'; };
+$('post').onclick = async () => {
+	window.__clicks.post++;
+	const text = $('text').innerText.trim();
+	const response = await fetch('/api/social/posts', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+	if (!response.ok) { $('status').textContent = 'Something went wrong. Your post was not sent.'; return; }
+	const article = document.createElement('article');
+	article.innerHTML = '<h2>You</h2><p></p>';
+	article.querySelector('p').textContent = text;
+	$('posts').prepend(article);
+	$('text').innerText = '';
+	$('post').disabled = true;
+	$('composer').hidden = true;
+	$('status').textContent = 'Your post is live.';
+};
+</script>
+</body>
+</html>

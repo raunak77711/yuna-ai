@@ -37,6 +37,7 @@ export default defineConfig(({ mode }) => {
 							capsule: resolve(__dirname, 'src/renderer/capsule.html'),
 							overlay: resolve(__dirname, 'src/renderer/overlay.html'),
 							orb: resolve(__dirname, 'src/renderer/orb.html'),
+							media: resolve(__dirname, 'src/renderer/media.html'),
 							home: resolve(__dirname, 'src/renderer/home.html'),
 							preview: resolve(__dirname, 'src/renderer/preview.html'),
 						},

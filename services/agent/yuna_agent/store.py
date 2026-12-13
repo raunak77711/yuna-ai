@@ -60,6 +60,7 @@ class Store:
 				timezone TEXT, status TEXT, created_at INTEGER, last_fired_at INTEGER);
 			CREATE TABLE IF NOT EXISTS audit (audit_id TEXT PRIMARY KEY, at INTEGER, tool TEXT, permission TEXT, summary TEXT,
 				outcome TEXT, detail TEXT);
+			CREATE TABLE IF NOT EXISTS site_permissions (host TEXT PRIMARY KEY, capabilities TEXT, updated_at INTEGER);
 			"""
 		)
 		self._aes = AESGCM(base64.urlsafe_b64decode(key_b64)) if key_b64 else None
@@ -194,6 +195,26 @@ class Store:
 		with self._lock, self._db:
 			self._db.execute("INSERT OR REPLACE INTO app_settings VALUES ('ai_config',?,?)", (json.dumps(config), now_ms()))
 
+	# ---- website permissions (which sites Yuna may act on; asked once, listed and revocable in Settings) ----
+
+	def site_capabilities(self, host: str) -> list[str]:
+		with self._lock:
+			row = self._db.execute("SELECT capabilities FROM site_permissions WHERE host=?", (host,)).fetchone()
+		return json.loads(row[0]) if row else []
+
+	def set_site_capabilities(self, host: str, capabilities: list[str]) -> None:
+		with self._lock, self._db:
+			self._db.execute("INSERT OR REPLACE INTO site_permissions VALUES (?,?,?)", (host[:253], json.dumps(capabilities), now_ms()))
+
+	def delete_site(self, host: str) -> bool:
+		with self._lock, self._db:
+			return self._db.execute("DELETE FROM site_permissions WHERE host=?", (host,)).rowcount > 0
+
+	def sites(self) -> list[dict]:
+		with self._lock:
+			rows = self._db.execute("SELECT host, capabilities, updated_at FROM site_permissions ORDER BY host").fetchall()
+		return [{"host": host, "capabilities": json.loads(capabilities), "updated_at": at} for host, capabilities, at in rows]
+
 	# ---- reading positions (where each article or book was left; titles and positions only, never the text) ----
 
 	def save_reading(self, doc_id: str, title: str, source: str, location: str, chapter: int, paragraph: int, finished: bool = False) -> None:
@@ -299,4 +320,5 @@ class Store:
 			"reminders": self.reminders(include_done=True),
 			"reading": self.readings(500),
 			"audit": self.audit(1000),
+			"sites": self.sites(),
 		}

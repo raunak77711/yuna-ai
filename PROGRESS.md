@@ -119,3 +119,34 @@ Needs you:
 - [ ] Download a model in Settings → AI. None was downloaded for you.
 - [ ] Sign in to Daraz, Gmail and other sites in the managed browser before using them.
 - [ ] Try the installer on a fresh machine, and click through the uninstall questions.
+
+## 2026-12-12 — Operating websites, screen, camera and files by voice
+
+Details and what was measured: docs/validation.md, section "Operating pages, screen, camera and files".
+
+Done:
+- [x] Websites open in the Yuna browser only (`open youtube` used to hand the address to the default browser).
+- [x] Page operation: read the items in page order, follow-ups ("the second one"), open, go back, scroll, click and type by name, press keys, where am I, list buttons/links/headings. A generic DOM reader (`browser/pagemap.js`) with an accessibility-tree fallback; no per-site selectors.
+- [x] Per-website permission: looking is free; click and type are asked once per site; upload is its own permission; send, post, buy, delete and upload ask every time. Listed and revocable in Settings → Permissions.
+- [x] Sign-in hand-over: Yuna notices a sign-in wall, waits while you sign in yourself, then carries on. It never types a password.
+- [x] Publishing: the text is read back, posted once after your yes, then checked. Changed text or page means no post.
+- [x] Short-video feeds: keep scrolling, pause, resume, faster, slower, next, previous, stop.
+- [x] Attaching a file: finds it, confirms the name, never submits. Key, password and `.env` files are refused.
+- [x] Screen: describe, watch a window with an on-screen indicator, screenshots (screen, window, page, full page, crop) with a preview.
+- [x] Camera: asks first, shows the picture, saves only when told.
+- [x] Reading aloud now includes Word, PowerPoint and Excel.
+- [x] Page and screen words are not sent to Gemini's voice; this PC reads them out.
+- [x] `deploy.ps1` works from a terminal that reports the folder as `c:\...` (Docker refused to build there).
+
+Not verified:
+- [ ] Real websites (YouTube, Shorts, TikTok, LinkedIn). Everything browser-side ran on local test pages.
+- [ ] A real microphone, a real webcam, and a person using Yuna without sight or hands.
+- [ ] Gemini Live with the new tools and the local reading of private text.
+- [ ] Any vision model (none is downloaded): "what does this picture show", clicking by sight.
+- [ ] Screen description and watching on a real window through the running app (tested with a fake desktop).
+- [ ] `npm run package`: the installer was not rebuilt.
+
+Open limits:
+- Local speech recognition is English only (`base.en`). Nepali and mixed commands are understood as text; by voice they need Gemini (Hybrid) or a multilingual Whisper model.
+- Without a model, "what does this button do" and open questions about a page are not answered.
+- Focus changes are reported when asked ("where am I"), not announced continuously.

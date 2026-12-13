@@ -80,7 +80,7 @@ async def test_read_book_finds_reads_and_starts_reading(tmp_path):
 	result = await assistant.run_tool("read_book", {"query": "kettle"})
 	await asyncio.sleep(0.05)
 	assert result["ok"], result
-	assert shell.requests[0][0] == "files.find" and shell.requests[0][1]["extensions"] == ["epub", "pdf", "txt", "md", "markdown"]
+	assert shell.requests[0][0] == "files.find" and shell.requests[0][1]["extensions"] == ["epub", "pdf", "txt", "md", "markdown", "docx", "pptx", "xlsx"]
 	assert shell.requests[1] == ("document.read", {"path": "C:\\Users\\me\\Documents\\kettle.txt"})
 	start = [e.payload for e in drain(queue) if e.event_type == EventType.reading][-1]
 	assert start["action"] == "start" and start["paragraphs"][-1] == "The kettle sang on the stove."

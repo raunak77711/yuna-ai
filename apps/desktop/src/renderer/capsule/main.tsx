@@ -144,6 +144,20 @@ function App() {
 
 	const idleMs = () => Math.max(2, settingsRef.current?.idleSeconds ?? 7) * 1000;
 
+	// Live mode: words quoted from a page or the screen are never handed to Gemini, so this PC's own voice says them.
+	// The live microphone sends silence meanwhile; speaking over it (or Stop) cancels the reading and reopens it.
+	const privateLines = useRef(0);
+	function speakPrivately(text: string) {
+		if (!text) return;
+		livePlayer.flush();
+		privateLines.current += 1;
+		audio.sealed = true;
+		speaker.read(text, () => {
+			privateLines.current -= 1;
+			audio.sealed = privateLines.current > 0;
+		});
+	}
+
 	// ---------- reading aloud (long-form speech the owner asked for; not cut by the quiet budget)
 	function showReading() {
 		const r = reading.current;
@@ -377,6 +391,7 @@ function App() {
 						if (event.execution_generation != null && current && event.execution_generation < current.execution_generation) break;
 						const s = settingsRef.current;
 						if (s?.speech === 'voice' && !liveMode()) speaker.say(payload.text, event.execution_generation);
+						else if (s?.speech === 'voice' && payload.private) speakPrivately(String(payload.text ?? ''));
 						if (s?.speech === 'screen-reader') announce(payload.text, payload.kind === 'error');
 						setCaption(payload.text);
 						if (!current || ['completed', 'cancelled'].includes(current.status) || payload.kind === 'info') {

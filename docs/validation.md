@@ -247,3 +247,25 @@ Same laptop. Branch `feat/local-models`.
 - The installer was not tried on a fresh machine.
 - The interactive uninstall answers were not clicked through.
 - Reminders firing as Windows notifications were not watched live over hours.
+
+## Operating pages, screen, camera and files (2026-12-12)
+
+Same laptop, Docker 29.9.2, local only (no model downloaded).
+
+**Automated tests**
+
+| Where | Result |
+|---|---|
+| Agent, on the host | 423 passed, including 21 that drive a real headless Chrome against the local test pages (`test_live_browser.py`) |
+| Agent, in the Docker `agent-tests` image | the browser tests are skipped there (no Chrome) |
+| Desktop (`npm test`) | 69 passed; typecheck and build are clean |
+
+The real-browser tests found four faults that the earlier tests did not: a post containing "do this" was read as form filling; a spoken post lost its closing period and would have been split at sentences; a success message in a status line was reported as "unconfirmed"; a stop landing just before a click was described as "not allowed".
+
+**Live, against the deployed stack** (agent in Docker, managed Chrome on this PC, a script in the desktop app's place): 12 of 12. Read titles in page order; opened the third; went back; clicked by name; kept scrolling a short-video feed, then stayed put after Stop, with no likes or follows; asked before "Delete account" and pressed it once after yes; attached a PDF after a yes without submitting; captured a full page.
+
+**Desktop app**
+- The camera, preview and indicator windows, driven with Chromium's fake camera: photo, retake, save only on request, crop, close; another window was refused the camera; Stop on the indicator removes it.
+- The real app with the deployed agent: a full-page picture was opened in the browser, saved and confirmed. Camera, screen capture and watching were not run through the full app.
+
+The test pages are `/videos`, `/videos/shorts`, `/social/login`, `/social/feed` and `/upload` on http://localhost:8088.

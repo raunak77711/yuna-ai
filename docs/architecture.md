@@ -53,6 +53,18 @@ Form flow (`Controller._form_flow`), one loop per page:
 
 Corrections (`Controller.correct`) record the decision, raise the revision and generation, and resume from the observed state. Yuna does not start over.
 
+## Operating any page
+
+For requests that aren't a form, `web.py`, `feed.py` and `screen.py` use the same controller and gate as form filling.
+
+- **Reading a page.** `browser/pagemap.js` returns headings, controls, the listed items in visual order, sign-in walls, dialogs and messages. The accessibility tree and then a confirmed vision guess are fallbacks. Passwords are never read.
+- **Acting.** Every click, key, scroll, fill, upload and navigation is an `Action` checked by `PermissionGate`: current generation and revision, the bound tab, and the website's permissions (`sites.py`). Looking needs none; click and fill are asked once per host; upload separately. A blocked host refuses everything.
+- **Consequential controls** (send, post, buy, delete, submit, agree, account changes) go through `approve_and_click`: an approval bound to task, origin, element and a hash of what's written, re-read before the single click, verified afterwards, never retried.
+- **Sign-in.** The task waits as `sign_in` while the user signs in; "Stop" ends the wait.
+- **Scrolling a feed** is one cancellable loop that owns a page task. Another request, Stop, leaving the feed or hiding the tab ends it.
+- **Private words.** Text quoted from a page or the screen is marked `private`: the Live bridge does not relay it, tool results to Gemini are redacted, and the capsule speaks it locally while sending silence to the live microphone.
+- **Camera and watching** live in the shell (`mediaWindows.ts`). Video is granted only to the camera window. Nothing watches unless the indicator window is showing.
+
 ## Voice path
 
 `AudioManager` is the only owner of the microphone. It captures 16 kHz mono through an AudioWorklet in 20 ms frames, with an adaptive energy VAD and a pre-roll buffer. It routes audio to one of four destinations: off, command (Whisper), wake (Whisper wake model), or live (Gemini Live once configured). When Yuna is speaking and you start talking, the shell sends `hold` and no new browser action starts until `release` (barge-in). In Live mode, server `interrupted` stops playback. A spoken "stop" cancels the task immediately.
@@ -63,7 +75,7 @@ The overlay is one transparent, click-through, content-protected window per disp
 
 ## Files
 
-- `services/agent/yuna_agent/`: `controller.py` (task controller), `permissions.py` (gate), `browser/` (CDP client, session, `extract.js`), `matcher.py`, `intents.py`, `store.py`, `gemini.py`, `events.py`, `contracts.py`, `app.py` (HTTP/WS)
+- `services/agent/yuna_agent/`: `controller.py` (task controller), `permissions.py` (gate), `sites.py`, `web.py`, `feed.py`, `screen.py`, `routes.py`, `semantics.py`, `browser/` (CDP client, session, `extract.js`, `pagemap.js`), `matcher.py`, `intents.py`, `store.py`, `gemini.py`, `events.py`, `contracts.py`, `app.py` (HTTP/WS)
 - `apps/desktop/src/`: `main/` (main process, agent connection, geometry), `preload/`, `renderer/` (capsule, overlay, home with its settings sheet, preview), `shared/contracts.ts`
 - `services/stt/app.py`, `services/fixtures/`
 - `tests/e2e/drive.py`, `services/agent/tests/`

@@ -178,6 +178,11 @@ export interface Diagnostics {
 	live_voice: string;
 }
 
+export interface SiteGrant {
+	host: string;
+	capabilities: string[];
+}
+
 const ok = <T,>(value: any, fallback: T): T => (value && !value.error ? (value as T) : fallback);
 
 export const api = {
@@ -206,6 +211,10 @@ export const api = {
 	setFact: (key: string, label: string, value: string) => yuna_agent('PUT', `/v1/profile/${key}`, { label, value }),
 	deleteFact: (key: string) => yuna_agent('DELETE', `/v1/profile/${key}`),
 	exportAll: () => yuna_agent('GET', '/v1/export'),
+	// which websites Yuna may click, type, attach or submit on (granted by voice or a yes, revocable here)
+	sites: async () => ok<{ sites: SiteGrant[] }>(await yuna_agent('GET', '/v1/sites'), { sites: [] }).sites,
+	forgetSite: (host: string) => yuna_agent('DELETE', `/v1/sites/${host}`),
+	blockSite: (host: string) => yuna_agent('PUT', `/v1/sites/${host}/block`),
 	diagnostics: async () => {
 		const data = await yuna_agent('GET', '/v1/diagnostics');
 		return data && !data.error ? (data as Diagnostics) : null;
