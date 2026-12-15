@@ -48,6 +48,7 @@ WHISPER_HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "tha
 bus = EventBus()
 echo = EchoGuard()  # remembers what Yuna said, so her own voice coming back through the microphone is never obeyed
 bus.taps.append(echo.observe)
+bus.taps.append(lambda event: assistant.journal.begin(event.payload.get("text", "")) if event.event_type == EventType.transcript and event.payload.get("role") == "user" and event.payload.get("final") else None)  # Live and Whisper requests start an episode too
 browser = BrowserSession(settings.browser_cdp_host, settings.browser_cdp_port)
 store = Store(settings.data_dir, __import__("os").environ.get("YUNA_DATA_KEY", ""))
 sites = SiteAccess(store)

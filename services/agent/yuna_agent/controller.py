@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
-from . import intents
+from . import intents, workflows
 from .assistant import carries_own_words, route_locally
 from .browser.cdp import CDPDisconnected, CDPError
 from .browser.session import BrowserSession, BrowserUnavailable
@@ -196,6 +196,9 @@ class Controller:
 
 	async def utterance(self, text: str, input_mode: str = "voice") -> None:
 		self._hold_until = 0.0
+		journal = getattr(self.assistant, "journal", None)
+		if journal is not None:
+			journal.begin(text)  # a new request: what succeeds from here can be remembered
 		if self.consents is not None and self.consents.pending:
 			# A spoken yes/no answers the pending "send this to Gemini?" question first; anything else means no.
 			answer = intents.classify(text, question_pending=False, approval_pending=True).kind
@@ -292,7 +295,7 @@ class Controller:
 		elif kind == "remember":
 			self.remember_workflow()
 		elif kind == "run_workflow":
-			await self.run_workflow(intent.slots.get("name", ""))
+			await self.run_workflow(intent.slots.get("name", ""), intent.slots.get("value", ""))
 		elif kind == "answer":
 			self._resolve_waiter("answer", intent.slots.get("answer", intent.text))
 		elif kind == "correction":
@@ -1446,7 +1449,7 @@ class Controller:
 	def remember_workflow(self) -> None:
 		task = self.last_completed
 		if task is None or task.status != TaskStatus.completed or task.kind != "form_fill":
-			self.say("I can only remember a task after it finishes successfully.")
+			self._remember_tools()
 			return
 		body = build_workflow(task)
 		profile_values = set(self.store.approved_values().values())
@@ -1458,14 +1461,53 @@ class Controller:
 		self._emit(EventType.notice, {"kind": "workflow_saved", "workflow_id": workflow_id, "name": name})
 		self.say(f"Saved “{name}”. Say “run {name} workflow” next time.", "result")
 
-	async def run_workflow(self, name: str) -> None:
-		workflows = await asyncio.to_thread(self.store.workflows)
-		if not workflows:
+	def _remember_tools(self) -> None:
+		"""Save the last task made of Yuna's own tools (open, play, navigate) as a parameterized workflow."""
+		journal = getattr(self.assistant, "journal", None)
+		if journal is None:
+			self.say("I can only remember a task after it finishes successfully.")
+			return
+		taken = {wf["name"] for wf in self.store.workflows()}
+		protected = set(self.store.approved_values(demo=False).values())
+		body = workflows.build(journal, protected, taken)
+		if isinstance(body, str):
+			self.say(body)
+			return
+		workflow_id = self.store.save_workflow(body["name"], body)
+		self._emit(EventType.notice, {"kind": "workflow_saved", "workflow_id": workflow_id, "name": body["name"]})
+		asks = [p["label"] for p in body["parameters"] if p["ask"]]
+		fixed = [p["label"] for p in body["parameters"] if not p["ask"]]
+		detail = f" I'll ask for {', '.join(asks)} each time." if asks else (f" Say “with …” to change {fixed[-1]}." if fixed else "")
+		self.say(f"Saved “{body['name']}”: {len(body['steps'])} step{'s' if len(body['steps']) != 1 else ''}.{detail} Say “run {body['name']} workflow” to repeat it.", "result")
+
+	async def _run_tool_workflow(self, workflow: dict, value: str) -> None:
+		steps, problem = workflows.fill(workflow, value)
+		if problem:
+			self.say(problem)
+			return
+		self.say(f"Running “{workflow['name']}”: {len(steps)} step{'s' if len(steps) != 1 else ''}. I check each one before the next.")
+		for index, (tool, args) in enumerate(steps, 1):
+			result = await self.assistant.run_step(tool, args)
+			if not result.get("ok"):
+				self.say(f"I stopped at step {index} of {len(steps)} ({tool.replace('_', ' ')}): {result.get('say') or 'it did not work'} Nothing after it ran.", "error")
+				return
+			if result.get("say") and index == len(steps):
+				self.say(result["say"], "result", private=bool(result.get("private")))
+		await asyncio.to_thread(self.store.mark_workflow_success, workflow["workflow_id"])
+
+	async def run_workflow(self, name: str, value: str = "") -> None:
+		workflows_saved = await asyncio.to_thread(self.store.workflows)
+		if not workflows_saved:
 			self.say("You haven't saved any workflows yet.")
 			return
+		if not value and " with " in name:  # said to Gemini Live as one phrase
+			name, value = name.split(" with ", 1)
 		wanted = set(normalize(name).split())
-		scored = sorted(workflows, key=lambda wf: -len(wanted & set(normalize(wf["name"]).split())))
+		scored = sorted(workflows_saved, key=lambda wf: -len(wanted & set(normalize(wf["name"]).split())))
 		workflow = scored[0]
+		if workflow["body"].get("kind") == "tools":
+			await self._run_tool_workflow(workflow, value)
+			return
 		start_url = workflow["body"].get("start_url")
 		current = self._selected_target
 		if start_url and (current is None or origin_of(current.get("url", "")) != origin_of(start_url) or "/apply" not in current.get("url", "")):

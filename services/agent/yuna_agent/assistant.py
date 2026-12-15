@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import quote_plus
 
 from . import intents, local_plan, routes
+from .workflows import Journal
 from .contracts import EventType
 from .feed import FeedSkill
 from .operate import Operator
@@ -136,6 +137,7 @@ class Assistant:
 		self._apps_at = 0.0
 		self.windows = WindowSkill(self)
 		self.operator = Operator(self)  # grounded visual actions in any window: OCR, then sight; verified (operate.py)
+		self.journal = Journal()  # what succeeded for the latest request, so it can be remembered (workflows.py)
 		self.accounts = AccountSkill(self)
 		self.timers = TimerSkill(self)
 		self.options = OptionSkill(self)
@@ -254,6 +256,7 @@ class Assistant:
 				log.exception("tool %s failed", name)
 				result = {"ok": False, "detail": type(error).__name__, "say": "Something went wrong on my side, so I stopped. Nothing else was changed."}
 			self._audit(tool, args, result)
+			self.journal.record(name, args, result)
 			if generation != self.generation:
 				return {"ok": False, "detail": "cancelled"}
 			if announce and result.get("say"):
@@ -270,6 +273,22 @@ class Assistant:
 			except asyncio.CancelledError:
 				return {"ok": False, "detail": "superseded"}
 		return await execute()
+
+	async def run_step(self, name: str, args: dict[str, Any]) -> dict:
+		"""One tool of a saved workflow, run to its verified end (not in the background) so the next step can depend on it."""
+		tool = self.tools.get(name)
+		if tool is None:
+			return {"ok": False, "say": f"I don't have the {name} tool any more."}
+		args = {key: value for key, value in (args or {}).items() if key in tool.params}
+		try:
+			result = await tool.handler(**args)
+		except (DesktopUnavailable, DesktopError, BrowserUnavailable, Refused) as error:
+			result = {"ok": False, "say": str(error)}
+		except Exception:  # a tool bug must never take the assistant down
+			log.exception("workflow step %s failed", name)
+			result = {"ok": False, "say": "Something went wrong on my side, so I stopped."}
+		self._audit(tool, args, result)
+		return result
 
 	def _audit(self, tool: Tool, args: dict, result: dict) -> None:
 		"""One audit line per tool run (Settings → Activity): which tool, its permission level, the outcome, and argument

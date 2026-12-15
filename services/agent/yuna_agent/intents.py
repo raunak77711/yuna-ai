@@ -23,7 +23,7 @@ DENY = re.compile(r"^(no|nope|don'?t|do not|not yet|deny|होइन|हैन|
 # Nepali stop words. "बन्द गर" is left out on purpose: it usually means "turn (the music) off", not "cancel the task".
 STOP_NE = re.compile(r"^(रोक|रोक्नुहोस्|रोकिदेऊ|रोक्नु|पुग्यो|rok|roka|rokideu|pugyo|cancel गर)")
 REMEMBER = re.compile(r"\bremember (this|that|how you did (it|that)|this workflow)\b|\bsave (this|that) (as a )?workflow\b")
-RUN_WORKFLOW = re.compile(r"\b(run|use|do|repeat) (my |the )?(?P<name>.+?) workflow\b")
+RUN_WORKFLOW = re.compile(r"\b(run|use|do|repeat) (my |the )?(?P<name>.+?) workflow\b(?: (?:with|for|using) (?P<value>.+?))?[.!?]*$")
 FILL = re.compile(
 	r"\b(fill|complete|finish|do)\b.*\b(form|application|this|it)\b|\busing my\b.*\bprofile\b|\bhelp me (fill|complete|finish|with) (this|the|my)\b"
 )
@@ -107,7 +107,8 @@ def classify(segment: str, *, question_pending: bool, approval_pending: bool) ->
 		return Intent("remember", text)
 	match = RUN_WORKFLOW.search(text)
 	if match:
-		return Intent("run_workflow", text, {"name": match.group("name")})
+		slots = {"name": match.group("name"), "value": match.group("value") or ""}
+		return Intent("run_workflow", text, own_words(slots, segment) if slots["value"] else slots)  # a song keeps its capitals
 	if CORRECTION.search(text):
 		return Intent("correction", text, own_words(parse_correction(text), segment))
 	if question_pending:
