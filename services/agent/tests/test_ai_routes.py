@@ -91,7 +91,7 @@ class FakeBrain:
 	def __init__(self):
 		self.calls: list[str] = []
 
-	async def plan(self, utterance, context, catalogue, push_to_talk=False):
+	async def plan(self, utterance, context, catalogue, push_to_talk=False, tools=None):
 		self.calls.append("plan")
 		return {"mode": "conversation", "steps": [], "reply": "Local reply."}
 

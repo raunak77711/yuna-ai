@@ -7,6 +7,7 @@
 // All process and network access goes through `SupervisorDeps`, so the sequence is unit-tested with fakes
 // (supervisor.test.ts) and main.ts supplies the real implementations.
 import { EventEmitter } from 'node:events';
+import type { NativeEngine } from './native';
 
 export type StageId = 'docker' | 'services' | 'ollama' | 'agent' | 'model' | 'browser';
 export type StageState = 'waiting' | 'starting' | 'ready' | 'error' | 'action';
@@ -30,6 +31,7 @@ export interface Child {
 }
 export interface AgentAiStatus {
 	mode: string;
+	light?: boolean;
 	models: { main?: string };
 	roles: { main?: { provider?: string } };
 	ollama: { ok?: boolean; installed?: string[] };
@@ -61,6 +63,10 @@ export interface SupervisorOptions {
 	buildTimeoutMs?: number;
 	/** Yuna's settings file: values for docker compose and, through YUNA_ENV_FILE, for the agent container. */
 	envFile?: string;
+	/** Run the services as ordinary processes. Without it they run in Docker. */
+	native?: NativeEngine;
+	/** Open the separate Yuna browser only when something needs it (it costs a few hundred MB). */
+	browserOnDemand?: boolean;
 	/** Hash of the service sources this app shipped (installed app only); images carry it as the ai.yuna.stack label. */
 	stackVersion?: string;
 }
@@ -81,13 +87,13 @@ export class Supervisor extends EventEmitter {
 	private ollamaChild: Child | null = null;
 	private running: Promise<void> | null = null;
 	private readonly deps: SupervisorDeps;
-	private readonly options: Required<SupervisorOptions>;
+	private readonly options: Required<Omit<SupervisorOptions, 'native'>> & Pick<SupervisorOptions, 'native'>;
 
 	constructor(deps: SupervisorDeps, options: SupervisorOptions) {
 		super();
 		this.deps = deps;
-		this.options = { pollMs: 2000, dockerTimeoutMs: 180_000, composeTimeoutMs: 240_000, ollamaTimeoutMs: 30_000, agentTimeoutMs: 90_000, buildTimeoutMs: 3_600_000, envFile: '', stackVersion: '', ...options };
-		this.stages = (Object.keys(LABELS) as StageId[]).map((id) => ({ id, label: LABELS[id], state: 'waiting', message: '' }));
+		this.options = { pollMs: 2000, dockerTimeoutMs: 180_000, composeTimeoutMs: 240_000, ollamaTimeoutMs: 30_000, agentTimeoutMs: 90_000, buildTimeoutMs: 3_600_000, envFile: '', stackVersion: '', browserOnDemand: false, ...options };
+		this.stages = (Object.keys(LABELS) as StageId[]).filter((id) => id !== 'docker' || !options.native).map((id) => ({ id, label: LABELS[id], state: 'waiting', message: '' }));
 	}
 
 	get startedOllama(): boolean {
@@ -123,6 +129,12 @@ export class Supervisor extends EventEmitter {
 
 	private async build(): Promise<void> {
 		this.set('services', 'starting', 'Setting up Yuna’s services: preparing…');
+		if (this.options.native) {
+			const problem = await this.options.native.build((message) => this.set('services', 'starting', message));
+			if (problem) this.set('services', 'error', `Setting up Yuna didn’t finish: ${problem}`, 'build_services');
+			else await this.start();
+			return;
+		}
 		let last = '';
 		const steps = new Map<string, string>();
 		const result = await this.deps.runStreaming(
@@ -157,7 +169,9 @@ export class Supervisor extends EventEmitter {
 			this.ollamaChild.kill();
 			this.ollamaChild = null;
 		}
-		if (this.startedServices) {
+		this.options.native?.stop();
+		if (this.startedServices && this.options.native) this.startedServices = false;
+		else if (this.startedServices) {
 			this.startedServices = false;
 			await this.deps.run('docker', [...this.compose(), 'stop', ...SERVICES], 60_000).catch(() => undefined);
 		}
@@ -173,7 +187,7 @@ export class Supervisor extends EventEmitter {
 	}
 
 	private async sequence(): Promise<void> {
-		for (const step of [this.docker, this.services, this.ollama, this.agent, this.model]) {
+		for (const step of [...(this.options.native ? [this.nativeServices] : [this.docker, this.services]), this.ollama, this.agent, this.model]) {
 			if (!(await step.call(this))) break; // later stages stay "waiting" with the reason on the failed one
 		}
 		await this.browser(); // needs none of the above
@@ -181,6 +195,10 @@ export class Supervisor extends EventEmitter {
 
 	private async browser(): Promise<void> {
 		this.set('browser', 'starting', 'Checking the Yuna browser…');
+		if (this.options.browserOnDemand) {
+			this.set('browser', 'ready', 'The Yuna browser opens by itself when something needs it.');
+			return;
+		}
 		if (await this.deps.browserUp().catch(() => false)) {
 			this.set('browser', 'ready', this.startedBrowser ? 'The Yuna browser is running in the background (started by Yuna).' : 'The Yuna browser is open.');
 			return;
@@ -231,6 +249,26 @@ export class Supervisor extends EventEmitter {
 		}
 		this.set('docker', 'error', `Docker Desktop didn’t start within ${Math.round(this.options.dockerTimeoutMs / 1000)} s. Open it once to check for an update or a sign-in prompt, then retry.`, 'retry');
 		return false;
+	}
+
+	private async nativeServices(): Promise<boolean> {
+		const native = this.options.native!;
+		this.set('services', 'starting', 'Checking Yuna’s services…');
+		const state = native.state();
+		if (state !== 'ready') {
+			const what = state === 'missing' ? 'Yuna needs a one-time setup on this PC. It downloads about 1 GB (Python packages and speech recognition) and takes a few minutes.' : 'Yuna was updated, so her services need a quick update too.';
+			this.set('services', 'action', `${what} Press Set up when you’re ready.`, 'build_services');
+			return false;
+		}
+		this.set('services', 'starting', 'Starting Yuna…');
+		const problem = await native.start((check, timeoutMs) => this.until(check, timeoutMs));
+		if (problem) {
+			this.set('services', 'error', problem, 'retry');
+			return false;
+		}
+		this.startedServices = native.startedByUs;
+		this.set('services', 'ready', 'Agent and speech recognition are running.');
+		return true;
 	}
 
 	private async servicesHealthy(): Promise<{ healthy: boolean; anyRunning: boolean }> {
@@ -340,9 +378,13 @@ export class Supervisor extends EventEmitter {
 			this.set('model', 'action', `${name} isn’t downloaded yet. Download it in Settings → AI.`, 'download_model');
 			return false;
 		}
+		if (status?.light) {
+			this.set('model', 'ready', `${name} loads when it’s needed, and frees the graphics card afterwards.`);
+			return true;
+		}
 		this.set('model', 'starting', `Loading ${name} onto the graphics card…`);
 		try {
-			await this.deps.fetchJson(`${OLLAMA_API}/api/generate`, { method: 'POST', body: { model: name, keep_alive: '30m' }, timeoutMs: 180_000 });
+			await this.deps.fetchJson(`${OLLAMA_API}/api/generate`, { method: 'POST', body: { model: name, keep_alive: '30m', options: { num_ctx: 4096 } }, timeoutMs: 180_000 });
 		} catch (error) {
 			this.set('model', 'error', `${name} didn’t load: ${String(error).slice(0, 160)}`, 'retry');
 			return false;

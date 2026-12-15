@@ -8,6 +8,7 @@ import contextlib
 import hmac
 import json
 import logging
+import os
 import re
 import time
 
@@ -114,7 +115,7 @@ async def guard(request: Request, call_next):
 
 @app.get("/health")
 async def health():
-	return {"ok": True, "uptime_s": round(time.time() - started_at)}
+	return {"ok": True, "engine": os.environ.get("YUNA_ENGINE", "docker"), "uptime_s": round(time.time() - started_at)}
 
 
 @app.get("/v1/diagnostics")

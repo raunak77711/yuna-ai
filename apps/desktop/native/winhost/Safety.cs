@@ -31,6 +31,17 @@ static class Secret
 		catch (Exception error) when (error is InvalidOperationException or COMException) { return true; }
 	}
 
+	/// The same memory for elements seen through Windows' own client (Embedded.cs): runtime ids are the same numbers there.
+	public static bool Is(Interop.UIAutomationClient.IUIAutomationElement e, bool password)
+	{
+		try
+		{
+			var id = string.Join('.', e.GetRuntimeId());
+			lock (Gate) { if (password) Boxes.Add(id); return password || Boxes.Contains(id); }
+		}
+		catch (Exception error) when (error is InvalidOperationException or COMException or InvalidCastException) { return true; }
+	}
+
 	public static void Filled(AutomationElement box, string secret)
 	{
 		Is(box, true);

@@ -33,6 +33,7 @@ import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from
 import { MediaWindows } from './mediaWindows';
 import { checkDocumentPath, checkUploadPath, pathEnv, protectedReason } from './paths';
 import { claudeExtensionVersion, vscodeCandidates } from './vscode';
+import { NativeEngine } from './native';
 import { type RunResult, type StartupStage, Supervisor, type SupervisorDeps } from './supervisor';
 import { findWinHost, WinHost, type WinHostReply } from './winhost';
 
@@ -1422,7 +1423,20 @@ function startSupervisor(): void {
 	const versionFile = join(STACK_ROOT, 'STACK_VERSION');
 	const stackVersion = app.isPackaged && existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : '';
 	if (stackVersion) process.env.YUNA_STACK_VERSION = stackVersion;
-	supervisor = new Supervisor(supervisorDeps, { repoRoot: STACK_ROOT, envFile: process.env.YUNA_ENV_FILE, stackVersion });
+	const home = join(process.env.LOCALAPPDATA || join(app.getPath('home'), 'AppData', 'Local'), 'Yuna');
+	const native = new NativeEngine(supervisorDeps, {
+		home,
+		stackRoot: STACK_ROOT,
+		dataDir: join(app.getPath('userData'), 'data'),
+		env: readEnvFile,
+		version: stackVersion,
+		readText: (path) => readFileSync(path, 'utf8'),
+		writeText: (path, text) => writeFileSync(path, text, 'utf8'),
+		graphicsMb: async () => (await gpuInfo())?.totalMb ?? 0,
+	});
+	// YUNA_ENGINE=docker keeps the old containers; everything else about Yuna is the same.
+	const engine = readEnvFile().YUNA_ENGINE === 'docker' ? undefined : native;
+	supervisor = new Supervisor(supervisorDeps, { repoRoot: STACK_ROOT, envFile: process.env.YUNA_ENV_FILE, stackVersion, native: engine, browserOnDemand: true });
 	supervisor.on('stages', (stages: StartupStage[]) => {
 		broadcast('yuna:startup', stages);
 		const changed = stages.find((stage) => stage.state === 'error' || stage.state === 'action');

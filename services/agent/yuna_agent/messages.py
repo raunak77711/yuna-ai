@@ -37,6 +37,14 @@ def plain(text: str) -> str:
 	return re.sub(r"\s+", " ", INVISIBLE.sub("", text or "")).strip()
 
 
+# A chat row reads "Name 10:53 PM last message": the name ends where the time, date or unread count starts.
+AFTER_NAME = re.compile(r"\s+(?:\d{1,2}[:.]\d{2}\b|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}|yesterday\b|today\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\d+ unread\b).*$", re.I | re.S)
+
+
+def who(row: str) -> str:
+	return AFTER_NAME.sub("", plain(row)).strip()
+
+
 class MessageSkill:
 	def __init__(self, assistant) -> None:
 		self.a = assistant
@@ -95,13 +103,11 @@ class MessageSkill:
 		await self.a.desktop.call("ui.act", timeout=20, ref=box["ref"], action="set", value=to)
 
 		def matches(elements: list[dict]) -> list[dict]:
-			seen, rows = set(), []
+			rows: list[dict] = []
 			for e in elements:
 				name = plain(e["name"]).lower()
 				if e["role"] in ("row", "list_item", "button", "tree_item") and name.startswith(wanted) and (len(name) == len(wanted) or not name[len(wanted)].isalnum()) and not name.endswith("chat filter"):
-					at = e["y"] // 12
-					if at not in seen:
-						seen.add(at)
+					if all(abs(e["y"] - r["y"]) > 24 for r in rows):  # a row and the button inside it are one person
 						rows.append(e)
 			return rows
 
@@ -110,7 +116,15 @@ class MessageSkill:
 		if not rows:
 			await self.a.desktop.call("keys.press", key="escape", hwnd=hwnd)
 			return "", f"I don't see anyone called {to} in {app.name}."
-		await self.a.desktop.call("ui.act", timeout=20, ref=rows[0]["ref"], action="click")
+		exact = [r for r in rows if who(r["name"]).lower().lstrip("@#") == wanted]
+		row = rows[0] if len(rows) == 1 else exact[0] if len(exact) == 1 else None
+		if row is None:  # never a guess between two people
+			await self.a.desktop.call("keys.press", key="escape", hwnd=hwnd)
+			names = list(dict.fromkeys(who(r["name"])[:40] for r in rows))
+			if len(names) == 1:
+				return "", f"More than one chat in {app.name} is called {names[0]}. Open the right one yourself, then ask me again."
+			return "", f"{app.name} shows more than one: {', '.join(names[:4])}. Tell me the full name."
+		await self.a.desktop.call("ui.act", timeout=20, ref=row["ref"], action="click")
 
 		def opened(elements: list[dict]):
 			found = self._composer(app, elements)
@@ -132,7 +146,7 @@ class MessageSkill:
 				return {"ok": False, "say": f"{chat_app.name} isn't open and I couldn't start it."}
 			name, problem = await self._open_chat(chat_app, window["hwnd"], to)
 		if problem:
-			return {"ok": False, "say": problem}
+			return {"ok": False, "private": True, "say": problem}
 		found = self._composer(chat_app, await self._look(window["hwnd"]))
 		draft = plain(found[0].get("value", "")) if found else ""
 		if draft and draft.lower() not in plain(found[0]["name"]).lower() and not draft.lower().startswith("type a message"):
@@ -148,11 +162,24 @@ class MessageSkill:
 		typed = await self.a.desktop.call("ui.act", timeout=20, ref=found[0]["ref"], action="set", value=text)
 		if not typed.get("verified"):
 			return {"ok": False, "say": "The text didn't go in correctly, so I didn't send it. Please check the message box."}
+		# The last look before it goes: the same person, and exactly the words that were approved, in one snapshot.
+		def ready(elements: list[dict]):
+			now = self._composer(chat_app, elements)
+			if now is None or now[1] != name:
+				return "changed"
+			if plain(now[0].get("value", "")) != plain(text)[:300].strip():
+				return None
+			if chat_app.send is None:
+				return now[0] if now[0].get("focused") else None
+			return next((e for e in elements if e["role"] == "button" and chat_app.send.match(plain(e["name"]))), None)
+
+		go = await self._until(window["hwnd"], ready, 4)
+		if go == "changed":
+			return {"ok": False, "say": f"The chat changed while I was typing, so I didn't send anything to {name}. Please check the message box."}
+		if go is None:
+			return {"ok": False, "say": "I typed it, but I couldn't check it was ready to go, so I didn't send it. Press Enter to send it."}
 		if chat_app.send is not None:
-			button = await self._until(window["hwnd"], lambda es: next((e for e in es if e["role"] == "button" and chat_app.send.match(plain(e["name"]))), None), 4)
-			if button is None:
-				return {"ok": False, "say": "I typed it, but I can't find the Send button. Press Enter to send it."}
-			await self.a.desktop.call("ui.act", timeout=20, ref=button["ref"], action="click")
+			await self.a.desktop.call("ui.act", timeout=20, ref=go["ref"], action="click")
 		else:
 			await self.a.desktop.call("keys.press", key="enter", hwnd=window["hwnd"])
 

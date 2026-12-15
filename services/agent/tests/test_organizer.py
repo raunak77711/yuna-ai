@@ -130,6 +130,7 @@ class Phone:
 	"""A chat app as its window reads: a search box, people, and the open chat's message box."""
 
 	available = True
+	after_typing = None
 
 	def __init__(self, open_chat="Sita", people=("Raunak Shrestha",), arrives=True):
 		self.open_chat, self.people, self.arrives = open_chat, people, arrives
@@ -153,6 +154,8 @@ class Phone:
 				self.open_chat = self.people[int(a["ref"][1:])]
 			elif a["ref"] == "box":
 				self.box = a["value"]
+				if self.after_typing:
+					self.after_typing(self)
 				return {"verified": True}
 			elif a["ref"] == "send":
 				if self.arrives:
@@ -200,6 +203,27 @@ async def test_no_message_without_a_yes_a_match_or_the_same_chat(messenger):
 	phone = Phone()
 	skill, _ = messenger(phone, before_yes=lambda: setattr(phone, "open_chat", "Sita"))
 	assert "chat changed" in (await skill.send_message("raunak", "hello"))["say"] and phone.sent == []
+
+
+async def test_two_people_with_the_same_start_are_never_guessed_between(messenger):
+	phone = Phone(people=("Raunak Shrestha", "Raunak Work"))
+	skill, asked = messenger(phone)
+	result = await skill.send_message("raunak", "hello")
+	assert "Raunak Shrestha, Raunak Work" in result["say"] and result["private"] and asked == [] and phone.open_chat == "Sita"
+	phone = Phone(people=("Raunak", "Raunak"))
+	skill, asked = messenger(phone)
+	assert "More than one chat" in (await skill.send_message("raunak", "hello"))["say"] and asked == []
+	phone = Phone(people=("Raunak Work", "Raunak"))  # the exact name is a choice, not a guess
+	skill, asked = messenger(phone)
+	assert (await skill.send_message("raunak", "hello"))["ok"] and asked == ["Send this to Raunak on WhatsApp: “hello”?"]
+
+
+@pytest.mark.parametrize("change", [lambda p: setattr(p, "open_chat", "Sita"), lambda p: setattr(p, "box", "hello and more")])
+async def test_what_was_approved_is_checked_again_right_before_sending(messenger, change):
+	phone = Phone()
+	phone.after_typing = change
+	skill, _ = messenger(phone)
+	assert not (await skill.send_message("raunak", "hello"))["ok"] and phone.sent == []
 
 
 async def test_an_unsent_draft_is_kept_and_an_unseen_message_is_not_called_sent(messenger):

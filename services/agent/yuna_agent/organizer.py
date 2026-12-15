@@ -182,7 +182,7 @@ class OrganizerSkill:
 				if self._rings(task) and task["due"] <= time.time():
 					task["told"] = True
 					self.a.bus.emit(EventType.reminder, {"reminder_id": task["id"], "text": task["title"], "late": time.time() - task["due"] > 120, "kind": "task"}, source="assistant")
-					self.a.say(f"Task due: {task['title']}.", "info")
+					self.a.say(f"Task due: {task['title']}.", "info", private=True)
 			write = getattr(self.a.store, "set_setting", None)
 			if write:
 				write("organizer", self.data, private=True)
@@ -276,16 +276,16 @@ class OrganizerSkill:
 			self._save()
 			runs = streak(habits[0]["days"], day)
 			name = f"{habits[0]['routine'].capitalize()} routine" if len(habits) > 1 else habits[0]["name"]
-			return {"ok": True, "say": f"{name} done.{f' That is {runs} days in a row.' if runs > 1 else ''}"}
+			return {"ok": True, "private": True, "say": f"{name} done.{f' That is {runs} days in a row.' if runs > 1 else ''}"}
 		try:
 			task = self._one(which)
 		except LookupError as error:
-			return {"ok": False, "say": str(error)}
+			return {"ok": False, "private": True, "say": str(error)}
 		following = self._finish_task(task)
 		self._trim()
 		self._save()
 		left = len([t for t in self._open()])
-		return {"ok": True, "say": f"Done: {task['title']}.{following or (f' {left} left.' if left else ' That was the last one.')}"}
+		return {"ok": True, "private": True, "say": f"Done: {task['title']}.{following or (f' {left} left.' if left else ' That was the last one.')}"}
 
 	def _trim(self) -> None:
 		done = [t for t in self.data["tasks"] if t.get("done_at")]
@@ -296,7 +296,7 @@ class OrganizerSkill:
 		try:
 			task = self._one(which)
 		except LookupError as error:
-			return {"ok": False, "say": str(error)}
+			return {"ok": False, "private": True, "say": str(error)}
 		if priority in RANK:
 			task["priority"] = priority
 		if due:
@@ -305,17 +305,17 @@ class OrganizerSkill:
 				return {"ok": False, "say": "When should it be due?"}
 			task.update(due=parsed["due"], all_day=parsed["all_day"], told=False)
 		self._save()
-		return {"ok": True, "say": f"{task['title']} is {f'due {self._due(task)}' if due else task['priority'] + ' priority'} now."}
+		return {"ok": True, "private": True, "say": f"{task['title']} is {f'due {self._due(task)}' if due else task['priority'] + ' priority'} now."}
 
 	async def delete_task(self, which: str) -> dict:
 		try:
 			task = self._one(which)
 		except LookupError as error:
-			return {"ok": False, "say": str(error)}
+			return {"ok": False, "private": True, "say": str(error)}
 		self.data["tasks"].remove(task)
 		self._last_deleted = task
 		self._save()
-		return {"ok": True, "say": f"Removed {task['title']}. Say “bring that task back” if that was a mistake."}
+		return {"ok": True, "private": True, "say": f"Removed {task['title']}. Say “bring that task back” if that was a mistake."}
 
 	_last_deleted: dict | None = None
 
@@ -325,7 +325,7 @@ class OrganizerSkill:
 		task, self._last_deleted = self._last_deleted, None
 		self.data["tasks"].append(task)
 		self._save()
-		return {"ok": True, "say": f"{task['title']} is back."}
+		return {"ok": True, "private": True, "say": f"{task['title']} is back."}
 
 	# ---- habits
 
@@ -345,7 +345,7 @@ class OrganizerSkill:
 		today = self.clock().date()
 		if which:
 			runs, done = streak(habits[0]["days"], today), today.isoformat() in habits[0]["days"]
-			return {"ok": True, "say": f"{habits[0]['name']}: {runs} day{'s' if runs != 1 else ''} in a row, {'done' if done else 'not done yet'} today."}
+			return {"ok": True, "private": True, "say": f"{habits[0]['name']}: {runs} day{'s' if runs != 1 else ''} in a row, {'done' if done else 'not done yet'} today."}
 		done = [h["name"] for h in habits if today.isoformat() in h["days"]]
 		left = [h["name"] for h in habits if today.isoformat() not in h["days"]]
 		return {"ok": True, "private": True, "say": f"{f'Done today: {_listed(done)}. ' if done else ''}{f'Still to do: {_listed(left)}.' if left else 'All of them. Well done.'}"}
@@ -353,12 +353,12 @@ class OrganizerSkill:
 	async def remove_habit(self, which: str) -> dict:
 		found = self._match(self.data["habits"], which, "name")
 		if len(found) != 1:
-			return {"ok": False, "say": f"I'm not tracking {which}." if not found else f"Which one: {_listed([h['name'] for h in found])}?"}
+			return {"ok": False, "private": True, "say": f"I'm not tracking {which}." if not found else f"Which one: {_listed([h['name'] for h in found])}?"}
 		if self.a.confirmations is None or not await self.a.confirmations.ask("reminder_delete", f"Stop tracking {found[0]['name']} and delete its history?", [("Habit", found[0]["name"]), ("Days done", str(len(found[0]["days"])))]):
 			return {"ok": False, "say": "Okay, I kept it.", "refused": True}
 		self.data["habits"].remove(found[0])
 		self._save()
-		return {"ok": True, "say": f"I stopped tracking {found[0]['name'].lower()}."}
+		return {"ok": True, "private": True, "say": f"I stopped tracking {found[0]['name'].lower()}."}
 
 	# ---- focus mode
 
@@ -398,7 +398,7 @@ class OrganizerSkill:
 		if completed:
 			what = f"Focus time is over. {spoken(minutes * 60).capitalize()}{' on ' + focus['on'] if focus['on'] else ''}. Take a short break."
 			self.a.bus.emit(EventType.reminder, {"reminder_id": new_id("focus"), "text": what, "late": False, "kind": "timer"}, source="assistant")
-			self.a.say(what, "info")
+			self.a.say(what, "info", private=True)
 		self._save()
 		return minutes
 
@@ -412,7 +412,7 @@ class OrganizerSkill:
 		focus, done = self.data["focus"], self.today()["focus_minutes"]
 		if not focus:
 			return {"ok": True, "say": f"Focus mode is off.{f' You focused for {spoken(done * 60)} today.' if done else ''}"}
-		return {"ok": True, "say": f"{spoken(focus['ends'] - time.time())} of focus left{' on ' + focus['on'] if focus['on'] else ''}."}
+		return {"ok": True, "private": True, "say": f"{spoken(focus['ends'] - time.time())} of focus left{' on ' + focus['on'] if focus['on'] else ''}."}
 
 	async def brief(self) -> dict:
 		"""'What's my day like?' Only what the owner has asked Yuna to keep."""

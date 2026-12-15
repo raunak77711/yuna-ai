@@ -57,7 +57,7 @@ static class Embedded
 			var rect = Get<double[]>(e, Rect, []);
 			if (rect.Length < 4 || rect[2] < 1 || rect[3] < 1 || name.Length == 0 && role != "edit" || role == "text" && name == last) continue;
 			last = name;
-			var secret = Get(e, Password, false);
+			var secret = role is "edit" or "combo_box" ? Secret.Is(e, Get(e, Password, false)) : Get(e, Password, false);
 			items.Add(new Item(e, role, name, hwnd, secret));
 			var row = new JsonObject { ["ref"] = $"{id}.{items.Count}", ["role"] = role, ["name"] = name, ["x"] = (int)rect[0], ["y"] = (int)rect[1], ["w"] = (int)rect[2], ["h"] = (int)rect[3] };
 			if (Get(e, Localized, "") == "heading") row["heading"] = true;
@@ -87,7 +87,7 @@ static class Embedded
 
 	static string Read(Item item)
 	{
-		if (item.Password || item.Element.CurrentIsPassword != 0) return "";
+		if (item.Password || Secret.Is(item.Element, item.Element.CurrentIsPassword != 0)) return "";
 		var text = item.Element.GetCurrentPattern(10014) is IUIAutomationTextPattern t ? t.DocumentRange.GetText(20_000) : item.Element.GetCurrentPattern(10002) is IUIAutomationValuePattern v ? v.CurrentValue : "";
 		return Secret.Hide(text.Replace("\uFFFC", "").Replace("\u200B", "").Trim('\n', '\r')) ?? "";
 	}
@@ -119,6 +119,7 @@ static class Embedded
 	{
 		var item = Resolve(a.Str("ref"));
 		var action = a.Str("action");
+		if (action is not ("read" or "focus")) Launcher.Refuse(item.Window);
 		if (action != "read" && item.Element.CurrentIsEnabled == 0) throw new UserFacing($"“{item.Name}” is greyed out right now.");
 		switch (action)
 		{
@@ -130,7 +131,7 @@ static class Embedded
 				if (invoked) ((IUIAutomationInvokePattern)item.Element.GetCurrentPattern(10000)).Invoke(); else Click(item);
 				return new JsonObject { ["done"] = true, ["method"] = invoked ? "accessibility" : "mouse", ["name"] = item.Name };
 			case "set":
-				if (item.Password || item.Element.CurrentIsPassword != 0) throw new UserFacing("That's a password box. I only fill those from your saved sign-ins.");
+				if (item.Password || Secret.Is(item.Element, item.Element.CurrentIsPassword != 0)) throw new UserFacing("That's a password box. I only fill those from your saved sign-ins.");
 				var value = a.Str("value");
 				if (!Focus(item)) throw new UserFacing("I couldn't put the cursor in that box, so I didn't type.");
 				Keys.Chord("select_all", 0);
