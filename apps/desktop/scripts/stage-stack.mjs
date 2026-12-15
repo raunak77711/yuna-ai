@@ -20,6 +20,7 @@ const files = [
 	'services/agent/yuna_agent',
 	'services/stt/Dockerfile',
 	'services/stt/app.py',
+	'services/stt/tts.py', // the offline voice: app.py imports it, so a package without it would not start
 	'services/stt/requirements.in',
 	'services/stt/requirements.lock',
 ];
