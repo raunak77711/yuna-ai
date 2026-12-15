@@ -23,6 +23,8 @@ class EventBus:
 		self._history: deque[Event] = deque(maxlen=history_size)
 		self._subscribers: dict[int, asyncio.Queue[Event]] = {}
 		self._next_subscriber = itertools.count(1)
+		# Synchronous observers inside the agent (the echo guard): they see every event and can never change one.
+		self.taps: list[Callable[[Event], None]] = []
 
 	def emit(self, event_type: EventType, payload: dict | None = None, **fields) -> Event:
 		event = Event(event_type=event_type, payload=payload or {}, session_id=self.session_id, **fields)
@@ -31,6 +33,11 @@ class EventBus:
 		# must never run a Windows action twice.
 		if event_type not in (EventType.live_audio, EventType.desktop_request):
 			self._history.append(event)
+		for tap in self.taps:
+			try:
+				tap(event)
+			except Exception:  # an observer's bug must never stop an event reaching the shell
+				pass
 		for queue in self._subscribers.values():
 			if queue.full():
 				# A slow client must not grow memory without bound: drop its oldest event, it can resync.

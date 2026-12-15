@@ -11,7 +11,8 @@ export type Route = 'off' | 'command' | 'wake' | 'live' | 'ptt';
 export interface AudioCallbacks {
 	level: (rms: number) => void; // real input amplitude, drives the waveform
 	speechStart: () => void; // barge-in: stop speaking, hold browser actions
-	utterance: (wav: ArrayBuffer, route: Route, durationMs: number) => void;
+	/** `overlap`: the share of the utterance recorded while Yuna's own voice was playing (0..1), for the echo guard. */
+	utterance: (wav: ArrayBuffer, route: Route, durationMs: number, overlap: number) => void;
 	liveChunk: (pcm16Base64: string) => void;
 	error: (message: string) => void;
 }
@@ -24,6 +25,7 @@ export class AudioManager {
 	private noiseFloor = 0.004;
 	private speechFrames = 0;
 	private silenceFrames = 0;
+	private overlapFrames = 0; // frames of the current utterance recorded while Yuna was talking
 	private inSpeech = false;
 	private segment: Float32Array[] = [];
 	private preRoll: Float32Array[] = [];
@@ -94,6 +96,7 @@ export class AudioManager {
 		this.inSpeech = false;
 		this.speechFrames = 0;
 		this.silenceFrames = 0;
+		this.overlapFrames = 0;
 		this.segment = [];
 		this.liveBuffer = [];
 	}
@@ -146,6 +149,7 @@ export class AudioManager {
 			if (this.speechFrames >= needed) {
 				this.inSpeech = true;
 				this.silenceFrames = 0;
+				this.overlapFrames = this.outputActive ? this.preRoll.length : 0;
 				this.segment = [...this.preRoll];
 				if (this.route === 'live' && this.outputActive && !this.sealed) { // never replay audio of private words
 					// Barge-in over Yuna: the user's first syllables were replaced by silence above; send them now.
@@ -156,6 +160,7 @@ export class AudioManager {
 			return;
 		}
 		this.segment.push(frame);
+		if (this.outputActive) this.overlapFrames += 1;
 		this.silenceFrames = voiced ? 0 : this.silenceFrames + 1;
 		const maxMs = this.route === 'wake' ? 3500 : 15000;
 		const endSilenceMs = this.route === 'wake' ? 450 : Math.min(3000, Math.max(300, this.endOfSpeechMs));
@@ -163,8 +168,9 @@ export class AudioManager {
 		if (this.silenceFrames * FRAME_MS >= endSilenceMs || durationMs >= maxMs) {
 			const samples = concat(this.segment);
 			const route = this.route;
+			const overlap = Math.min(1, this.overlapFrames / Math.max(1, this.segment.length));
 			this.reset();
-			if (route !== 'live' && durationMs > 300) this.callbacks.utterance(encodeWav(samples), route, durationMs);
+			if (route !== 'live' && durationMs > 300) this.callbacks.utterance(encodeWav(samples), route, durationMs, overlap);
 		}
 	}
 

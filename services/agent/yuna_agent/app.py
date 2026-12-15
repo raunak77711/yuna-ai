@@ -26,6 +26,7 @@ from .contracts import ClientCommand, EventType
 from .controller import Controller
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .surfaces import Surfaces
+from .echo import EchoGuard
 from .events import EventBus
 from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
@@ -45,6 +46,8 @@ WAKE, BARE_WAKE = intents.WAKE, intents.BARE_WAKE
 WHISPER_HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "thank you for watching", "subtitles by"}
 
 bus = EventBus()
+echo = EchoGuard()  # remembers what Yuna said, so her own voice coming back through the microphone is never obeyed
+bus.taps.append(echo.observe)
 browser = BrowserSession(settings.browser_cdp_host, settings.browser_cdp_port)
 store = Store(settings.data_dir, __import__("os").environ.get("YUNA_DATA_KEY", ""))
 sites = SiteAccess(store)
@@ -412,12 +415,17 @@ def _reliable(result: dict) -> tuple[bool, str]:
 
 
 @app.post("/v1/voice/utterance")
-async def voice_utterance(request: Request):
-	"""Whisper fallback: a finalized utterance (WAV) -> text -> the controller, in one round trip."""
+async def voice_utterance(request: Request, overlap: float = Query(0.0, ge=0.0, le=1.0)):
+	"""Whisper fallback: a finalized utterance (WAV) -> text -> the controller, in one round trip.
+
+	`overlap` is the share of the recording made while Yuna's own voice was playing (reported by the capsule)."""
 	started = time.perf_counter()
 	result = await _transcribe(request, assistant.recognition_prompt())
 	ok, reason = _reliable(result)
 	text = result.get("text", "").strip()
+	if ok and echo.is_echo(text, overlap):
+		ok, reason = False, "echo"  # Yuna hearing herself: never a command, never an answer
+		log.info("dropped an utterance that repeated what Yuna just said (overlap %.2f)", overlap)
 	if ok:
 		bus.emit(EventType.transcript, {"role": "user", "text": text, "final": True}, source="stt")
 		spawn(controller.utterance(text, "voice"))

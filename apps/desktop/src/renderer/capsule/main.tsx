@@ -69,7 +69,7 @@ function App() {
 					setInteraction('hearing');
 					clearFollowUp();
 				},
-				utterance: (wav, route) => void onUtterance(wav, route),
+				utterance: (wav, route, _ms, overlap) => void onUtterance(wav, route, overlap),
 				liveChunk: (chunk) => yuna.command({ type: 'live_audio', audio_b64: chunk }),
 				error: (message) => {
 					setLocalProblem(message);
@@ -331,14 +331,14 @@ function App() {
 		}, Math.max(2, settingsRef.current?.followUpSeconds ?? 8) * 1000);
 	}
 
-	async function onUtterance(wav: ArrayBuffer, route: Route) {
+	async function onUtterance(wav: ArrayBuffer, route: Route, overlap = 0) {
 		if (route === 'wake') {
 			await yuna.voice('wake', wav); // main activates Yuna when the phrase is heard
 			return;
 		}
 		setInteraction('transcribing');
 		const started = performance.now();
-		const result = await yuna.voice('utterance', wav);
+		const result = await yuna.voice('utterance', wav, { overlap }); // the agent drops Yuna's own voice coming back
 		if (!result || result.error) {
 			yuna.command({ type: 'control', control: 'release' });
 			setLocalProblem(result?.error || "I couldn't hear that.");

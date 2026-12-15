@@ -27,6 +27,7 @@ import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
 import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop';
+import { echoOverlap } from './voice';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
@@ -1353,7 +1354,7 @@ function registerIpc(): void {
 		if (command.type === 'control' && ['stop', 'pause', 'continue'].includes(command.control)) log(`${command.control} from ${where}`);
 		return agent?.send(command) ?? false;
 	});
-	ipcMain.handle('yuna:voice', async (event, kind: unknown, wav: unknown) => {
+	ipcMain.handle('yuna:voice', async (event, kind: unknown, wav: unknown, meta: unknown) => {
 		if (!fromOurWindow(event.sender) || !(wav instanceof ArrayBuffer || wav instanceof Uint8Array) || (wav as ArrayBuffer).byteLength > 8_000_000) return null;
 		if (status.micMuted) return { error: 'The microphone is muted.' };
 		const body = Buffer.from(wav as ArrayBuffer);
@@ -1368,7 +1369,7 @@ function registerIpc(): void {
 			}
 			if (kind === 'ptt') log(`push-to-talk audio ${Math.round(body.byteLength / 1024)} KB`);
 			if (kind === 'ptt') return (await agent?.post('/v1/voice/ptt', body, 'audio/wav', `?verbatim=${settings.verbatimDictation}`)) ?? null;
-			return (await agent?.post('/v1/voice/utterance', body, 'audio/wav')) ?? null;
+			return (await agent?.post('/v1/voice/utterance', body, 'audio/wav', `?overlap=${echoOverlap(meta).toFixed(2)}`)) ?? null;
 		} catch {
 			return { error: 'Local speech recognition is not reachable.' };
 		}

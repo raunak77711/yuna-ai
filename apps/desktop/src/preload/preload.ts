@@ -10,7 +10,7 @@ function subscribe(channel: string, listener: Listener): () => void {
 
 const api = {
 	command: (command: unknown) => ipcRenderer.invoke('yuna:command', command),
-	voice: (kind: 'utterance' | 'wake' | 'wake-test' | 'ptt', wav: ArrayBuffer) => ipcRenderer.invoke('yuna:voice', kind, wav),
+	voice: (kind: 'utterance' | 'wake' | 'wake-test' | 'ptt', wav: ArrayBuffer, meta?: { overlap?: number }) => ipcRenderer.invoke('yuna:voice', kind, wav, meta),
 	getSettings: () => ipcRenderer.invoke('yuna:settings:get'),
 	setSettings: (patch: unknown) => ipcRenderer.invoke('yuna:settings:set', patch),
 	getStatus: () => ipcRenderer.invoke('yuna:status'),
