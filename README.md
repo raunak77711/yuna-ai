@@ -101,6 +101,8 @@ With a text box focused, push-to-talk **types** your words there instead (filler
 | 🎵 | *"Play Pearls by Sade"* | Opens YouTube in her browser and plays it out loud |
 | 🔉 | *"Volume अलि कम गर न"* | Turns the Windows volume down a little |
 | 🪟 | *"Spotify खोल"* | Opens Spotify |
+| 🎧 | *"Play Blinding Lights by The Weeknd on Spotify"* | Searches, picks that exact song (not a cover or remix), presses play and says "Playing…" only when Windows reports it playing. Sign-in pages and ads are reported, never worked around |
+| 🧠 | *"Remember how you did that"*, later *"run … workflow with Despacito"* | Saves the finished task as steps with parameters (never credentials, never anything that sends or types) and replays it, stopping at the first step that doesn't verify |
 | 🔁 | *"त्यो होइन, अर्को गीत"* | Not that one: plays the next song |
 | 📁 | *"Find my latest presentation"* | Finds and opens your newest deck |
 | 🌦️ | *"आज Kathmandu को weather कस्तो छ?"* | Asks Open-Meteo for today's weather |
