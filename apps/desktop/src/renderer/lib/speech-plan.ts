@@ -25,6 +25,17 @@ export function sentences(text: string): string[] {
 	return out;
 }
 
+/** Yuna's own voice makes a sentence in about as long as it takes to say it, so the wait before the first word is the
+ * length of the first sentence. A long first sentence is cut at its first comma, semicolon or dash (between 20 and
+ * `maxFirst` characters in), so speech starts sooner and the rest is made while the first part plays. */
+export function startQuickly(parts: string[], maxFirst = 70): string[] {
+	const first = parts[0];
+	if (!first || first.length <= maxFirst) return parts;
+	const cut = first.slice(0, maxFirst).search(/(?<=.{20,})[,;:–—]\s/u);
+	if (cut < 0) return parts;
+	return [first.slice(0, cut + 1).trim(), first.slice(cut + 1).trim(), ...parts.slice(1)].filter(Boolean);
+}
+
 /** "If I stop responding, stop unnecessary speech": once `limitMs` has passed since Yuna last heard the user, she
  * finishes the sentence she's in and starts no new one. Reading aloud (which the user asked for) doesn't use this.
  * Silence never approves or runs anything; it only shortens speech. */

@@ -4,7 +4,7 @@
 //
 // Four separate things, never confused: `muted` (the owner said "be quiet": nothing is spoken until "unmute"),
 // `cancel()` (stop what's being said now, e.g. Stop or barge-in), the microphone (not here), and the task (the agent).
-import { enqueue, QuietBudget, sentences } from './speech-plan.ts';
+import { enqueue, QuietBudget, sentences, startQuickly } from './speech-plan.ts';
 
 type Item = { text: string; longForm: boolean; onDone?: (completed: boolean) => void; audio?: Promise<Blob | null> };
 /** One sentence in Yuna's own voice -> WAV bytes, or null when that voice isn't available right now. */
@@ -49,7 +49,8 @@ export class Speaker {
 	say(text: string, generation: number | null | undefined): void {
 		if (!this.enabled || this.muted || !text) return;
 		if (generation != null && generation < this.generation) return;
-		this.queue = enqueue(this.queue, sentences(text).map((sentence) => ({ text: sentence, longForm: false })));
+		const parts = this.engine === 'natural' ? startQuickly(sentences(text)) : sentences(text);
+		this.queue = enqueue(this.queue, parts.map((sentence) => ({ text: sentence, longForm: false })));
 		this.next();
 	}
 
