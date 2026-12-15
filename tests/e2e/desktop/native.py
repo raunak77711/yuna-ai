@@ -68,17 +68,17 @@ try:
 		check("an old reference is refused", not r["ok"])
 		time.sleep(0.4)
 		check("window events arrive on their own", any(w["hwnd"] == hwnd for e in h.events for w in e.get("windows", [])), f"{len(h.events)} updates")
+		h.call("keys.chord", name="start_menu")
+		time.sleep(0.9)
+		typed_command = h.raw("keys.chord", name="enter")
+		pressed = h.raw("keys.press", key="enter")
+		h.call("keys.chord", name="escape")
+		check("never presses Enter in the Start menu, where typed text runs", not typed_command["ok"] and not pressed["ok"], typed_command.get("error"))
+		time.sleep(0.4)
 	finally:
 		form.kill()
 
-	h.call("keys.chord", name="start_menu")
-time.sleep(0.9)
-typed_command = h.raw("keys.chord", name="enter")
-pressed = h.raw("keys.press", key="enter")
-h.call("keys.chord", name="escape")
-check("never presses Enter in the Start menu, where typed text runs", not typed_command["ok"] and not pressed["ok"], typed_command.get("error"))
-time.sleep(0.4)
-dirty = Form("Yuna Unsaved", dirty=True)
+	dirty = Form("Yuna Unsaved", dirty=True)
 	try:
 		hwnd = dirty.hwnd(h)
 		r = h.raw("windows.close", hwnd=hwnd)["result"]
