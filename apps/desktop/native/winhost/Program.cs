@@ -23,13 +23,15 @@ static class Program
 {
 	static readonly object WriteLock = new();
 	static StreamWriter Out = null!;
-	public const string Version = "1.0.0";
+	public const string Version = "2.0.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
 
 	static async Task Main()
 	{
 		Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 		var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+		AppDomain.CurrentDomain.UnhandledException += (_, e) => Console.Error.WriteLine($"fatal: {e.ExceptionObject.GetType().Name} {(e.ExceptionObject as Exception)?.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
 		Emit(new JsonObject { ["event"] = "ready", ["version"] = Version, ["pid"] = Environment.ProcessId });
+		Watcher.Start(Emit);
 		string? line;
 		while ((line = await input.ReadLineAsync()) != null)
 		{
@@ -71,6 +73,7 @@ static class Program
 		"apps.launch" => Apps.Launch(a.Str("app_id"), a.Str("name")),
 		"windows.list" => Run(() => Windows.List(a.IntList("exclude_pids"))),
 		"windows.focus" => Run(() => Windows.Focus(a.Long("hwnd"))),
+		"windows.close" => Closer.Close(a.Long("hwnd")),
 		"windows.previous" => Run(() => Windows.Previous(a.IntList("exclude_pids"))),
 		"foreground" => Windows.ForegroundInfo(a.Bool("focused_element")),
 		"volume.get" => Run(() => Volume.Get()),
@@ -79,9 +82,19 @@ static class Program
 		"volume.mute" => Run(() => Volume.Mute(a.Bool("mute"))),
 		"media.status" => Media.Status(),
 		"media.control" => Media.Control(a.Str("action"), a.Str("app")),
-		"open.uri" => Run(() => Opener.Uri(a.Str("uri"))),
-		"open.path" => Run(() => Opener.Path(a.Str("path"))),
-		"open.known_folder" => Run(() => Opener.KnownFolder(a.Str("folder"))),
+		"open.uri" => Opener.Uri(a.Str("uri")),
+		"open.path" => Opener.Path(a.Str("path")),
+		"open.known_folder" => Opener.KnownFolder(a.Str("folder")),
+		"browsers.info" => Run(() => Browsers.Info()),
+		"browsers.open" => Browsers.Open(a.Str("url"), a.Str("browser"), a.Bool("background")),
+		"ui.snapshot" => Interface.Snapshot(a),
+		"ui.act" => Interface.Act(a),
+		"mouse" => Run(() => Pointer.Act(a)),
+		"keys.chord" => Run(() => Keys.Chord(a.Str("name"), a.Long("hwnd"))),
+		"accounts.list" => Run(() => Credentials.List(a.Str("site"))),
+		"accounts.save" => Run(() => Credentials.Save(a.Str("site"), a.Str("account"))),
+		"accounts.forget" => Run(() => Credentials.Forget(a.Str("site"), a.Str("account"))),
+		"accounts.fill" => Run(() => Credentials.Fill(a.Str("ref"), a.Str("site"), a.Str("account"))),
 		"files.find" => Run(() => Files.Find(a.Str("query"), a.StrList("extensions"), (int)a.Num("limit", 8), a.Bool("folders"))),
 		"text.type" => Run(() => Typist.Type(a.Str("text"), a.Long("hwnd"))),
 		"text.selection" => Typist.Selection(a.Long("hwnd")),
@@ -110,8 +123,8 @@ static class Args
 {
 	public static string Str(this JsonObject a, string key) => a[key]?.GetValueKind() == JsonValueKind.String ? a[key]!.GetValue<string>() : "";
 	public static bool Bool(this JsonObject a, string key) => a[key]?.GetValueKind() == JsonValueKind.True;
-	public static double Num(this JsonObject a, string key, double fallback = 0) => a[key]?.GetValueKind() == JsonValueKind.Number ? a[key]!.GetValue<double>() : fallback;
-	public static long Long(this JsonObject a, string key) => a[key]?.GetValueKind() == JsonValueKind.Number ? a[key]!.GetValue<long>() : 0;
+	public static double Num(this JsonObject a, string key, double fallback = 0) => a[key]?.GetValueKind() == JsonValueKind.Number ? double.Parse(a[key]!.ToJsonString(), System.Globalization.CultureInfo.InvariantCulture) : fallback; // whatever number type it was made as
+	public static long Long(this JsonObject a, string key) => (long)a.Num(key);
 	public static List<int> IntList(this JsonObject a, string key) => (a[key] as JsonArray)?.Where(n => n?.GetValueKind() == JsonValueKind.Number).Select(n => n!.GetValue<int>()).ToList() ?? [];
 	public static List<string> StrList(this JsonObject a, string key) => (a[key] as JsonArray)?.Where(n => n?.GetValueKind() == JsonValueKind.String).Select(n => n!.GetValue<string>()).ToList() ?? [];
 }
@@ -267,7 +280,12 @@ static class Apps
 			await Task.Delay(250);
 			var match = Windows.FindAppWindow(entry, exclude: before);
 			if (match != IntPtr.Zero)
-				return new JsonObject { ["launched"] = true, ["window"] = Windows.Describe(match), ["foreground"] = Native.GetForegroundWindow() == match };
+			{
+				await Task.Delay(150);
+				if (!Native.IsWindow(match)) continue; // a splash screen: wait for the real window
+				var inFront = Windows.ForceForeground(match);
+				return new JsonObject { ["launched"] = true, ["window"] = Windows.Describe(match), ["foreground"] = inFront };
+			}
 		}
 		return new JsonObject { ["launched"] = false, ["detail"] = "Started it, but no window appeared within 12 s." };
 	}
@@ -343,44 +361,79 @@ static class Windows
 	}
 
 	static readonly Regex Word = new("[a-z0-9]+", RegexOptions.Compiled);
+	static readonly HashSet<string> Vague = ["desktop", "windows", "microsoft", "google", "app", "the", "for", "studio", "visual", "new", "pro"];
 
-	public static IntPtr FindAppWindow(Entry entry, HashSet<IntPtr>? exclude = null)
+	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
+
+	static string StoreAppId(int pid)
 	{
-		var appId = entry.AppId;
-		var name = entry.Name;
-		var exe = Apps.ExeName(appId);
-		var nameWords = Word.Matches(name.ToLowerInvariant()).Select(m => m.Value).Where(w => w.Length > 2 && w != "microsoft").ToList();
-		foreach (var w in TopLevel())
+		try
 		{
-			if (exclude != null && exclude.Contains(w.hwnd)) continue;
-			var process = w.process.ToLowerInvariant();
-			if (exe.Length > 0 && process == exe.ToLowerInvariant()) return w.hwnd;
-			var title = w.title.ToLowerInvariant();
-			if (exe.Length == 0 && nameWords.Count > 0 && (nameWords.All(title.Contains) || nameWords.Any(word => process.Contains(word))))
-				return w.hwnd;
+			using var process = Process.GetProcessById(pid);
+			uint length = 512;
+			var id = new StringBuilder((int)length);
+			return GetApplicationUserModelId(process.Handle, ref length, id) == 0 ? id.ToString() : "";
 		}
-		return IntPtr.Zero;
+		catch (Exception) { return ""; } // another user's or a protected process
 	}
 
+	/// The window of a catalogue app: by its Store identity, then its program name, then its name in the window frame
+	/// Windows gives Store apps. A web page or document that merely mentions the app in its title is not the app.
+	public static IntPtr FindAppWindow(Entry entry, HashSet<IntPtr>? exclude = null)
+	{
+		var exe = Apps.ExeName(entry.AppId);
+		var name = entry.Name.ToLowerInvariant();
+		var words = Word.Matches(name).Select(m => m.Value).Where(w => w.Length > 2 && !Vague.Contains(w)).ToList();
+		var open = TopLevel().Where(w => exclude == null || !exclude.Contains(w.hwnd)).ToList();
+		if (exe.Length > 0) return open.FirstOrDefault(w => w.process.Equals(exe, StringComparison.OrdinalIgnoreCase))?.hwnd ?? IntPtr.Zero;
+		var match = (entry.AppId.Contains('!') ? open.FirstOrDefault(w => StoreAppId(w.pid).Equals(entry.AppId, StringComparison.OrdinalIgnoreCase)) : null)
+			?? open.FirstOrDefault(w => w.process.Equals(name.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+			?? open.FirstOrDefault(w => words.Any(word => word.Length > 3 && w.process.Contains(word, StringComparison.OrdinalIgnoreCase)))
+			?? open.FirstOrDefault(w => w.process.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) && w.title.Contains(name, StringComparison.OrdinalIgnoreCase));
+		return match?.hwnd ?? IntPtr.Zero;
+	}
+
+	[DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr hwnd);
+
+	static bool InFront(IntPtr hwnd, int ms)
+	{
+		for (var waited = 0; waited < ms; waited += 15)
+		{
+			if (Native.GetForegroundWindow() == hwnd) return true;
+			Thread.Sleep(15);
+		}
+		return Native.GetForegroundWindow() == hwnd;
+	}
+
+	static void Ask(IntPtr hwnd)
+	{
+		var front = Native.GetForegroundWindow();
+		var theirs = Native.GetWindowThreadProcessId(front, out _);
+		var ours = Native.GetCurrentThreadId();
+		var attached = theirs != 0 && theirs != ours && !IsHungAppWindow(front) && Native.AttachThreadInput(ours, theirs, true);
+		try { Native.BringWindowToTop(hwnd); Native.SetForegroundWindow(hwnd); }
+		finally { if (attached) Native.AttachThreadInput(ours, theirs, false); }
+	}
+
+	/// Brings a window to the front and says whether it really is there. Windows refuses this to a program that didn't get
+	/// the last input, so if asking fails, a neutral key (one no app reacts to) makes this process the last to have sent
+	/// input, and as a last resort the window is minimised and restored, which always activates it.
 	public static bool ForceForeground(IntPtr hwnd)
 	{
 		if (!Native.IsWindow(hwnd)) throw new UserFacing("That window is gone.");
 		if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SW_RESTORE);
-		var foreground = Native.GetForegroundWindow();
-		var fgThread = Native.GetWindowThreadProcessId(foreground, out _);
-		var ourThread = Native.GetCurrentThreadId();
-		var attached = fgThread != ourThread && Native.AttachThreadInput(ourThread, fgThread, true);
-		try
-		{
-			Native.BringWindowToTop(hwnd);
-			Native.SetForegroundWindow(hwnd);
-		}
-		finally
-		{
-			if (attached) Native.AttachThreadInput(ourThread, fgThread, false);
-		}
-		for (var i = 0; i < 20 && Native.GetForegroundWindow() != hwnd; i++) Thread.Sleep(15);
-		return Native.GetForegroundWindow() == hwnd;
+		if (Native.GetForegroundWindow() == hwnd) return true;
+		Ask(hwnd);
+		if (InFront(hwnd, 200)) return true;
+		const ushort neutral = 0xE8; // unassigned virtual key
+		Native.Send([Native.Key(neutral, false), Native.Key(neutral, true)]);
+		Ask(hwnd);
+		if (InFront(hwnd, 250)) return true;
+		var maximised = Native.IsZoomed(hwnd);
+		Native.ShowWindow(hwnd, 6);
+		Native.ShowWindow(hwnd, maximised ? 3 : Native.SW_RESTORE);
+		Ask(hwnd);
+		return InFront(hwnd, 400);
 	}
 
 	public static JsonNode Focus(long hwnd)
@@ -420,6 +473,7 @@ static class Windows
 						["name"] = Clip(current.Name, 80),
 						["editable"] = editable,
 						["password"] = current.IsPassword,
+						["value"] = !current.IsPassword && element.TryGetCurrentPattern(ValuePattern.Pattern, out var held) ? Clip(((ValuePattern)held).Current.Value, 200) : null,
 					};
 				}
 			}
@@ -597,12 +651,17 @@ static class Opener
 		".hta", ".jar", ".reg", ".lnk", ".url", ".cpl", ".msc", ".pif", ".application", ".appref-ms", ".settingcontent-ms", ".sys", ".dll",
 	};
 
-	public static JsonNode Uri(string uri)
+	static async Task<JsonNode?> Open(ProcessStartInfo what, string hint, JsonObject result)
+	{
+		foreach (var (key, value) in await Shown.After(() => Process.Start(what)?.Dispose(), hint)) result[key] = value?.DeepClone();
+		return result;
+	}
+
+	public static Task<JsonNode?> Uri(string uri)
 	{
 		if (!System.Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !Schemes.Contains(parsed.Scheme.ToLowerInvariant()))
 			throw new UserFacing("I only open web, Spotify, VS Code, mail and Settings links.");
-		Process.Start(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true });
-		return new JsonObject { ["opened"] = parsed.Scheme + ":" };
+		return Open(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }, parsed.Scheme == "ms-settings" ? "Settings" : "", new JsonObject { ["opened"] = parsed.Scheme + ":" });
 	}
 
 	public static IEnumerable<string> UserRoots()
@@ -630,7 +689,7 @@ static class Opener
 		return path;
 	}
 
-	public static JsonNode Path(string path)
+	public static Task<JsonNode?> Path(string path)
 	{
 		var full = System.IO.Path.GetFullPath(path);
 		var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -642,15 +701,14 @@ static class Opener
 		if (!isDirectory && !File.Exists(full)) throw new UserFacing("That file doesn't exist any more.");
 		if (!isDirectory && Executable.Contains(System.IO.Path.GetExtension(full)))
 			throw new UserFacing("That's a program or script. I don't run those from a file path; ask me to open the app instead.");
-		Process.Start(new ProcessStartInfo(full) { UseShellExecute = true });
-		return new JsonObject { ["opened"] = full, ["kind"] = isDirectory ? "folder" : "file" };
+		var hint = isDirectory ? System.IO.Path.GetFileName(full) : System.IO.Path.GetFileNameWithoutExtension(full);
+		return Open(new ProcessStartInfo(full) { UseShellExecute = true }, hint, new JsonObject { ["opened"] = full, ["kind"] = isDirectory ? "folder" : "file" });
 	}
 
-	public static JsonNode KnownFolder(string folder)
+	public static Task<JsonNode?> KnownFolder(string folder)
 	{
 		var path = KnownFolderPath(folder) ?? throw new UserFacing("I know Desktop, Documents, Downloads, Pictures, Music, Videos and your home folder.");
-		Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = false });
-		return new JsonObject { ["opened"] = path };
+		return Open(new ProcessStartInfo(path) { UseShellExecute = true }, System.IO.Path.GetFileName(path), new JsonObject { ["opened"] = path });
 	}
 
 	/// The real path of a standard folder by name, or null if the name isn't one.
@@ -783,20 +841,30 @@ static class Typist
 		WaitForModifiersUp();
 		GuardSelection();
 		var target = Native.GetForegroundWindow();
+		var (known, editable, password, before) = Focused();
+		if (password) throw new UserFacing("That's a password box, so I won't type there.");
+		if (known && !editable) throw new UserFacing("The cursor isn't in a text box. Tell me which box to type in, or click in it first.");
 		var normalised = text.Replace("\r\n", "\n").Replace('\r', '\n');
 		// Complex scripts (Devanagari's combining signs) and long text go in as one paste: some modern text engines
 		// (Windows 11 Notepad) garble fast injected Unicode keys. A paste is also a single Ctrl+Z for the user.
 		if ((normalised.Any(c => c > 0x2FF) || normalised.Length > 300) && Clipboard.CanRestore())
 		{
 			Clipboard.Paste(normalised.Replace("\n", "\r\n"), target);
-			return new JsonObject { ["typed"] = normalised.Length, ["method"] = "paste", ["window"] = Windows.Describe(target) };
+			return Typed(normalised, "paste", target, before);
 		}
+		Characters(normalised, target);
+		return Typed(normalised, "keys", target, before);
+	}
+
+	/// Sends text as Unicode keystrokes. A new line is Shift+Enter: a line break in chat apps and editors alike, where a
+	/// plain Enter could send a message.
+	public static void Characters(string text, IntPtr target)
+	{
 		var inputs = new List<Native.INPUT>();
-		foreach (var c in normalised)
+		foreach (var c in text)
 		{
 			if (c == '\n')
 			{
-				// Shift+Enter: a new line in chat apps and editors alike. A plain Enter could send a message.
 				inputs.Add(Native.Key(0x10, false));
 				inputs.Add(Native.Key(0x0D, false));
 				inputs.Add(Native.Key(0x0D, true));
@@ -816,7 +884,47 @@ static class Typist
 			}
 		}
 		Native.Send(inputs);
-		return new JsonObject { ["typed"] = normalised.Length, ["method"] = "keys", ["window"] = Windows.Describe(target) };
+	}
+
+	/// What the focused control is, and the text it holds. Null text: the app doesn't let anyone read it.
+	static (bool known, bool editable, bool password, string? text) Focused()
+	{
+		try
+		{
+			var task = Task.Run<(bool, bool, bool, string?)>(() =>
+			{
+				var e = AutomationElement.FocusedElement;
+				if (e == null) return (false, false, false, null);
+				var type = e.Current.ControlType;
+				var value = e.TryGetCurrentPattern(ValuePattern.Pattern, out var v) ? (ValuePattern)v : null;
+				var text = e.TryGetCurrentPattern(TextPattern.Pattern, out var t) ? (TextPattern)t : null;
+				if (e.Current.IsPassword) return (true, true, true, null);
+				// Plainly not for typing. Anything else might be an editor Windows doesn't recognise, so it gets the benefit.
+				var refuses = value == null && text == null && (type == ControlType.Button || type == ControlType.ListItem || type == ControlType.MenuItem || type == ControlType.Hyperlink || type == ControlType.TabItem || type == ControlType.TreeItem || type == ControlType.CheckBox || type == ControlType.RadioButton || type == ControlType.Image);
+				var held = text != null ? text.DocumentRange.GetText(40_000) : value?.Current.Value;
+				return (true, !refuses, false, held);
+			});
+			return task.Wait(TimeSpan.FromSeconds(2)) ? task.Result : (false, true, false, null);
+		}
+		catch (AggregateException) { return (false, true, false, null); }
+	}
+
+	static readonly Regex Space = new(@"\s+", RegexOptions.Compiled);
+
+	/// Reports whether the text really arrived: true or false when the app lets us read the box, null when it doesn't.
+	static JsonObject Typed(string text, string method, IntPtr target, string? before)
+	{
+		bool? arrived = null;
+		var wanted = Space.Replace(text, "");
+		for (var i = 0; i < 12 && arrived != true; i++)
+		{
+			Thread.Sleep(60);
+			var now = Focused().text;
+			if (now == null) break;
+			if (now.Length >= 40_000) { arrived = null; break; } // too long to compare
+			arrived = Space.Replace(now, "").Contains(wanted) && now != before;
+		}
+		return new JsonObject { ["typed"] = text.Length, ["method"] = method, ["verified"] = arrived, ["window"] = Windows.Describe(target) };
 	}
 
 	public static async Task<JsonNode?> Selection(long hwnd)
@@ -974,6 +1082,29 @@ static class Keys
 		return new JsonObject { ["pressed"] = key, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
 	}
 
+	// Everyday combinations by what they do. Anything that closes, sends or opens a command prompt is not here: closing has
+	// its own checked command (windows.close).
+	static readonly Dictionary<string, ushort[]> Chords = new()
+	{
+		["copy"] = [0x11, 0x43], ["cut"] = [0x11, 0x58], ["paste"] = [0x11, 0x56], ["undo"] = [0x11, 0x5A], ["redo"] = [0x11, 0x59], ["select_all"] = [0x11, 0x41],
+		["save"] = [0x11, 0x53], ["find"] = [0x11, 0x46], ["new"] = [0x11, 0x4E], ["print"] = [0x11, 0x50], ["bold"] = [0x11, 0x42], ["italic"] = [0x11, 0x49], ["underline"] = [0x11, 0x55],
+		["new_tab"] = [0x11, 0x54], ["close_tab"] = [0x11, 0x57], ["reopen_tab"] = [0x11, 0x10, 0x54], ["next_tab"] = [0x11, 0x09], ["previous_tab"] = [0x11, 0x10, 0x09],
+		["refresh"] = [0x74], ["back"] = [0x12, 0x25], ["forward"] = [0x12, 0x27], ["zoom_in"] = [0x11, 0xBB], ["zoom_out"] = [0x11, 0xBD], ["zoom_reset"] = [0x11, 0x30], ["full_screen"] = [0x7A],
+		["enter"] = [0x0D], ["escape"] = [0x1B], ["tab"] = [0x09], ["shift_tab"] = [0x10, 0x09], ["space"] = [0x20], ["backspace"] = [0x08], ["delete"] = [0x2E], ["delete_word"] = [0x11, 0x08],
+		["up"] = [0x26], ["down"] = [0x28], ["left"] = [0x25], ["right"] = [0x27], ["home"] = [0x24], ["end"] = [0x23], ["page_up"] = [0x21], ["page_down"] = [0x22],
+		["document_start"] = [0x11, 0x24], ["document_end"] = [0x11, 0x23], ["start_menu"] = [0x5B], ["show_desktop"] = [0x5B, 0x44], ["task_view"] = [0x5B, 0x09], ["snap_left"] = [0x5B, 0x25], ["snap_right"] = [0x5B, 0x27],
+		["notifications"] = [0x5B, 0x4E], ["quick_settings"] = [0x5B, 0x41],
+	};
+
+	public static JsonNode Chord(string name, long hwnd)
+	{
+		if (!Chords.TryGetValue(name, out var keys)) throw new UserFacing("I don't have a shortcut for that.");
+		if (hwnd != 0 && !Windows.ForceForeground(new IntPtr(hwnd))) throw new UserFacing("I couldn't bring that window forward, so I didn't press anything.");
+		static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2E or 0x5B;
+		Native.Send([.. keys.Select(k => Native.Key(k, false, Extended(k))), .. keys.Reverse().Select(k => Native.Key(k, true, Extended(k)))]);
+		return new JsonObject { ["pressed"] = name, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
+	}
+
 	public static async Task<JsonNode?> Held(List<int> vks, int ms)
 	{
 		// Polling only for this short window: Yuna never installs a global keyboard hook.
@@ -1009,7 +1140,7 @@ static class Ui
 
 	// Chromium-based apps (Spotify, Teams, VS Code, WhatsApp) build their web accessibility tree only when an assistive
 	// client asks for the render widget's MSAA object. Without this, UI Automation sees an empty "Document".
-	static bool EnableWebAccessibility(IntPtr top)
+	public static bool EnableWebAccessibility(IntPtr top)
 	{
 		lock (Enabled) if (!Enabled.Add(top)) return false;
 		EnumChildWindows(top, (child, _) =>
