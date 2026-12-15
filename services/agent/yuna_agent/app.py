@@ -32,6 +32,7 @@ from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
 from .confirm import Confirmations
+from .operate import CONSEQUENTIAL
 from .options import PROFILES, standing_grant
 from .permissions import PermissionGate
 from .sites import SiteAccess
@@ -43,7 +44,12 @@ log = logging.getLogger("yuna.app")
 
 ALLOWED_HOSTS = re.compile(r"^(127\.0\.0\.1|localhost|agent|\[::1\])(:\d+)?$")
 WAKE, BARE_WAKE = intents.WAKE, intents.BARE_WAKE
-WHISPER_HALLUCINATIONS = {"thank you", "thanks for watching", "you", "bye", "thank you for watching", "subtitles by"}
+# What Whisper makes up from silence or noise (its training data is full of video endings): never a command.
+WHISPER_HALLUCINATIONS = {
+	"thank you", "thanks for watching", "you", "bye", "thank you for watching", "subtitles by", "please subscribe", "like and subscribe",
+	"see you next time", "see you in the next video", "music", "subtitles by the amara org community", "thanks for listening",
+}
+SHAKY_LOGPROB, SHAKY_NO_SPEECH = -0.75, 0.35
 
 bus = EventBus()
 echo = EchoGuard()  # remembers what Yuna said, so her own voice coming back through the microphone is never obeyed
@@ -441,6 +447,13 @@ def _reliable(result: dict) -> tuple[bool, str]:
 	return True, ""
 
 
+def _shaky_but_consequential(result: dict, text: str) -> bool:
+	"""A transcript Whisper was unsure of can be shown and answered, but it must not start something that sends, buys, posts,
+	deletes or installs: a misheard word there is not a harmless mistake. Asked to say it again instead."""
+	unsure = result.get("avg_logprob", 0) < SHAKY_LOGPROB or result.get("no_speech_prob", 0) > SHAKY_NO_SPEECH
+	return unsure and bool(CONSEQUENTIAL.search(text))
+
+
 @app.post("/v1/voice/utterance")
 async def voice_utterance(request: Request, overlap: float = Query(0.0, ge=0.0, le=1.0)):
 	"""Whisper fallback: a finalized utterance (WAV) -> text -> the controller, in one round trip.
@@ -453,6 +466,9 @@ async def voice_utterance(request: Request, overlap: float = Query(0.0, ge=0.0, 
 	if ok and echo.is_echo(text, overlap):
 		ok, reason = False, "echo"  # Yuna hearing herself: never a command, never an answer
 		log.info("dropped an utterance that repeated what Yuna just said (overlap %.2f)", overlap)
+	if ok and _shaky_but_consequential(result, text):
+		ok, reason = False, "unsure"
+		assistant.say(f"I'm not sure I heard that right: “{text}”. Say it again so I don't do the wrong thing.", "info")
 	if ok:
 		bus.emit(EventType.transcript, {"role": "user", "text": text, "final": True}, source="stt")
 		spawn(controller.utterance(text, "voice"))
@@ -481,6 +497,9 @@ async def voice_ptt(request: Request, verbatim: bool = False):
 		result = await stt_client.post("/transcribe", content=body, params={"prompt": assistant.recognition_prompt(), "role": "command"}, headers={"content-type": "audio/wav"})
 		whisper = result.json()
 		ok, reason = _reliable(whisper)
+		if ok and _shaky_but_consequential(whisper, whisper.get("text", "")):
+			ok, reason = False, "unsure"
+			assistant.say(f"I'm not sure I heard that right: “{whisper.get('text', '').strip()}”. Say it again so I don't do the wrong thing.", "info")
 		if not ok:
 			return {"accepted": False, "reason": reason}
 		transcript = {"text": whisper.get("text", "").strip(), "model": "whisper " + str(whisper.get("model", "")), "ms": whisper.get("latency_ms")}
@@ -541,7 +560,7 @@ async def voice_wake(request: Request, allow_bare: bool = False, test: bool = Fa
 		heard = full.get("text", "").strip()
 		command_match = WAKE.search(heard) or BARE_WAKE.search(heard)
 		rest = heard[command_match.end():].strip(" ,.!?") if command_match else heard
-		if _reliable(full)[0] and len(rest.split()) >= 2 and not test and not defer:
+		if _reliable(full)[0] and len(rest.split()) >= 2 and not test and not defer and not _shaky_but_consequential(full, rest):
 			# defer=true: the shell hands the command to the Gemini Live session it opens, in Yuna's own voice.
 			bus.emit(EventType.transcript, {"role": "user", "text": rest, "final": True}, source="stt")
 			spawn(controller.utterance(rest, "voice"))
