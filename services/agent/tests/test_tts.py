@@ -157,3 +157,11 @@ def test_long_text_is_not_cached_and_the_cache_is_bounded(tmp_path):
 	for i in range(tts.CACHE_ENTRIES + 10):
 		v.speak(f"Reply number {i}.", "af_heart", 1.0)
 	assert len(v.cache) == tts.CACHE_ENTRIES
+
+
+def test_asking_for_the_voice_with_warm_starts_loading_it(monkeypatch):
+	import httpx
+	client, seen = _client(monkeypatch, lambda r: httpx.Response(200, json={"ready": False, "loading": True, "error": "", "voices": []}))
+	assert client.get("/v1/voice/local?warm=true", headers=AUTH).json()["loading"] is True and seen["path"] == "/tts/warm"
+	client.get("/v1/voice/local", headers=AUTH)
+	assert seen["path"] == "/tts/status"  # looking never loads it

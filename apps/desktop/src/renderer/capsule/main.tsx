@@ -495,6 +495,8 @@ function App() {
 			yuna.on.activated(({ source, listen: shouldListen, invisible, command }: { source: string; listen: boolean; invisible?: boolean; command?: string }) => {
 				if (!invisible) show();
 				sounds.activate();
+				// Without Gemini Live her replies are spoken by her own offline voice: have it loaded before the first one.
+				if (settingsRef.current?.localVoice !== 'windows' && !liveMode()) void yuna.localVoice(true);
 				setReply('');
 				if (source === 'ptt') {
 					setPalette(false);

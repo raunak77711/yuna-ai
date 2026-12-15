@@ -386,10 +386,10 @@ async def assistant_say(request: Request):
 
 
 @app.get("/v1/voice/local")
-async def local_voice_status():
-	"""Whether Yuna's offline voice (Kokoro, in the speech service) is loaded, and the voices it offers."""
+async def local_voice_status(warm: bool = False):
+	"""Whether Yuna's offline voice (Kokoro, in the speech service) is loaded, and the voices it offers. `warm` also starts loading it."""
 	try:
-		return (await stt_client.get("/tts/status", timeout=3)).json()
+		return (await (stt_client.post("/tts/warm", timeout=3) if warm else stt_client.get("/tts/status", timeout=3))).json()
 	except (httpx.HTTPError, ValueError):
 		return {"ready": False, "loading": False, "error": "The speech service isn't running.", "voices": []}
 

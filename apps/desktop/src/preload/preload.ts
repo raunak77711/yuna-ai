@@ -11,7 +11,7 @@ function subscribe(channel: string, listener: Listener): () => void {
 const api = {
 	command: (command: unknown) => ipcRenderer.invoke('yuna:command', command),
 	speak: (text: string, voice: string, speed: number): Promise<Uint8Array | null> => ipcRenderer.invoke('yuna:speak', text, voice, speed),
-	localVoice: (): Promise<{ ready: boolean; loading: boolean; error: string; voices: Array<{ id: string; name: string; tone: string }> } | null> => ipcRenderer.invoke('yuna:voice:local'),
+	localVoice: (warm?: boolean): Promise<{ ready: boolean; loading: boolean; error: string; voices: Array<{ id: string; name: string; tone: string }> } | null> => ipcRenderer.invoke('yuna:voice:local', warm === true),
 	voice: (kind: 'utterance' | 'wake' | 'wake-test' | 'ptt', wav: ArrayBuffer, meta?: { overlap?: number }) => ipcRenderer.invoke('yuna:voice', kind, wav, meta),
 	getSettings: () => ipcRenderer.invoke('yuna:settings:get'),
 	setSettings: (patch: unknown) => ipcRenderer.invoke('yuna:settings:set', patch),

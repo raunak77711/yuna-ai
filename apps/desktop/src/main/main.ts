@@ -1383,10 +1383,10 @@ function registerIpc(): void {
 			return null;
 		}
 	});
-	ipcMain.handle('yuna:voice:local', async (event) => {
+	ipcMain.handle('yuna:voice:local', async (event, warm: unknown) => {
 		if (!fromOurWindow(event.sender)) return null;
 		try {
-			return await agent?.request('/v1/voice/local');
+			return await agent?.request(warm === true ? '/v1/voice/local?warm=true' : '/v1/voice/local');
 		} catch {
 			return null;
 		}

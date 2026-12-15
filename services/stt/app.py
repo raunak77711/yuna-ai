@@ -146,6 +146,15 @@ def tts_status(request: Request):
 	return VOICE.status()
 
 
+@app.post("/tts/warm")
+async def tts_warm(request: Request):
+	"""Load the offline voice in the background (idempotent), so the first reply isn't spoken by the Windows voice."""
+	_guard(request)
+	if not VOICE.ready() and not VOICE.busy:
+		threading.Thread(target=lambda: _quiet(VOICE.get), daemon=True).start()
+	return VOICE.status()
+
+
 @app.post("/tts/speak")
 async def tts_speak(request: Request, body: Speak):
 	"""One short piece of text (the shell sends a sentence at a time) -> a WAV. 503 while the voice is still loading."""
