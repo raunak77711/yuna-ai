@@ -17,6 +17,7 @@ VARIANT = {"remix", "cover", "karaoke", "instrumental", "sped", "slowed", "rever
 SIGN_IN = re.compile(r"^(log ?in|sign ?in|log in with .+|continue with .+)$", re.I)
 AD = re.compile(r"^(advertisement|spotify|ad)$", re.I)
 AD_WAIT_S = 45  # an ad is about this long; the owner is told, not left in silence
+SEARCH_WAIT_S = 24  # how long the results page may take to show a settled answer before she says she found none
 
 
 def _words(text: str) -> set[str]:
@@ -138,7 +139,7 @@ class SpotifySkill:
 					return result
 			before = await self._session()
 			await self.a.desktop.call("open.uri", timeout=20, uri=f"spotify:search:{quote(query)}")
-			deadline, choice, steady, elements, filtered = time.monotonic() + 24, None, "", [], False
+			deadline, choice, steady, elements, filtered = time.monotonic() + SEARCH_WAIT_S, None, "", [], False
 			while time.monotonic() < deadline:
 				await asyncio.sleep(0.5)
 				window = window or await self._window()
