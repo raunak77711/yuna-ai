@@ -104,7 +104,8 @@ test('an old helper build is recognised', () => {
 	assert.equal(winhostOutdated('1.4.0'), true);
 	assert.equal(winhostOutdated('unknown'), true);
 	assert.equal(winhostOutdated('2.0.0'), true); // no screen.grab or grounded pointer
-	assert.equal(winhostOutdated('2.1.0'), false);
+	assert.equal(winhostOutdated('2.1.0'), true); // can't scroll a point it was shown, or read Chromium apps' controls
+	assert.equal(winhostOutdated('2.2.0'), false);
 	assert.equal(winhostOutdated('2.4.1'), false);
 	assert.equal(winhostOutdated('3.0.0'), false);
 });

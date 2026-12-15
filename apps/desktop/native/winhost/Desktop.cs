@@ -212,8 +212,10 @@ static class Pointer
 		GetCursorPos(out var at);
 		int x = (int)a.Num("x", at.X), y = (int)a.Num("y", at.Y);
 		var action = a.Str("action");
+		// Scrolling with a position scrolls what is under that point (the wheel goes to the window under the pointer).
+		bool aimed = action is "scroll" or "scroll_sideways" && a.ContainsKey("x") && a.ContainsKey("y");
 		// A point found in a picture is acted on only if the window is still where, and as, it was when the picture was taken.
-		if (action is "move" or "hover" or "click" or "double_click" or "right_click") Vision.Guard(a, x, y);
+		if (action is "move" or "hover" or "click" or "double_click" or "right_click" || aimed) Vision.Guard(a, x, y);
 		switch (action)
 		{
 			case "where": break;
@@ -230,8 +232,8 @@ static class Pointer
 				try { Thread.Sleep(80); Move(toX, toY, Math.Max(ms, 250)); Thread.Sleep(80); }
 				finally { Button(LeftUp); } // the button is never left held down
 				break;
-			case "scroll": Button(Wheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
-			case "scroll_sideways": Button(SideWheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
+			case "scroll": if (aimed) Move(x, y, ms); Button(Wheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
+			case "scroll_sideways": if (aimed) Move(x, y, ms); Button(SideWheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
 			default: throw new UserFacing("I don't know that mouse action.");
 		}
 		GetCursorPos(out at);

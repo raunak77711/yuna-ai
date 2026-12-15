@@ -91,7 +91,7 @@ export const DESKTOP_COMMANDS = {
 } as const;
 
 // The helper this shell was built for. An older one (a stale build left in place) lacks commands the agent relies on.
-export const WINHOST_VERSION = [2, 1] as const; // 2.1: screen.grab and grounded pointer actions
+export const WINHOST_VERSION = [2, 2] as const; // 2.1: screen.grab and grounded pointer actions; 2.2: aimed (and grounded) scrolling, web accessibility wake-up
 export const winhostOutdated = (version: string): boolean => {
 	const [major, minor] = version.split('.').map((part) => Number.parseInt(part, 10));
 	if (!Number.isFinite(major)) return true;

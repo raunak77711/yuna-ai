@@ -69,7 +69,17 @@ async def main() -> int:
 		for name, outcome, ms in results:
 			print(f"{name!r}: ok={outcome.ok} how={outcome.how} changed={outcome.changed} {ms} ms; {outcome.say}")
 		print("window log:", clicked, missed)
-		ok = clicked == ["Open Garden", "Ring Bell"] and not missed and all(o.ok and o.changed for _, o, _ in results)
+		# Scrolling a point it was shown is guarded like a click: refused if the window is not where it was seen.
+		grab = await operator.grab(hwnd, picture=False)
+		refused = False
+		try:
+			await desktop.call("mouse", action="scroll", x=grab.x + 50, y=grab.y + 50, amount=-1, expect_hwnd=hwnd, expect_rect={"x": grab.x + 400, "y": grab.y, "w": grab.w, "h": grab.h})
+		except DesktopError as error:
+			refused = True
+			print("stale scroll refused:", error)
+		await desktop.call("mouse", action="scroll", x=grab.x + 50, y=grab.y + 50, amount=-1, **grab.expect())
+		print("aimed scroll in the right place: accepted")
+		ok = clicked == ["Open Garden", "Ring Bell"] and not missed and all(o.ok and o.changed for _, o, _ in results) and refused
 		print("PASS" if ok else "FAIL")
 		return 0 if ok else 1
 	finally:

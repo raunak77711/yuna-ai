@@ -23,7 +23,7 @@ static class Program
 {
 	static readonly object WriteLock = new();
 	static StreamWriter Out = null!;
-	public const string Version = "2.1.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
+	public const string Version = "2.2.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
 
 	static async Task Main()
 	{
