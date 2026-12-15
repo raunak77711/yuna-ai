@@ -21,6 +21,7 @@ const files = [
 	'services/stt/Dockerfile',
 	'services/stt/app.py',
 	'services/stt/tts.py', // the offline voice: app.py imports it, so a package without it would not start
+	'services/stt/hardware.py', // picks the Whisper model for this PC: app.py imports it too (tests/test_packaging.py checks every import)
 	'services/stt/requirements.in',
 	'services/stt/requirements.lock',
 ];
