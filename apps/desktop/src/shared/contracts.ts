@@ -105,6 +105,8 @@ export interface Settings {
 	captions: boolean;
 	speech: 'voice' | 'screen-reader' | 'off';
 	voiceName: string;
+	localVoice: 'natural' | 'windows'; // Yuna's own offline voice (Kokoro), or the Windows voice
+	naturalVoice: string; // which natural voice
 	speechRate: number;
 	sounds: boolean;
 	volume: number;
@@ -175,6 +177,8 @@ export const defaultSettings: Settings = {
 	captions: true,
 	speech: 'voice',
 	voiceName: '',
+	localVoice: 'natural',
+	naturalVoice: 'af_heart',
 	speechRate: 1.05,
 	sounds: true,
 	volume: 0.6,

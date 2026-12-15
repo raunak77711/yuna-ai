@@ -121,6 +121,8 @@ export function Voice() {
 	const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
 	const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
 	const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+	const [natural, setNatural] = useState<{ ready: boolean; loading: boolean; error: string; voices: Array<{ id: string; name: string; tone: string }> } | null>(null);
+	const [previewing, setPreviewing] = useState(false);
 	const [level, setLevel] = useState(0);
 	const [testing, setTesting] = useState(false);
 	const [results, setResults] = useState<string[]>([]);
@@ -135,13 +137,49 @@ export function Voice() {
 		navigator.mediaDevices.addEventListener('devicechange', list);
 		const load = () => setVoices(englishVoices());
 		load();
+		let alive = true;
+		const poll = () => void yuna.localVoice().then((state) => alive && setNatural(state));
+		poll();
+		const timer = window.setInterval(poll, 4000); // it loads in the background the first time
+		const stopPolling = () => {
+			alive = false;
+			window.clearInterval(timer);
+		};
 		speechSynthesis.addEventListener('voiceschanged', load);
 		return () => {
 			navigator.mediaDevices.removeEventListener('devicechange', list);
 			speechSynthesis.removeEventListener('voiceschanged', load);
+			stopPolling();
 			void manager.current?.close();
 		};
 	}, []);
+
+	/** Says one sentence the way a reply would sound, in the chosen voice, at the chosen speed and volume. */
+	async function preview() {
+		setPreviewing(true);
+		try {
+			const bytes = settings.localVoice === 'natural' ? await yuna.speak('Hi, I’m Yuna. This is how I sound when I read your replies aloud.', settings.naturalVoice, settings.speechRate) : null;
+			if (bytes) {
+				const audio = new Audio(URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'audio/wav' })));
+				audio.volume = settings.volume;
+				audio.onended = audio.onerror = () => {
+					URL.revokeObjectURL(audio.src);
+					setPreviewing(false);
+				};
+				await audio.play();
+				return;
+			}
+			const say = new SpeechSynthesisUtterance('Hi, I’m Yuna. This is how I sound when I read your replies aloud.');
+			say.rate = settings.speechRate;
+			say.volume = settings.volume;
+			const chosen = voices.find((v) => v.name === settings.voiceName);
+			if (chosen) say.voice = chosen;
+			say.onend = say.onerror = () => setPreviewing(false);
+			speechSynthesis.speak(say);
+		} catch {
+			setPreviewing(false);
+		}
+	}
 
 	async function toggleTest() {
 		if (testing) {
@@ -229,10 +267,25 @@ export function Voice() {
 				<Row id="spoken" label="Spoken replies" hint="Screen reader only: Yuna stays quiet and your screen reader announces instead, so two voices never overlap.">
 					<Select label="Spoken replies" value={settings.speech} onChange={(v) => void update({ speech: v })} options={[['voice', 'Yuna speaks'], ['screen-reader', 'Screen reader only'], ['off', 'Text only']]} />
 				</Row>
-				<Row id="local-voice" label="Local voice" hint="The Windows voice used in local mode.">
-					<Select label="Local voice" value={settings.voiceName} onChange={(v) => void update({ voiceName: v })} options={[['', 'Automatic'], ...voices.map((v): [string, string] => [v.name, v.name])]} />
+				<Row id="local-engine" label="Offline voice" hint={natural?.ready ? 'Yuna’s own soft female voice, made on this computer. Nothing is sent anywhere.' : natural?.loading ? 'Getting Yuna’s voice ready (about 120 MB, once). The Windows voice speaks until it’s done.' : natural?.error ? `Yuna’s own voice isn’t available (${natural.error}). The Windows voice is used.` : 'Yuna’s own soft female voice, made on this computer. Used when Gemini Live isn’t.'}>
+					<Select label="Offline voice" value={settings.localVoice} onChange={(v) => void update({ localVoice: v })} options={[['natural', 'Yuna’s natural voice'], ['windows', 'Windows voice']]} />
 				</Row>
-				<Row id="rate" label="Speaking rate" hint="Local voice only.">
+				{settings.localVoice === 'natural' && (
+					<Row id="natural-voice" label="Natural voice" hint="Nepali text is read in a Nepali-capable voice automatically. Gemini Live is still the best Nepali voice.">
+						<Select label="Natural voice" value={settings.naturalVoice} onChange={(v) => void update({ naturalVoice: v })} options={(natural?.voices?.length ? natural.voices : [{ id: 'af_heart', name: 'Heart', tone: 'warm and soft' }]).map((v): [string, string] => [v.id, `${v.name} · ${v.tone}`])} />
+					</Row>
+				)}
+				{settings.localVoice === 'windows' && (
+					<Row id="local-voice" label="Windows voice" hint="The Windows voice used in local mode.">
+						<Select label="Windows voice" value={settings.voiceName} onChange={(v) => void update({ voiceName: v })} options={[['', 'Automatic'], ...voices.map((v): [string, string] => [v.name, v.name])]} />
+					</Row>
+				)}
+				<Row id="preview" label="Hear it" hint="Plays a sentence with the voice, speed and volume above.">
+					<button className="h-btn is-small is-ghost" onClick={() => void preview()} disabled={previewing}>
+						{previewing ? 'Speaking…' : 'Preview'}
+					</button>
+				</Row>
+				<Row id="rate" label="Speaking rate" hint="Offline voices only; Gemini Live speaks at its own pace.">
 					<Slider label="Speaking rate" min={0.7} max={1.5} step={0.05} value={settings.speechRate} onChange={(v) => void update({ speechRate: v })} format={(v) => `${v.toFixed(2)}×`} />
 				</Row>
 				<Row id="volume" label="Volume">

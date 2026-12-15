@@ -52,7 +52,11 @@ function App() {
 	statusRef.current = status;
 	taskRef.current = task;
 
-	const speaker = useMemo(() => new Speaker(), []);
+	const speaker = useMemo(() => {
+		const made = new Speaker();
+		made.synthesize = (text, voice, speed) => yuna.speak(text, voice, speed);
+		return made;
+	}, []);
 	const livePlayer = useMemo(() => new LivePlayer(), []);
 	const audio = useMemo(
 		() =>
@@ -556,6 +560,9 @@ function App() {
 		audio.endOfSpeechMs = next.endOfSpeechMs ?? 750;
 		speaker.rate = next.speechRate;
 		speaker.voiceName = next.voiceName;
+		speaker.engine = next.localVoice ?? 'natural';
+		speaker.naturalVoice = next.naturalVoice || 'af_heart';
+		speaker.sinkId = next.speakerDeviceId;
 		speaker.volume = next.volume;
 		if (next.speakerDeviceId !== previous?.speakerDeviceId) {
 			livePlayer.setSink(next.speakerDeviceId);

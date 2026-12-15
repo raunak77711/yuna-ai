@@ -96,6 +96,17 @@ export class AgentConnection extends EventEmitter {
 		return response.json();
 	}
 
+	/** POST JSON, read the answer as bytes (one spoken sentence as a WAV). */
+	async bytes(path: string, body: unknown): Promise<Uint8Array> {
+		const response = await fetch(`${AGENT_HTTP}${path}`, {
+			method: 'POST',
+			headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+			body: JSON.stringify(body),
+		});
+		if (!response.ok) throw new Error(`agent ${response.status}`);
+		return new Uint8Array(await response.arrayBuffer());
+	}
+
 	async request(path: string, method = 'GET', body?: unknown): Promise<unknown> {
 		const response = await fetch(`${AGENT_HTTP}${path}`, {
 			method,

@@ -15,6 +15,8 @@ interface Bridge {
 	getStatus(): Promise<Status>;
 	agent(method: string, path: string, body?: unknown): Promise<any>;
 	voice(kind: 'wake-test', wav: ArrayBuffer): Promise<any>;
+	speak(text: string, voice: string, speed: number): Promise<Uint8Array | null>;
+	localVoice(): Promise<{ ready: boolean; loading: boolean; error: string; voices: Array<{ id: string; name: string; tone: string }> } | null>;
 	openBrowser(): void;
 	getAssistant(): Promise<{ state: AssistantState; task: Task | null } | null>;
 	talk(): void;
@@ -80,6 +82,8 @@ export const yuna = {
 	today: () => bridge?.today() ?? Promise.resolve(null),
 	gpu: () => bridge?.gpu() ?? Promise.resolve(null),
 	pullModel: (model: string) => bridge?.pullModel(model) ?? Promise.resolve({ ok: false, error: 'not connected' }),
+	speak: (text: string, voice: string, speed: number) => bridge?.speak(text, voice, speed) ?? Promise.resolve(null),
+	localVoice: () => bridge?.localVoice() ?? Promise.resolve(null),
 	wakeTest: (wav: ArrayBuffer) => bridge?.voice('wake-test', wav) ?? Promise.resolve(null),
 	say: (text: string) => bridge?.command({ type: 'utterance', text, input_mode: 'keyboard' }) ?? Promise.resolve(false),
 	answer: (questionId: string, choice: string) => bridge?.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),

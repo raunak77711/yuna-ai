@@ -1374,6 +1374,23 @@ function registerIpc(): void {
 			return { error: 'Local speech recognition is not reachable.' };
 		}
 	});
+	// Yuna's own offline voice: one sentence in, a WAV out. null means "use the Windows voice instead" (still loading, or not installed).
+	ipcMain.handle('yuna:speak', async (event, text: unknown, voice: unknown, speed: unknown) => {
+		if (!fromOurWindow(event.sender) || typeof text !== 'string' || !text.trim() || text.length > 600) return null;
+		try {
+			return await agent?.bytes('/v1/voice/speak', { text, voice: typeof voice === 'string' ? voice.slice(0, 40) : '', speed: typeof speed === 'number' ? speed : 1 });
+		} catch {
+			return null;
+		}
+	});
+	ipcMain.handle('yuna:voice:local', async (event) => {
+		if (!fromOurWindow(event.sender)) return null;
+		try {
+			return await agent?.request('/v1/voice/local');
+		} catch {
+			return null;
+		}
+	});
 	ipcMain.handle('yuna:settings:get', () => settings);
 	ipcMain.handle('yuna:settings:set', (event, patch: unknown) => {
 		if (!fromOurWindow(event.sender) || typeof patch !== 'object' || patch === null) return settings;
