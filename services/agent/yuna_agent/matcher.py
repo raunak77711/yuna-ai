@@ -7,6 +7,7 @@ sent labels and profile key names, never profile values.
 from __future__ import annotations
 
 import re
+from datetime import date
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -117,6 +118,55 @@ DATE_FORMATS = {
 	"yyyy-mm-dd": "{y}-{m}-{d}",
 	"dd-mm-yyyy": "{d}-{m}-{y}",
 }
+
+
+MONTHS = {name: n for n, names in enumerate(("jan january", "feb february", "mar march", "apr april", "may", "jun june", "jul july", "aug august", "sep sept september", "oct october", "nov november", "dec december"), 1) for name in names.split()}
+SPOKEN_DIGITS = {"zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "plus": "+"}
+
+
+def spoken_date(text: str, day_first: bool | None = None) -> str | None:
+	"""'4 March 2006', 'March 4th, 2006', '25/3/2006' -> '2006-03-04'. None if it isn't a date or could be read two ways."""
+	said = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", text.lower()).replace(",", " ")
+	said = re.sub(r"\b(?:the|of)\b", " ", said)
+	names = "|".join(sorted(MONTHS, key=len, reverse=True))
+	if m := re.search(rf"\b(\d{{1,2}}) *({names})\b\.? *(\d{{4}})\b", said):
+		day, month, year = int(m.group(1)), MONTHS[m.group(2)], int(m.group(3))
+	elif m := re.search(rf"\b({names})\b\.? *(\d{{1,2}}) +(\d{{4}})\b", said):
+		day, month, year = int(m.group(2)), MONTHS[m.group(1)], int(m.group(3))
+	elif m := re.search(r"\b(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})\b", said):
+		year, month, day = (int(g) for g in m.groups())
+	elif m := re.search(r"\b(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})\b", said):
+		first, second, year = (int(g) for g in m.groups())
+		if first <= 12 and second <= 12 and first != second and day_first is None:
+			return None
+		day, month = (first, second) if first > 12 or (second <= 12 and day_first is not False) else (second, first)
+	else:
+		return None
+	try:
+		return date(year, month, day).isoformat()
+	except ValueError:
+		return None
+
+
+def tidy_answer(field: ObservedField, answer: str) -> str:
+	"""A spoken answer as it belongs in this field: 'asha dot rai at example dot com', 'nine eight zero…', '4 March 2006'."""
+	label = f"{field.label} {field.hint} {field.placeholder}".lower()
+	if field.kind == FieldKind.email or re.search(r"\be-?mail\b", field.label.lower()):
+		if "@" in answer and " " not in answer.strip():
+			return answer.strip()
+		said = re.sub(r"\s+(?:at|at the rate)\s+", "@", f" {answer.strip()} ", count=1)
+		for word, mark in (("dot", "."), ("underscore", "_"), ("dash", "-"), ("hyphen", "-"), ("plus", "+")):
+			said = re.sub(rf"\s+{word}\s+", mark, said, flags=re.I)
+		said = re.sub(r"\s+", "", said)
+		return said.lower() if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", said) else answer
+	if field.kind == FieldKind.tel:
+		parts = [SPOKEN_DIGITS.get(w, w) for w in re.split(r"[\s-]+", answer.lower().strip())]
+		if len(parts) > 3 and all(re.fullmatch(r"\+?\d*", p) for p in parts):
+			return "".join(parts)
+	if field.kind == FieldKind.date or re.search(r"\b(date|birthday|dob)\b", label):
+		day_first = True if "dd/mm" in label or "dd-mm" in label else False if "mm/dd" in label or "mm-dd" in label else None
+		return spoken_date(answer, day_first) or answer
+	return answer
 
 
 def express_value(field: ObservedField, value: str) -> tuple[str | None, str]:

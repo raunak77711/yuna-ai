@@ -8,6 +8,7 @@ import re
 
 from .semantics import ORDINAL, ordinal
 from .web import site_url
+from . import options, timers
 
 NOUN = r"(?: (?:one|video|result|post|article|link|story|item|short|भिडियो|भिडिओ))?"
 NE_ORDINAL = r"(?P<n>पहिलो|दोस्रो|तेस्रो|चौथो|पाँचौं|पाँचौ|अन्तिम|pahilo|dosro|doshro|tesro|chautho|panchau)"
@@ -60,8 +61,11 @@ def _keys(name: str):
 
 
 PATTERNS: list[tuple[re.Pattern, object]] = [
+	*timers.ROUTES,
+	*options.ROUTES,
 	# the user's own words, typed where the cursor is ("Type: close the window." types it)
 	(re.compile(r"^(?:type|dictate)(?: this| the following)?(?::|,| -)? (?P<text>(?!.+ (?:in|into|in to) (?:the |my )?[\w ]+(?: box| field| bar)?$).+)$|^(?:type|dictate)(?: this)?: ?(?P<text2>.+)$"), lambda m: ("type_text", {"text": m.group("text") or m.group("text2")})),
+	(re.compile(r"^(?:remember|save|keep) (?:my|these|those|the) (?:answers|details)(?: for next time)?$"), lambda m: ("remember_answers", {})),
 	# everyday keys
 	(re.compile(rf"^undo{IT}$"), _keys("undo")), (re.compile(rf"^redo{IT}$"), _keys("redo")), (re.compile(rf"^copy{IT}$"), _keys("copy")), (re.compile(r"^cut(?: it| this| that)?$"), _keys("cut")), (re.compile(rf"^paste{IT}$"), _keys("paste")),
 	(re.compile(r"^select (?:all|everything)(?: of it| the text)?$"), _keys("select_all")), (re.compile(r"^(?:press save|save (?:this|the|my) (?:file|document|work|page))$"), _keys("save")),

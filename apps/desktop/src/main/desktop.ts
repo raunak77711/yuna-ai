@@ -64,6 +64,8 @@ export const DESKTOP_COMMANDS = {
 		x: pixel.optional(), y: pixel.optional(), to_x: pixel.optional(), to_y: pixel.optional(),
 		amount: z.number().min(-20).max(20).optional(), ms: z.number().int().min(0).max(1500).optional(),
 	}),
+	'settings.get': z.object({}),
+	'settings.set': z.object({ key: z.string(), value: z.union([z.string().max(40), z.number(), z.boolean()]) }),
 	'browsers.info': z.object({}),
 	'browsers.open': z.object({ url: z.string().max(4000).regex(/^https?:\/\//i), which: short(60).optional(), background: z.boolean().optional() }),
 	// Saved sign-ins live in Windows Credential Manager. No command here returns a password, and none accepts one.
@@ -99,6 +101,22 @@ export function validateDesktopRequest(raw: unknown): { ok: true; id: string; cm
 	return { ok: true, id, cmd: cmd as DesktopCommand, args: checked.data as Record<string, unknown> };
 }
 
+// The settings that can be changed by voice, and what each may be. The shortcut, microphones and "Windows actions" stay
+// in the Settings window: getting one of those wrong could leave no way to talk to Yuna and undo it.
+const between = (low: number, high: number) => z.number().min(low).max(high);
+export const VOICE_SETTINGS = {
+	captions: z.boolean(), sounds: z.boolean(), highContrast: z.boolean(), ambientWake: z.boolean(), verbatimDictation: z.boolean(), launchAtLogin: z.boolean(), startMinimized: z.boolean(),
+	hideFromCapture: z.boolean(), allowFiles: z.boolean(), allowScreen: z.boolean(), allowCamera: z.boolean(),
+	reducedMotion: z.enum(['system', 'on', 'off']), theme: z.enum(['system', 'light', 'dark']), capsuleSize: z.enum(['compact', 'regular', 'large']), edge: z.enum(['top', 'bottom', 'left', 'right']),
+	speech: z.enum(['voice', 'screen-reader', 'off']), restingState: z.enum(['tiny', 'hidden']),
+	speechRate: between(0.5, 3), textScale: between(0.8, 2), volume: between(0, 1), followUpSeconds: between(0, 120), endOfSpeechMs: between(300, 5000),
+} as const;
+export function voiceSetting(key: string, value: unknown): { key: keyof typeof VOICE_SETTINGS; value: string | number | boolean } | null {
+	if (!Object.hasOwn(VOICE_SETTINGS, key)) return null;
+	const checked = VOICE_SETTINGS[key as keyof typeof VOICE_SETTINGS].safeParse(value);
+	return checked.success ? { key: key as keyof typeof VOICE_SETTINGS, value: checked.data } : null;
+}
+
 // Virtual-key codes for the activation shortcut, polled by the helper to tell a tap from a hold (no keyboard hook).
 const VK: Record<string, number> = { Control: 0x11, Ctrl: 0x11, Alt: 0x12, Shift: 0x10, Space: 0x20, Super: 0x5b };
 export function acceleratorKeys(accelerator: string): number[] | null {
@@ -115,7 +133,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload']);
-const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
+const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
 export function permissionRefusal(
 	cmd: string,
 	allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean; allowCamera?: boolean },

@@ -16,7 +16,7 @@ from . import intents
 from .browser.pages import host
 from .desktop import DesktopError
 from .media import pick
-from .semantics import resolve
+from .semantics import resolve, risk_of
 from .surfaces import BROWSERS, WINDOW, WindowProblem
 
 THIS = re.compile(r"^(?:this|it|that|this one|that one|current|the current one|window|this window|that window|यो|त्यो|yo|tyo)$", re.I)
@@ -171,7 +171,11 @@ class WindowSkill:
 		return {"ok": True, "say": SHORTCUTS[name]}
 
 	async def mouse(self, action: str, name: str = "") -> dict:
+		if action == "click" and name:
+			return await self.a.web.click_element(name)  # the same checks and approval as any other click
 		if not name:
+			if action == "double_click":
+				return {"ok": False, "say": "Double-click what?"}
 			if action == "scroll_up" or action == "scroll_down":
 				await self.a.desktop.call("mouse", action="scroll", amount=5 if action == "scroll_up" else -5)
 				return {"ok": True, "say": ""}
@@ -184,9 +188,16 @@ class WindowSkill:
 			return {"ok": False, "say": "I can only point at things in an open window."}
 		page = await self.a.surfaces.page_map(target["targetId"])
 		element, choices = resolve(page["elements"], name)
+		if element is None and choices and action == "double_click":
+			return {"ok": False, "private": True, "say": f"There's more than one: {', '.join(c['name'] for c in choices[:4])}. Which one?"}
 		element = element or (choices[0] if choices else None)
 		if element is None:
 			return {"ok": False, "say": f"I don't see {name} in this window."}
+		if action == "double_click":
+			if risk_of(element, page["elements"]):
+				return await self.a.web.click_element(element["name"])  # it would send, buy or delete: that needs approval
+			if not await self.a.controller.allow_site(page["url"], "click"):
+				return {"ok": False, "say": "Okay, I won't click there.", "refused": True}
 		rect = element["rect"]
 		await self.a.desktop.call("windows.focus", hwnd=target["window"]["hwnd"])
 		await self.a.desktop.call("mouse", action=action, x=int(rect["x"] + rect["width"] / 2), y=int(rect["y"] + rect["height"] / 2))

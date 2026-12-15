@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated, withoutContent } from './desktop.ts';
+import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop.ts';
+import { defaultSettings } from '../shared/contracts.ts';
 
 const id = 'dsk_0123456789ab';
 
@@ -103,4 +104,12 @@ test('an old helper build is recognised', () => {
 	assert.equal(winhostOutdated('1.4.0'), true);
 	assert.equal(winhostOutdated('unknown'), true);
 	assert.equal(winhostOutdated('2.0.0'), false);
+});
+
+test('settings by voice: only listed ones, only valid values, never the shortcut or Windows actions', () => {
+	assert.deepEqual(voiceSetting('theme', 'light'), { key: 'theme', value: 'light' });
+	assert.equal(voiceSetting('theme', 'pink'), null);
+	assert.equal(voiceSetting('textScale', 40), null);
+	for (const key of ['hotkey', 'allowDesktop', 'micDeviceId', '__proto__', 'constructor']) assert.equal(voiceSetting(key, true), null);
+	for (const key of Object.keys(VOICE_SETTINGS)) assert.ok(key in defaultSettings, key);
 });

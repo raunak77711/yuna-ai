@@ -61,6 +61,8 @@ COMMANDS = {
 	"ui.act",  # one action on one reference: click, set, check, select, focus, read; verified
 	"keys.chord",  # a named shortcut from a fixed list (copy, undo, new tab, snap left…)
 	"mouse",
+	"settings.get",  # Yuna's own settings, owned by the desktop app
+	"settings.set",  # change one; answers with the value it really has now
 	"browsers.info",  # the owner's default browser and the installed ones
 	"browsers.open",  # a web address in the owner's own browser and profile
 	"accounts.list",  # saved sign-ins by site and account name; a password is never returned by any command

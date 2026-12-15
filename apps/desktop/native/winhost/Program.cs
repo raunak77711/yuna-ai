@@ -862,6 +862,7 @@ static class Typist
 	/// plain Enter could send a message.
 	public static void Characters(string text, IntPtr target)
 	{
+		text = new string(text.Replace("\r\n", "\n").Replace('\r', '\n').Where(c => c is '\n' or '\t' || !char.IsControl(c)).ToArray()); // a lone CR is Enter too
 		if (text.Contains('\n')) Launcher.RefuseEnter(target); // every path that types goes through here
 		var inputs = new List<Native.INPUT>();
 		foreach (var c in text)

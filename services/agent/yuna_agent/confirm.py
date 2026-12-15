@@ -20,12 +20,16 @@ class Confirmations:
 		self.bus = bus
 		self.ttl_s = ttl_s
 		self._pending: dict[str, asyncio.Future] = {}
+		self.standing = lambda kind: False  # what the owner already allowed (options.py: trusted and hands-free modes)
 
 	@property
 	def pending(self) -> bool:
 		return bool(self._pending)
 
 	async def ask(self, kind: str, title: str, details: list[tuple[str, str]], danger: bool = False) -> bool:
+		if self.standing(kind):
+			log.info("%s: allowed by the owner's permission mode", kind)
+			return True
 		confirm_id = new_id("confirm")
 		future: asyncio.Future = asyncio.get_running_loop().create_future()
 		self._pending[confirm_id] = future

@@ -38,6 +38,8 @@ from .reminders import ReminderSkill
 from .shopping import ShoppingSkill, shopping_followup
 from .writing import WritingSkill
 from .accounts import AccountSkill
+from .options import PROFILES, STEPS, SWITCHES, WINDOWS_PAGES, CHOICES, OptionSkill
+from .timers import TimerSkill
 from .windows import SHORTCUTS, WindowSkill
 from .surfaces import Surfaces
 from .browser.session import BrowserUnavailable
@@ -128,6 +130,8 @@ class Assistant:
 		self._apps_at = 0.0
 		self.windows = WindowSkill(self)
 		self.accounts = AccountSkill(self)
+		self.timers = TimerSkill(self)
+		self.options = OptionSkill(self)
 		self.browse = BrowseSkill(self)
 		self.web = WebSkill(self)
 		self.feed = FeedSkill(self)
@@ -433,6 +437,14 @@ class Assistant:
 			Tool("add_to_cart", "Add the open Daraz product (or result number N) to the cart after the user confirms. Never checks out or pays.", {"number": Param(N, "result number, if not the open product", required=False)}, shop.add_to_cart, lane="shopping", permission="destructive", audit_values=("number",)),
 			Tool("stop_shopping", "Stop shopping: cancel the search and close the shopping tab.", {}, shop.stop_shopping),
 			Tool("set_reminder", "Set a reminder from what the user said (when + what). Ambiguous times are asked back, never guessed.", {"request": Param(S, "the user's words, e.g. 'remind me tomorrow at 10 am to call the bank'"), "answer": Param(B, "true when the words answer Yuna's last question about a reminder", required=False)}, r.set_reminder, permission="change"),
+			Tool("remember_answers", "Keep the answers the user just gave in a form, so later forms don't ask again.", {}, self._remember_answers, permission="change"),
+			Tool("set_timer", "Start a countdown timer. Several can run at once.", {"duration": Param(S, "how long, e.g. '10 minutes'"), "name": Param(S, "what it's for, if said", required=False)}, self.timers.set_timer),
+			Tool("timer_status", "Say how long is left on the running timers, or one of them.", {"which": Param(S, "its name, if said", required=False)}, self.timers.timer_status),
+			Tool("cancel_timer", "Cancel a running timer by name, or 'all'.", {"which": Param(S, "its name, or 'all'", required=False)}, self.timers.cancel_timer),
+			Tool("change_timer", "Add time to a running timer, or take some off.", {"duration": Param(S, "how much"), "which": Param(S, "its name, if said", required=False), "less": Param(B, "true to take time off", required=False)}, self.timers.change_timer),
+			Tool("change_setting", "Change one of Yuna's own settings.", {"key": Param(S, "which setting", enum=[*SWITCHES, *CHOICES, *STEPS]), "value": Param(S, "'on'/'off', one of its choices, or 'up'/'down'")}, self.options.change_setting, permission="change", audit_values=("key", "value")),
+			Tool("permission_profile", "Say or change how much Yuna may do without asking. Less asking needs a yes.", {"name": Param(S, "mode; empty to just say it", required=False, enum=list(PROFILES))}, self.options.permission_profile, permission="change", audit_values=("name",)),
+			Tool("windows_settings", "Open a page of Windows Settings.", {"page": Param(S, "which page", enum=list(WINDOWS_PAGES))}, self.options.windows_settings),
 			Tool("list_reminders", "Say the user's upcoming reminders.", {}, r.list_reminders),
 			Tool("delete_reminder", "Delete a reminder (words from it) or 'all', after the user confirms.", {"which": Param(S, "words from the reminder, or 'all'")}, r.delete_reminder, permission="change"),
 		]
@@ -470,9 +482,16 @@ class Assistant:
 		scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
 		return scored[0][2] if scored else None
 
+	async def _remember_answers(self) -> dict:
+		return self.controller.remember_answers()
+
 	async def open_app(self, name: str) -> dict:
 		wanted = intents.clean(name)
 		if wanted in ("browser", "the browser", "yuna browser", "the yuna browser", "ब्राउजर"):
+			if "yuna" not in wanted and self.windows.uses_own_browser():
+				mine = ((await self.desktop.call("browsers.info")).get("default") or {}).get("name") or ""
+				if mine and intents.clean(mine) != wanted:
+					return await self.open_app(mine)
 			await self.desktop.call("browser.open", timeout=20)
 			return {"ok": True, "say": "The Yuna browser is open."}
 		if SITE_NAMES.get(wanted, wanted) in SITE_URLS:

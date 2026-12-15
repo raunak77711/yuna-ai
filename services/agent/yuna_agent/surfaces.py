@@ -32,7 +32,7 @@ PLACEHOLDER = re.compile(r"^(-+|—|\.*|(please )?(select|choose|pick)\b.*|none 
 NEXT = re.compile(r"^(next|continue|proceed|save and continue)\b", re.I)
 BACK = re.compile(r"^(back|previous)\b", re.I)
 SUBMIT = re.compile(r"\b(submit|send|apply|place .*order|confirm|finish|register|sign (me )?up|join|book|pay|create account|save|ok|done|create|update)\b", re.I)
-SENDS = re.compile(r"\b(submit|send|apply|register|sign (me )?up|join|book|pay|order|confirm)\b", re.I)
+SENDS = re.compile(r"\b(submit|send|apply|register|sign (me )?up|join|book|pay|payment|checkout|check out|purchase|buy|donate|transfer|order|confirm|delete|publish|post)\b", re.I)
 WINDOW_BUTTONS = re.compile(r"^(minimi[sz]e|maximi[sz]e|restore|close|system|help|context help)$", re.I)
 COMPLAINT = re.compile(r"\b(is required|required field|this field|invalid|isn'?t valid|not valid|must (be|have|contain|include)|please (enter|choose|select|fill|provide|include)|can'?t be (blank|empty)|too (short|long)|doesn'?t match)\b", re.I)
 REFERENCE = re.compile(r"\b(?:[Rr]eference|[Cc]onfirmation|[Aa]pplication|[Oo]rder)\s*(?:[Nn]umber|[Nn]o\.?|ID|[Ii]d|#)?\s*[:#]?\s*([A-Z]{1,4}-?[A-Z0-9]{4,}(?:-[A-Z0-9]+)*)\b")
@@ -40,7 +40,7 @@ STEP = re.compile(r"step\s+\d+\s+of\s+\d+", re.I)
 SIGN_IN = re.compile(r"^(sign ?in|log ?in|login|(sign|log) in to continue)$", re.I)
 AUTH_URL = re.compile(r"(/|\.)(login|log-in|signin|sign-in|authwall|uas/login|checkpoint|accounts\.)|accounts\.google\.com|/i/flow/login", re.I)
 CHALLENGE = re.compile(r"\b(captcha|verification code|two[- ]step verification|enter the code|security check|verify (it'?s|that it'?s) you|i'?m not a robot)\b", re.I)
-SEARCHISH = re.compile(r"search|find|खोज", re.I)
+SEARCHISH = re.compile(r"^(search|find|खोज)\b(?!.*\b(message|reply|comment|post|send)\b)", re.I)
 DURATION = re.compile(r"[ ·,]*\b(\d+ hours?, )?(\d+ minutes?, )?\d+ seconds?$|[ ·]+\d{1,2}:\d{2}(:\d{2})?$", re.I)
 ROLES = {"edit": "textbox", "combo_box": "combobox", "list_item": "option", "menu_item": "menuitem", "tree_item": "treeitem"}
 CONTROLS = {"button", "link", "edit", "combo_box", "checkbox", "radio", "tab", "menu_item", "list_item", "tree_item", "row", "slider", "spinner"}
@@ -59,8 +59,10 @@ def _clean(text: str) -> str:
 	return re.sub(r"\s+", " ", text or "").strip()
 
 
-def _ident(role: str, name: str, group: str, nth: int) -> str:
-	return "w" + hashlib.sha1(f"{role}|{_clean(name).lower()}|{_clean(group).lower()}|{nth}".encode()).hexdigest()[:12]
+def _ident(site: str, role: str, name: str, group: str, nth: int) -> str:
+	"""The site is part of it: permission given for a button on one site can't reach a button of the same name on another
+	when the window has moved on in between."""
+	return "w" + hashlib.sha1(f"{site}|{role}|{_clean(name).lower()}|{_clean(group).lower()}|{nth}".encode()).hexdigest()[:12]
 
 
 class Look:
@@ -68,9 +70,12 @@ class Look:
 
 	def __init__(self, raw: dict) -> None:
 		self.at = time.monotonic()
-		self.url = raw.get("url") or f"app://{re.sub(r'[^a-z0-9.-]+', '-', (raw.get('window') or {}).get('process', '').lower()) or 'window'}"
+		process = re.sub(r"[^a-z0-9.-]+", "-", (raw.get("window") or {}).get("process", "").lower()) or "window"
+		# A browser whose page address couldn't be read is some website, not an app: no permission check can pass for it.
+		self.url = raw.get("url") or (f"unknown://{process}" if process in BROWSERS else f"app://{process}")
 		self.title = raw.get("page_title") or (raw.get("window") or {}).get("title") or ""
 		self.runs_commands = bool((raw.get("window") or {}).get("runs_commands"))
+		self.site = "/".join(self.url.split("/")[:3])
 		elements = raw.get("elements") or []
 		self.web = bool(raw.get("url"))
 		# The browser's own row of tabs. Its container is called "Tabs" in some browsers.
@@ -86,7 +91,7 @@ class Look:
 				continue
 			key = (role, _clean(name).lower(), _clean(element.get("group", "")).lower())
 			seen[key] = seen.get(key, 0) + 1
-			element = {**element, "id": _ident(role, name, element.get("group", ""), seen[key])}
+			element = {**element, "id": _ident(self.site, role, name, element.get("group", ""), seen[key])}
 			self.elements.append(element)
 			self.by_id[element["id"]] = element
 		self.texts = [e["name"] for e in self.elements if e["role"] == "text" and e["name"]]
@@ -198,7 +203,7 @@ class WindowPages:
 		for e in look.elements:
 			if e["role"] not in CONTROLS:
 				continue
-			search = e["role"] in ("edit", "combo_box") and (e.get("in") == "search" or bool(SEARCHISH.search(e["name"])))
+			search = e["role"] in ("edit", "combo_box") and not e.get("rich") and (e.get("in") == "search" or bool(SEARCHISH.match(e["name"].strip())))
 			item = {
 				"id": e["id"], "role": "searchbox" if search else ROLES.get(e["role"], e["role"]), "name": e["name"][:120], "in_viewport": not e.get("offscreen"),
 				"tag": {"edit": "div" if e.get("rich") else "input", "combo_box": "select", "link": "a"}.get(e["role"], e["role"]),
@@ -454,7 +459,7 @@ def _buttons(look: Look) -> list[ObservedButton]:
 		if e["role"] != "button" or not e["name"] or e.get("in") in ("navigation", "banner"):
 			continue
 		name = _clean(e["name"]).replace("&", "")
-		kind = "next" if NEXT.match(name) else "back" if BACK.match(name) else "submit" if SUBMIT.search(name) and len(name) < 40 else "other"
+		kind = "submit" if SENDS.search(name) and not BACK.match(name) else "next" if NEXT.match(name) else "back" if BACK.match(name) else "submit" if SUBMIT.search(name) and len(name) < 40 else "other"
 		buttons.append(ObservedButton(button_id=e["id"], text=name, kind=kind, bounds=_rect(e), disabled=bool(e.get("disabled"))))
 	return buttons
 

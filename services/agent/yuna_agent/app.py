@@ -30,6 +30,7 @@ from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
 from .confirm import Confirmations
+from .options import standing_grant
 from .permissions import PermissionGate
 from .sites import SiteAccess
 from .reminders import ReminderScheduler
@@ -58,6 +59,7 @@ confirmations = Confirmations(bus)
 controller.confirmations = confirmations
 assistant = Assistant(bus, controller, desktop, brain, store, surfaces)
 assistant.confirmations = confirmations
+confirmations.standing = lambda kind: standing_grant(assistant.options.profile(), kind)
 controller.assistant = assistant
 reminder_scheduler = ReminderScheduler(store, bus, desktop, settings.timezone)
 stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
@@ -79,6 +81,7 @@ async def lifespan(_app: FastAPI):
 	if brain.config()["mode"] == "hybrid":
 		spawn(gemini.startup_check())  # Local only never contacts Google, not even to check a key
 	spawn(_watch_models())
+	assistant.timers.start()
 	reminder_scheduler.start()  # due and missed reminders are delivered once the desktop app is connected
 	yield
 	await reminder_scheduler.stop()

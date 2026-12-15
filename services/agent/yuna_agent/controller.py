@@ -22,6 +22,7 @@ import inspect
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 
@@ -50,12 +51,13 @@ from .contracts import (
 	now_ms,
 )
 from .events import EventBus
-from .matcher import CONSENT, best_option, express_value, normalize, option_for_label, place_field
+from .matcher import CONSENT, best_option, express_value, normalize, option_for_label, place_field, tidy_answer
 from .screen_find import ocr_match
 from .permissions import PermissionGate, origin_of, params_hash
 from .sites import site_host
 from .surfaces import is_window
 from .store import Store
+from .timers import TOOLS as TIMER_TOOLS
 
 log = logging.getLogger("yuna.controller")
 # "Leave that blank" while a form question is open, and the answer that stands for it.
@@ -215,6 +217,12 @@ class Controller:
 			if await self.assistant.handle(text.strip()):
 				return
 		for segment in intents.segments(text):
+			timers = getattr(self.assistant, "timers", None)
+			if timers is not None and await timers.answer(intents.clean(intents.strip_wake(segment))):
+				continue  # a timer is going off, and this was "stop" or "snooze"
+			if timers is not None and (routed := route_locally(segment)) is not None and routed[0] in TIMER_TOOLS:
+				await self.assistant.run_tool(*routed)  # also in the middle of a form: it isn't an answer to it
+				continue
 			reading = getattr(getattr(self.assistant, "browse", None), "reader", None)
 			action = intents.reading_control(segment) if reading is not None and reading.active is not None else None
 			if action is not None:
@@ -558,7 +566,7 @@ class Controller:
 	async def _form_flow(self, generation: int) -> None:
 		task = self.task
 		assert task is not None
-		profile = await asyncio.to_thread(self.store.approved_values)
+		profile = await asyncio.to_thread(self.store.approved_values, is_demo_page(task.target_url))
 		idle_rounds = 0
 		while True:
 			self._check(generation)
@@ -699,6 +707,8 @@ class Controller:
 		answer = str(await self._wait("answer", generation))
 		if SKIP.match(answer.strip(" .,!?")):
 			answer = BLANK
+		else:
+			answer = tidy_answer(field, answer)
 		# The user's answer stands even if they corrected something else in the same breath.
 		self._record_decision(field, answer, "answer")
 		self._check(generation)
@@ -1082,6 +1092,7 @@ class Controller:
 		self.say(task.outcome, "result", private=True)
 		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
 		self.last_completed = task
+		self._offer_to_remember()
 		self.publish()
 
 	def _approval_params(self, observation: PageObservation, button: ObservedButton, consents: list[ObservedField]) -> dict[str, str]:
@@ -1118,6 +1129,7 @@ class Controller:
 		if task.workflow_id:
 			self.store.mark_workflow_success(task.workflow_id)
 		self.last_completed = task
+		self._offer_to_remember()
 		self.publish()
 
 	def _grant_or_deny(self, approve: bool, source: str = "speech") -> None:
@@ -1164,7 +1176,7 @@ class Controller:
 			title, what, grants = f"May I attach files on {host}?", "Attach files you choose. I'll still ask for each file.", ["click", "fill", "upload"]
 		else:
 			title, what, grants = f"May I click and type on {host}?", "Click and type for you. I'll still ask before anything is sent, posted or bought.", ["click", "fill"]
-		if not await self.confirmations.ask("site", title, [("Website", host), ("Lets Yuna", what)]):
+		if not await self.confirmations.ask("site_upload" if capability == "upload" else "site", title, [("Website", host), ("Lets Yuna", what)]):
 			return False
 		sites.grant(url, grants)
 		return True
@@ -1403,6 +1415,31 @@ class Controller:
 		rows = [f"{tf.label.rstrip(':')}: {tf.observed_value}" for tf in task.fields.values() if tf.observed_value and tf.kind != FieldKind.checkbox]
 		return "Here's what's filled. " + ". ".join(rows) + "."
 
+	def _new_answers(self) -> dict[str, tuple[str, str]]:
+		"""What the owner told Yuna in this form that a later form will ask for too: {profile key: (label, value)}."""
+		task = self.task if self.task and self.task.kind == "form_fill" else self.last_completed
+		if task is None or is_demo_page(task.target_url):
+			return {}
+		known, new = self.store.approved_values(demo=False), {}
+		for field in task.fields.values():
+			value = task.decisions.get(normalize(field.label))
+			key = place_field(ObservedField(field_id=field.field_id, label=field.label, kind=field.kind)).profile_key
+			if key and value and value != BLANK and known.get(key) != value:
+				new[key] = (field.label, value)
+		return new
+
+	def remember_answers(self) -> dict:
+		new = self._new_answers()
+		if not new:
+			return {"ok": False, "say": "There's nothing new to remember from a form."}
+		for key, (label, value) in new.items():
+			self.store.set_profile_fact(key, label, value, source="your answer in a form")
+		return {"ok": True, "private": True, "say": f"I'll use these next time: {', '.join(label for label, _ in new.values())}. You can change them in Settings, Memory."}
+
+	def _offer_to_remember(self) -> None:
+		if self._new_answers():
+			self.say("Say remember my answers, and I won't ask for them next time.", "info")
+
 	def remember_workflow(self) -> None:
 		task = self.last_completed
 		if task is None or task.status != TaskStatus.completed or task.kind != "form_fill":
@@ -1524,6 +1561,11 @@ VOICE_UI = {
 	"ui_shadow": {"action": "hide", "to": "tiny"},
 	"ui_arise": {"action": "show"},
 }
+
+
+def is_demo_page(url: str | None) -> bool:
+	"""The fictional demo person is only for the fictional demo sites on this PC, never for a real form."""
+	return (urlsplit(url or "").hostname or "") in ("localhost", "127.0.0.1", "host.docker.internal")
 
 
 def _same_text(kind: FieldKind, shown: str, wanted: str) -> bool:

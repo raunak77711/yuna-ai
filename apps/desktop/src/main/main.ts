@@ -26,7 +26,7 @@ import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
-import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated, withoutContent } from './desktop';
+import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
@@ -533,7 +533,7 @@ function onAgentEvent(event: AgentEvent): void {
 		else pendingCards.delete(id);
 	}
 	if (['task_updated', 'confirm', 'cloud_consent'].includes(event.event_type)) refreshOrb();
-	if (event.event_type === 'reminder') showReminder(String(payload.text ?? ''), Boolean(payload.late));
+	if (event.event_type === 'reminder') showReminder(String(payload.text ?? ''), Boolean(payload.late), payload.kind === 'timer');
 	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
 	// The home window mirrors the same task, words and progress (never Live audio, which only the capsule plays).
@@ -541,9 +541,9 @@ function onAgentEvent(event: AgentEvent): void {
 }
 
 // A reminder: a Windows notification (it stays in Action Center) plus the spoken line the agent sends with it.
-function showReminder(text: string, late: boolean): void {
+function showReminder(text: string, late: boolean, timer = false): void {
 	if (!text || !Notification.isSupported()) return;
-	const note = new Notification({ title: late ? 'Reminder (from earlier)' : 'Reminder', body: text.slice(0, 250), silent: false, timeoutType: 'never' });
+	const note = new Notification({ title: timer ? 'Timer' : late ? 'Reminder (from earlier)' : 'Reminder', body: text.slice(0, 250), silent: false, timeoutType: 'never' });
 	note.on('click', () => void activate('tray'));
 	note.show();
 	log(`reminder shown${late ? ' (late)' : ''}`); // never the text itself
@@ -637,6 +637,19 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		case 'files.check_upload':
 			reply = checkUpload(String(request.args.path));
 			break;
+		case 'settings.get':
+			reply = { ok: true, result: { settings: Object.fromEntries(Object.keys(VOICE_SETTINGS).map((key) => [key, settings[key as keyof Settings]])) } };
+			break;
+		case 'settings.set': {
+			const change = voiceSetting(String(request.args.key), request.args.value);
+			if (!change) {
+				reply = { ok: false, error: "That setting can't be changed by voice." };
+				break;
+			}
+			log(`setting ${change.key} changed by voice`);
+			reply = { ok: true, result: { key: change.key, value: updateSettings({ [change.key]: change.value })[change.key] } };
+			break;
+		}
 		case 'ui.hide':
 			dismiss();
 			reply = { ok: true, result: { hidden: true } };

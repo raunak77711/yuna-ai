@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .contracts import new_id, now_ms
 
+DEMO_SOURCE = "fictional demo profile"
 # Fictional demo profile. Every value is invented for the demo and marked as such.
 DEMO_PROFILE: list[tuple[str, str, str]] = [
 	("first_name", "First name", "Mira"),
@@ -85,7 +86,7 @@ class Store:
 			count = self._db.execute("SELECT COUNT(*) FROM profile").fetchone()[0]
 		if count == 0 and self._aes is not None:
 			for key, label, value in DEMO_PROFILE:
-				self.set_profile_fact(key, label, value, source="fictional demo profile", review_status="approved")
+				self.set_profile_fact(key, label, value, source=DEMO_SOURCE, review_status="approved")
 
 	def set_profile_fact(self, key: str, label: str, value: str, source: str, review_status: str = "approved") -> None:
 		with self._lock, self._db:
@@ -109,8 +110,9 @@ class Store:
 			facts[key] = fact
 		return facts
 
-	def approved_values(self) -> dict[str, str]:
-		values = {key: fact["value"] for key, fact in self.profile().items() if fact["review_status"] == "approved"}
+	def approved_values(self, demo: bool = True) -> dict[str, str]:
+		"""What Yuna may type into forms. Without `demo`, only the owner's own facts, not the fictional person's."""
+		values = {key: fact["value"] for key, fact in self.profile().items() if fact["review_status"] == "approved" and (demo or fact["source"] != DEMO_SOURCE)}
 		if "full_name" not in values and values.get("first_name") and values.get("last_name"):
 			values["full_name"] = f"{values['first_name']} {values['last_name']}"  # derived, not a new fact
 		return values
