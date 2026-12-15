@@ -95,7 +95,7 @@ static class Interface
 				if (items.Count >= max) { truncated = true; return; }
 				var type = Prop(child, AutomationElement.ControlTypeProperty, ControlType.Custom);
 				var role = Roles.TryGetValue(type, out var known) ? known : type.ProgrammaticName.Replace("ControlType.", "").ToLowerInvariant();
-				var name = Squash(Prop(child, AutomationElement.NameProperty, ""), 200);
+				var name = Squash(Secret.Hide(Prop(child, AutomationElement.NameProperty, "")), 200);
 				var starred = Fields.Contains(role) && name.EndsWith('*'); // "Email *": the star means required
 				if (starred) name = name.TrimEnd('*', ' ');
 				var hasValue = Prop(child, AutomationElement.IsValuePatternAvailableProperty, false);
@@ -103,7 +103,6 @@ static class Interface
 				var password = Prop(child, AutomationElement.IsPasswordProperty, false);
 				if (password || hasValue && type == ControlType.Edit) password = Secret.Is(child, password); // stays secret behind a "show password" button
 				var value = hasValue && !password ? Secret.Hide(Prop(child, ValuePattern.ValueProperty, "")) ?? "" : "";
-				name = Secret.Hide(name) ?? "";
 				var inPage = page;
 				var localized = page ? Prop(child, AutomationElement.LocalizedControlTypeProperty, "") : "";
 				var where = Places.TryGetValue(localized, out var named) ? named : type == ControlType.Window ? "dialog" : place;

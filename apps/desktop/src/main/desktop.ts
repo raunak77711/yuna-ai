@@ -113,7 +113,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
-const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
+const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload']);
 const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
 export function permissionRefusal(
@@ -130,6 +130,17 @@ export function permissionRefusal(
 	if (FILE_COMMANDS.has(cmd) && !allow.allowFiles) return 'File access is off in Settings → Permissions.';
 	if (!SHELL_COMMANDS.has(cmd) && !allow.allowDesktop) return 'Windows actions are off in Settings → Permissions.';
 	return null;
+}
+
+/** With Screen access off, an action still says whether it worked, but not what the window shows. */
+export function withoutContent(cmd: string, result: Record<string, unknown> | undefined, allowScreen: boolean): Record<string, unknown> | undefined {
+	if (allowScreen || !result) return result;
+	if (cmd === 'ui.act') return { done: result.done, verified: result.verified };
+	if (cmd === 'foreground' && result.focused_element) {
+		const { control_type, editable, password } = result.focused_element as Record<string, unknown>;
+		return { ...result, focused_element: { control_type, editable, password } };
+	}
+	return result;
 }
 
 /** The paths in a request that the shell checks against protected folders (paths.ts) before winhost sees them. */

@@ -43,8 +43,8 @@ static class Secret
 		if (string.IsNullOrEmpty(text)) return text;
 		lock (Gate)
 		{
-			foreach (var length in Used.Values.Distinct().ToList())
-				for (var i = 0; i + length <= text.Length && i < 20_000; i++)
+			foreach (var length in Used.Values.Distinct().OrderDescending().ToList()) // the longest first, so one inside another leaves nothing
+				for (var i = 0; i + length <= text.Length; i++)
 					if (Used.ContainsKey(Hash(text.Substring(i, length)))) text = text[..i] + "•••" + text[(i + length)..];
 		}
 		return text;

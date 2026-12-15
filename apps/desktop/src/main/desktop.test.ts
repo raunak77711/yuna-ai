@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated } from './desktop.ts';
+import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated, withoutContent } from './desktop.ts';
 
 const id = 'dsk_0123456789ab';
 
@@ -87,6 +87,8 @@ test('controls are worked by reference only, and reading a window is screen acce
 	assert.match(String(permissionRefusal('ui.snapshot', off)), /Screen access is off/);
 	assert.match(String(permissionRefusal('ui.act', off, { ref: 's1.1', action: 'read' })), /Screen access is off/);
 	assert.equal(permissionRefusal('ui.act', off, { ref: 's1.1', action: 'click' }), null);
+	assert.deepEqual(withoutContent('ui.act', { done: false, verified: false, options: ['a'] }, false), { done: false, verified: false });
+	assert.deepEqual(withoutContent('ui.act', { done: true, value: 'x' }, true), { done: true, value: 'x' });
 	assert.match(String(permissionRefusal('windows.close', { ...off, allowDesktop: false })), /Windows actions are off/);
 });
 

@@ -26,7 +26,7 @@ import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
-import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated } from './desktop';
+import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated, withoutContent } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
@@ -663,12 +663,12 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 				break;
 			}
 			if (request.cmd === 'windows.list' || request.cmd === 'windows.previous') args.exclude_pids = ourPids(); // never "switch" to Yuna
-			reply = winhost?.ready ? await winhost.call(request.cmd, args, 40_000) : { ok: false, error: "The Windows helper isn't running, so I can't do that right now." };
+			reply = winhost?.ready ? await winhost.call(request.cmd, args, request.cmd === 'accounts.save' ? 200_000 : 40_000) : { ok: false, error: "The Windows helper isn't running, so I can't do that right now." };
 		}
 	}
 	// Command names and timings only: arguments can hold the user's text.
 	log(`desktop ${request.cmd} ${reply.ok ? 'ok' : 'refused'} ${Math.round(performance.now() - started)} ms`);
-	agent?.send({ type: 'desktop_result', request_id: request.id, ok: reply.ok, result: plainObject(reply.result), error: reply.error ?? null });
+	agent?.send({ type: 'desktop_result', request_id: request.id, ok: reply.ok, result: plainObject(withoutContent(request.cmd, reply.result, settings.allowScreen)), error: reply.error ?? null });
 }
 
 function vscodeStatus(): { vscode: boolean; claude: string | null } {
