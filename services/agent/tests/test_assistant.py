@@ -71,6 +71,38 @@ def test_compound_and_open_requests_are_left_to_the_planner(said):
 	assert route_locally(said) is None
 
 
+@pytest.mark.parametrize(
+	"said",
+	[
+		"play blinding lights and turn the volume down",  # one route would play OR change the volume, and drop the other
+		"open youtube and search for cats",  # would try to open an app called 'youtube and search for cats'
+		"open chrome and open notepad",
+		"close notepad and open chrome",
+		"volume down and pause the music",
+		"open notepad and play music",
+		"open spotify and play blinding lights and turn the volume down",
+		"mute the sound and pause",
+	],
+)
+def test_two_commands_joined_by_and_are_left_to_the_planner(said):
+	assert route_locally(said) is None
+
+
+@pytest.mark.parametrize(
+	"said, tool",
+	[
+		("open spotify and play blinding lights by the weeknd", "play_music"),  # one command: Spotify, then that song
+		("can you open spotify and play blinding lights", "play_music"),
+		("play rock and roll", "play_music"),  # 'and' inside a title
+		("play black and white", "play_music"),
+		("set a timer for 5 minutes and 30 seconds", "set_timer"),
+		("remind me to call mom and send the report at 5", "set_reminder"),  # the verb belongs to the reminder's own words
+	],
+)
+def test_a_single_command_that_contains_and_stays_one_route(said, tool):
+	assert route_locally(said)[0] == tool
+
+
 def test_language_detection():
 	assert detect_language("Open Spotify") == "en"
 	assert detect_language("स्पोटिफाई खोल") == "ne"

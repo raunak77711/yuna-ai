@@ -993,6 +993,34 @@ def route_locally(text: str) -> tuple[str, dict] | None:
 	verbatim = bool(re.match(r"^(please\s+)?(post|publish|type|dictate)\b", cleaned))
 	if not verbatim and COMPOUND.search(f" {cleaned} "):
 		return None
+	routed = _route(original, cleaned, verbatim)
+	if routed and not verbatim and _drops_a_command(routed, cleaned):
+		return None
+	return routed
+
+
+# "<command> and <another command>": one route would do half of it, or swallow the rest into an app or target name.
+NEW_COMMAND = re.compile(
+	r"(?:,\s*|\s+)(?:and|plus|also)\s+(?:then\s+)?(?:please\s+)?(?P<verb>open|close|play|pause|resume|stop|search|find|turn|set|mute|unmute|volume|lower|raise|increase|decrease|skip|next|launch|start|switch|minimi[sz]e|maximi[sz]e|scroll|click|press|take|read|show|save|send|write|type|remind|look)\b",
+	re.I,
+)
+# Arguments that are the user's own words: a verb inside them belongs to the request itself ("remind me to … and send …").
+FREE_TEXT_ARGS = {"prompt", "text", "request", "question", "topic", "summary", "nickname"}
+
+
+def _drops_a_command(routed: tuple[str, dict], cleaned: str) -> bool:
+	"""A second command follows an 'and' that this single route does not account for, so it belongs to the planner."""
+	name, args = routed
+	if name in OWN_WORDS or FREE_TEXT_ARGS & args.keys():
+		return False
+	found = list(NEW_COMMAND.finditer(cleaned))
+	if name == "play_music" and args.get("app") and found and re.match(r"(?:(?:please|can you|could you|yuna|ok|okay|hey)\s+)*(open|launch|start)\b", cleaned) and found[0].group("verb").lower() == "play":
+		found = found[1:]  # "open Spotify and play X" is one command: that song, in that app
+	return bool(found)
+
+
+def _route(original: str, cleaned: str, verbatim: bool) -> tuple[str, dict] | None:
+	"""The first pattern that understands a single command, or None."""
 	cleaned = re.sub(r"^(please|can you|could you|yuna|ok|okay|hey)\s+", "", cleaned)
 	if not verbatim:
 		cleaned = re.sub(r"\s+(please|na|न|है|hai|for me)$", "", cleaned)
