@@ -150,3 +150,26 @@ Open limits:
 - Local speech recognition is English only (`base.en`). Nepali and mixed commands are understood as text; by voice they need Gemini (Hybrid) or a multilingual Whisper model.
 - Without a model, "what does this button do" and open questions about a page are not answered.
 - Focus changes are reported when asked ("where am I"), not announced continuously.
+
+## 2026-12-16: universal control, Spotify, offline voice, workflows
+
+Resume here if interrupted. Commits are on `origin/main`; `git log --oneline 21e16ca^..` lists this session's.
+
+Done (tests in `services/agent/tests/`, `apps/desktop/src/**/*.test.ts`; live checks in `tests/e2e/desktop/`):
+- [x] **Recognition expects the owner's vocabulary** (`vocabulary.py`): open-question choices, the last song, installed apps, recent files. The demo form prompt is gone.
+- [x] **Yuna never obeys her own voice** (`echo.py`): transcripts that repeat what she just said are dropped; the shell reports how much of a recording overlapped her speech.
+- [x] **Seeing a window with its geometry** (`winhost` 2.1: `screen.grab`, guarded `mouse`, `hover`): a pointer action is refused if the window moved, resized, lost the front or is covered.
+- [x] **Operate any window** (`operate.py`, `grounding.py`): OCR first, then vision, grounded click, change check, one bounded retry, never repeats a click that went through. Live: `tests/e2e/desktop/ground.py` clicked two painted buttons UI Automation can't see.
+- [x] **Spotify**: wakes Spotify's accessibility tree (IAccessible2), uses the Songs filter, ranks by title and credited artist (covers and remixes lose), verifies with the Windows media session, hovers and clicks once if the control does nothing, reports sign-in pages and ads. Live: `tests/e2e/desktop/spotify.py` PASS on this PC (media session: *Blinding Lights*, The Weeknd, playing; 14 s).
+- [x] **Offline voice**: Kokoro-82M in the speech service, played by the shell with sentence pre-fetch and Windows-voice fallback; Settings has voice, preview, speed, volume. See docs/voice-models.md for measurements and what was not done.
+- [x] **Workflows for tool tasks** (`workflows.py`): "remember how you did that", "run X workflow with Y"; no credentials, no sending or typing, stops at the first unverified step.
+- [x] Continuous conversation already exists (follow-up listening window, Settings → Voice; `followUpSeconds`). Not changed.
+
+Not done / not verified (do not mark complete):
+- [ ] No human has listened to the offline voice; Nepali offline speech is Hindi-leaning and weak. A Nepali Piper voice behind an Apache runtime (sherpa-onnx) is the next candidate.
+- [ ] Real microphone: wake word, barge-in, echo cancellation with speakers, Nepali-English dictation, Gemini Live conversation. Needs a person.
+- [ ] Hardware-aware Whisper model choice is not implemented; the model is still `WHISPER_MODEL` (default `small`). Benchmarks on synthetic speech are in docs/voice-models.md; no real-speaker Nepali evaluation set exists.
+- [ ] Cross-application plans (document → summary → email draft) rely on the existing planner and tools; no new orchestration was written and none was run live this session.
+- [ ] Screenshot-based recovery was exercised on a custom-painted window and on Spotify, not on browsers or other apps.
+- [ ] Installer: see the last entry below.
+
