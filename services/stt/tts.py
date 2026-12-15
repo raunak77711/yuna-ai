@@ -1,0 +1,174 @@
+"""Yuna's local voice: Kokoro-82M (Apache-2.0) on onnxruntime, CPU, int8. Used when Gemini Live isn't (offline, or by choice).
+
+Why Kokoro: of the open models tried on this class of laptop (docs/voice-models.md) it is the only one that is natural,
+soft and expressive in an adult female voice, Apache-licensed (Piper's engine is GPL-3, Meta's MMS voices are
+CC-BY-NC), 92 MB quantised, and fast enough to speak sentence by sentence (about 0.6x real time on 8 threads).
+Nepali has no Nepali-trained voice in Kokoro: Devanagari text is read by its Hindi female voice with Nepali phonemes
+from espeak-ng. It is understandable, with a Hindi-leaning accent; Gemini Live is the proper Nepali voice.
+
+The weights are not in the repository: they are downloaded once (about 120 MB) to the models folder and checked against
+the SHA-256 below, so a swapped or truncated file is refused.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import logging
+import os
+import re
+import threading
+import time
+import urllib.request
+import wave
+from pathlib import Path
+
+import numpy as np
+
+log = logging.getLogger("stt.tts")
+
+BASE_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+FILES = {
+	"kokoro-v1.0.int8.onnx": "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb",
+	"voices-v1.0.bin": "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
+}
+SAMPLE_RATE = 24000
+MAX_CHARS = 600
+IDLE_S = float(os.environ.get("YUNA_TTS_IDLE_MINUTES", "10")) * 60
+THREADS = int(os.environ.get("YUNA_TTS_THREADS") or min(8, os.cpu_count() or 4))
+
+# id -> (name, how it sounds, espeak language). All adult women.
+VOICES: dict[str, tuple[str, str, str]] = {
+	"af_heart": ("Heart", "warm and soft", "en-us"),
+	"af_nicole": ("Nicole", "calm and hushed", "en-us"),
+	"af_sarah": ("Sarah", "gentle and friendly", "en-us"),
+	"af_bella": ("Bella", "bright and expressive", "en-us"),
+	"bf_emma": ("Emma", "British, composed", "en-gb"),
+}
+DEFAULT_VOICE = "af_heart"
+NEPALI_VOICE, NEPALI_LANG = "hf_alpha", "ne"
+DEVANAGARI = re.compile(r"[\u0900-\u097f]")
+
+
+def plan(text: str, voice: str) -> tuple[str, str]:
+	"""The voice and espeak language that will actually speak this text. Devanagari is always read by the Nepali setup:
+	an English voice reading it would spell it out letter by letter."""
+	if len(DEVANAGARI.findall(text)) > len(re.findall(r"[A-Za-z]", text)) / 2:
+		return NEPALI_VOICE, NEPALI_LANG
+	voice = voice if voice in VOICES else DEFAULT_VOICE
+	return voice, VOICES[voice][2]
+
+
+def clean(text: str) -> str:
+	"""What is safe and sensible to say: no markup, links or code fences read out, bounded length."""
+	text = re.sub(r"```.*?```", " ", text, flags=re.S)
+	text = re.sub(r"https?://\S+", " link ", text)
+	text = re.sub(r"[*_`#>~|]+", "", text)
+	text = re.sub(r"\s+", " ", text).strip()
+	return text[:MAX_CHARS]
+
+
+def to_wav(samples: np.ndarray, rate: int = SAMPLE_RATE) -> bytes:
+	"""16-bit mono WAV, with a few milliseconds of fade at both ends so sentences join without a click."""
+	data = np.clip(samples.astype(np.float32), -1.0, 1.0)
+	fade = min(len(data) // 2, int(rate * 0.008))
+	if fade:
+		ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+		data[:fade] *= ramp
+		data[-fade:] *= ramp[::-1]
+	out = io.BytesIO()
+	with wave.open(out, "wb") as writer:
+		writer.setnchannels(1)
+		writer.setsampwidth(2)
+		writer.setframerate(rate)
+		writer.writeframes((data * 32767).astype(np.int16).tobytes())
+	return out.getvalue()
+
+
+def sha256(path: Path) -> str:
+	digest = hashlib.sha256()
+	with path.open("rb") as handle:
+		for block in iter(lambda: handle.read(1 << 20), b""):
+			digest.update(block)
+	return digest.hexdigest()
+
+
+class LocalVoice:
+	def __init__(self, models_dir: str) -> None:
+		self.dir = Path(models_dir) / "kokoro"
+		self.engine = None
+		self.lock = threading.Lock()
+		self.used = time.monotonic()
+		self.load_ms = 0
+		self.error = ""
+		self.busy = False
+
+	def _fetch(self) -> None:
+		self.dir.mkdir(parents=True, exist_ok=True)
+		for name, expected in FILES.items():
+			path = self.dir / name
+			if path.exists() and sha256(path) == expected:
+				continue
+			log.info("downloading %s", name)
+			part = path.with_suffix(path.suffix + ".part")
+			with urllib.request.urlopen(BASE_URL + name, timeout=60) as response, part.open("wb") as handle:  # noqa: S310 - fixed https URL
+				while block := response.read(1 << 20):
+					handle.write(block)
+			if sha256(part) != expected:
+				part.unlink(missing_ok=True)
+				raise RuntimeError(f"{name} did not match its checksum; refusing to use it")
+			part.replace(path)
+
+	def ready(self) -> bool:
+		return self.engine is not None
+
+	def get(self):
+		if self.engine is None:
+			with self.lock:
+				if self.engine is None:
+					self.busy = True
+					try:
+						started = time.perf_counter()
+						self._fetch()
+						import onnxruntime as ort
+						from kokoro_onnx import Kokoro
+
+						options = ort.SessionOptions()
+						options.intra_op_num_threads = THREADS
+						options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+						session = ort.InferenceSession(str(self.dir / "kokoro-v1.0.int8.onnx"), sess_options=options, providers=["CPUExecutionProvider"])
+						engine = Kokoro.from_session(session, str(self.dir / "voices-v1.0.bin"))
+						engine.create("Hello.", voice=DEFAULT_VOICE, lang="en-us")  # warm up: the first call is slow
+						self.engine, self.error = engine, ""
+						self.load_ms = round((time.perf_counter() - started) * 1000)
+						log.info("kokoro loaded in %d ms (%d threads)", self.load_ms, THREADS)
+					except Exception as error:  # noqa: BLE001 - reported through /health, the shell falls back to the Windows voice
+						self.error = str(error)[:200]
+						log.warning("local voice unavailable: %s", error)
+						raise
+					finally:
+						self.busy = False
+		return self.engine
+
+	def rest(self) -> None:
+		if self.engine is not None and time.monotonic() - self.used > IDLE_S and self.lock.acquire(blocking=False):
+			try:
+				self.engine = None
+				log.info("kokoro unloaded while idle")
+			finally:
+				self.lock.release()
+
+	def speak(self, text: str, voice: str = DEFAULT_VOICE, speed: float = 1.0) -> bytes:
+		text = clean(text)
+		if not text:
+			return b""
+		engine = self.get()
+		voice, lang = plan(text, voice)
+		self.used = time.monotonic()
+		with self.lock:
+			samples, rate = engine.create(text, voice=voice, speed=max(0.7, min(1.4, float(speed))), lang=lang)
+		self.used = time.monotonic()
+		return to_wav(samples, rate)
+
+	def status(self) -> dict:
+		return {"ready": self.ready(), "loading": self.busy, "error": self.error, "load_ms": self.load_ms, "voices": [{"id": k, "name": v[0], "tone": v[1]} for k, v in VOICES.items()]}

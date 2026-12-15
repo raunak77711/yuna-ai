@@ -14,7 +14,7 @@ import time
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
 from . import intents
@@ -382,6 +382,32 @@ async def assistant_say(request: Request):
 	body = await request.json()
 	spawn(controller.utterance(str(body.get("text", ""))[:2000], "keyboard"))
 	return {"accepted": True}
+
+
+@app.get("/v1/voice/local")
+async def local_voice_status():
+	"""Whether Yuna's offline voice (Kokoro, in the speech service) is loaded, and the voices it offers."""
+	try:
+		return (await stt_client.get("/tts/status", timeout=3)).json()
+	except (httpx.HTTPError, ValueError):
+		return {"ready": False, "loading": False, "error": "The speech service isn't running.", "voices": []}
+
+
+@app.post("/v1/voice/speak")
+async def local_voice_speak(request: Request):
+	"""One sentence in Yuna's local voice -> WAV. 503 while it loads, so the shell speaks with the Windows voice meanwhile."""
+	body = await request.json()
+	text = str(body.get("text", ""))[:600]
+	if not text.strip():
+		raise HTTPException(400, "nothing to say")
+	try:
+		speed = max(0.7, min(1.4, float(body.get("speed", 1.0))))
+		reply = await stt_client.post("/tts/speak", json={"text": text, "voice": str(body.get("voice", ""))[:40] or "af_heart", "speed": speed}, timeout=60)
+	except (httpx.HTTPError, ValueError) as error:
+		raise HTTPException(503, "The local voice isn't running.") from error
+	if reply.status_code != 200:
+		raise HTTPException(503, "The local voice isn't ready.")
+	return Response(content=reply.content, media_type="audio/wav")
 
 
 @app.post("/v1/diagnostics/gemini")

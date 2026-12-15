@@ -23,6 +23,10 @@ import wave
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from faster_whisper import WhisperModel
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+import tts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s stt: %(message)s")
 log = logging.getLogger("stt")
@@ -76,6 +80,9 @@ SLOTS = {
 }
 
 
+VOICE = tts.LocalVoice(MODELS_DIR)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
 	for slot in SLOTS.values():
@@ -85,6 +92,7 @@ async def lifespan(_app: FastAPI):
 		while IDLE_S > 0:
 			await asyncio.sleep(60)
 			SLOTS["command"].rest()  # the small wake model stays: it has to answer at once
+			VOICE.rest()
 
 	task = asyncio.create_task(tidy())
 	yield
@@ -124,6 +132,43 @@ def health():
 		"load_ms": command.load_ms,
 		"wake_load_ms": wake.load_ms,
 	}
+
+
+class Speak(BaseModel):
+	text: str = Field(max_length=4000)
+	voice: str = Field(default=tts.DEFAULT_VOICE, max_length=40)
+	speed: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+@app.get("/tts/status")
+def tts_status(request: Request):
+	_guard(request)
+	return VOICE.status()
+
+
+@app.post("/tts/speak")
+async def tts_speak(request: Request, body: Speak):
+	"""One short piece of text (the shell sends a sentence at a time) -> a WAV. 503 while the voice is still loading."""
+	_guard(request)
+	if not VOICE.ready():
+		threading.Thread(target=lambda: _quiet(VOICE.get), daemon=True).start()  # start loading; the shell uses the Windows voice meanwhile
+		raise HTTPException(503, "the local voice is loading" if not VOICE.error else VOICE.error)
+	try:
+		audio = await asyncio.to_thread(VOICE.speak, body.text, body.voice, body.speed)
+	except Exception as error:  # noqa: BLE001
+		log.warning("speak failed: %s", error)
+		raise HTTPException(500, "the local voice failed") from error
+	return Response(content=audio, media_type="audio/wav")
+
+
+def _quiet(call) -> None:
+	with contextlib.suppress(Exception):
+		call()
+
+
+def _guard(request: Request) -> None:
+	if "origin" in request.headers or not hmac.compare_digest(request.headers.get("x-yuna-key", "").encode(), KEY.encode()):
+		raise HTTPException(403, "not for you")
 
 
 def _pcm_from_wav(data: bytes) -> np.ndarray:

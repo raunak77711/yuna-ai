@@ -8,7 +8,7 @@ ARG WHISPER_WAKE_MODEL=base.en
 # Bake both models into the image: no download (and no network) on first use.
 # The command model transcribes what you say; the smaller wake model only checks short segments for "Hey Yuna".
 RUN mkdir -p /models && python -c "from faster_whisper import WhisperModel; [WhisperModel(m, device='cpu', compute_type='int8', download_root='/models') for m in {'${WHISPER_MODEL}', '${WHISPER_WAKE_MODEL}'}]"
-COPY app.py /app/app.py
+COPY app.py tts.py /app/
 RUN useradd --uid 10002 stt && chown -R stt /models
 USER stt
 ENV WHISPER_MODEL=${WHISPER_MODEL} WHISPER_WAKE_MODEL=${WHISPER_WAKE_MODEL} HF_HUB_OFFLINE=1

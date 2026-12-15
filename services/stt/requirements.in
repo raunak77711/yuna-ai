@@ -2,3 +2,5 @@ fastapi
 uvicorn
 faster-whisper
 numpy
+# The offline voice (Kokoro-82M, Apache-2.0); its weights are downloaded at first use, never committed.
+kokoro-onnx

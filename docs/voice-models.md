@@ -19,7 +19,24 @@ Clips were Gemini TTS (voice Sulafat) played through the laptop speakers or deco
 
 ## Yuna's voice
 
-Gemini Live `gemini-3.8-live` with a prebuilt voice (default **Sulafat**, warm; selectable in Settings → Voice). Every prebuilt voice speaks English and Nepali. Without Gemini, Windows SAPI voices (English) are used.
+**Online:** Gemini Live `gemini-3.8-live` with a prebuilt voice (default **Sulafat**, warm; selectable in Settings → Voice). Every prebuilt voice speaks English and Nepali. It is the primary voice.
+
+**Offline (new, 2026-12-16): Kokoro-82M**, run by the speech service (`services/stt/tts.py`), played by the shell. Settings → Voice & audio → Offline voice: natural or Windows, which natural voice, a Preview button, speaking speed and volume. Until the model is ready (first use downloads 120 MB, checked against a pinned SHA-256) or if it isn't installed, the Windows voice speaks, so there is never silence.
+
+| Candidate | Licence | Windows / CPU | Verdict |
+|---|---|---|---|
+| **Kokoro-82M** (`kokoro-onnx`, int8, 92 MB) | Apache-2.0 | yes, onnxruntime CPU | **Chosen.** Natural adult female voices (Heart, Nicole, Sarah, Bella, Emma); English; Hindi voices usable for Nepali text |
+| Piper | engine GPL-3.0 (`piper-tts`); voices vary | yes | Not bundled: copyleft engine. Its Nepali voices (`ne_NP` chitwan, CC0 data; google, CC-BY-SA) are the best offline Nepali candidate and need an Apache runtime (sherpa-onnx) to ship; not done |
+| Meta MMS-TTS (Nepali `npi`) | CC-BY-NC-4.0 | yes, but 1 monotone voice | Not bundled: non-commercial licence, robotic delivery |
+| Chatterbox, F5-TTS | MIT / CC-BY-NC | need a GPU for usable speed | Not tried: this laptop has a 2 GB MX450 and an i5-1135G7 |
+
+**What was actually measured** (i5-1135G7, 8 threads, 19.8 GB RAM, other apps running; int8 model):
+- Load 1.5-6.7 s (first call also loads espeak), about +130 MB RAM for the engine; about 800 MB resident when the Whisper test model shared the process.
+- Speed: real-time factor **1.2-1.5** (a 2.8 s sentence takes about 4 s). One run measured 0.6, which I could not repeat. So the first spoken sentence of a reply starts 2-4 s late, and the shell makes sentence N+1 while N plays. This is acceptable for an offline fallback and not for the main voice: that is why Gemini Live stays primary.
+- Round trip, English (Kokoro speaks → Whisper `small` transcribes): word error 0.06-0.07 for all five English voices, the only miss being "VS Code" spelled differently. This says the pronunciation is intelligible; it says nothing about warmth.
+- Nepali (Kokoro Hindi voice with espeak `ne` phonemes → Whisper `small`, language `ne`): the text comes back as recognisable Nepali with Hindi-leaning spelling ("नमस्ते में युना हूम तबाईनलाई कसरी मद्ध करन सक्चो"), word error 0.97 against the exact Devanagari reference. Whisper `small` is itself weak in Nepali, so this is not a fair score, but it is **not good Nepali**. Use Gemini Live for Nepali conversation.
+
+**Not tested:** a human listening test. Whether Heart sounds "warm, soft and friendly" is a judgement that must be made by ear (Settings → Preview); Kokoro's voice `af_heart` is the default because it is the highest-graded voice in the model's own voice table, not because I heard it.
 
 ## Not done yet
 
