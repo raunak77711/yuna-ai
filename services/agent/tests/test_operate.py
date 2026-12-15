@@ -94,6 +94,10 @@ class FakeDesktop:
 		return {}
 
 	def clicks(self) -> list[dict]:
+		"""Pointer actions that act on something (the scrolling done while looking is in mouse_calls)."""
+		return [args for cmd, args in self.calls if cmd == "mouse" and args["action"] != "scroll"]
+
+	def mouse_calls(self) -> list[dict]:
 		return [args for cmd, args in self.calls if cmd == "mouse"]
 
 
@@ -208,3 +212,57 @@ async def test_nothing_found_anywhere_means_no_click_and_an_honest_answer():
 	desktop = FakeDesktop()
 	outcome = await operator(desktop, brain=FakeBrain(None)).operate(77, "the purple dragon")
 	assert not outcome.ok and desktop.clicks() == [] and "didn't click" in outcome.say
+
+
+class ScrollingDesktop(FakeDesktop):
+	"""The target only appears after the window has been scrolled down `after` times."""
+
+	def __init__(self, after: int | None) -> None:
+		super().__init__()
+		self.after, self.offset = after, 0
+		self.lines = [{"text": "Settings", "x": 300, "y": 200, "w": 100, "h": 20}]
+
+	async def call(self, cmd, timeout=0, **args):
+		if cmd == "mouse" and args["action"] == "scroll":
+			self.calls.append((cmd, args))
+			self.offset += -args["amount"]
+			if self.after is not None and self.offset >= self.after * 5:
+				self.lines = [{"text": "Download", "x": 600, "y": 500, "w": 120, "h": 30}]
+			return {"x": args["x"], "y": args["y"]}
+		return await super().call(cmd, timeout, **args)
+
+
+@pytest.mark.asyncio
+async def test_something_below_the_fold_is_found_by_scrolling_and_then_clicked():
+	desktop = ScrollingDesktop(after=1)
+	outcome = await operator(desktop).operate(77, "Download", sight=False)
+	assert outcome.ok and outcome.how == "text"
+	moves = [(a["action"], a.get("amount")) for a in desktop.mouse_calls()]
+	assert moves == [("scroll", -5), ("click", None)]
+	scroll = desktop.mouse_calls()[0]
+	assert scroll["expect_hwnd"] == 77 and (scroll["x"], scroll["y"]) == (900, 500)  # the window's middle, grounded
+
+
+@pytest.mark.asyncio
+async def test_scrolling_is_bounded_and_the_window_is_put_back_when_nothing_was_found():
+	desktop = ScrollingDesktop(after=None)
+	outcome = await operator(desktop).operate(77, "Download", sight=False)
+	assert not outcome.ok and "didn't click" in outcome.say
+	amounts = [a["amount"] for a in desktop.mouse_calls() if a["action"] == "scroll"]
+	assert amounts == [-5, -5, 10]  # two screens down, then back up exactly that far
+	assert desktop.offset == 0 and not desktop.clicks()
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_refuses_the_scroll_is_left_alone():
+	desktop = ScrollingDesktop(after=1)
+	real = desktop.call
+
+	async def refusing(cmd, timeout=0, **args):
+		if cmd == "mouse" and args["action"] == "scroll":
+			raise DesktopError("That window isn't in front any more.")
+		return await real(cmd, timeout, **args)
+
+	desktop.call = refusing
+	outcome = await operator(desktop).operate(77, "Download", sight=False)
+	assert not outcome.ok and not desktop.clicks()

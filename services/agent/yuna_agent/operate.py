@@ -37,6 +37,8 @@ MIN_SIGHT_CONFIDENCE = 0.6
 SURE_SIGHT_CONFIDENCE = 0.8
 RETRYABLE = ("moved", "changed size", "isn't in front", "in the way", "since I looked")
 ACTIONS = {"click", "double_click", "right_click", "hover", "move"}
+SCROLL_STEPS = 2  # how many screens down it will look for something that isn't in view
+SCROLL_NOTCHES = 5
 
 
 @dataclass
@@ -123,6 +125,29 @@ class Operator:
 			return None
 		return Target("sight", str(box.get("label") or name)[:80], point, grab, float(box.get("confidence", 0)), grab.screen_box(box["box_2d"]))
 
+	async def find_scrolling(self, hwnd: int, name: str) -> Target | None:
+		"""Look for `name` in the window; if it isn't in view, scroll down a screen at a time (at most SCROLL_STEPS) and look
+		again. If it was never found the window is scrolled back to where the owner had it."""
+		target = await self.find_by_text(hwnd, name)
+		scrolled = 0
+		while target is None and scrolled < SCROLL_STEPS and await self._scroll(hwnd, -SCROLL_NOTCHES):
+			scrolled += 1
+			await asyncio.sleep(0.35)
+			target = await self.find_by_text(hwnd, name)
+		if target is None and scrolled:
+			await self._scroll(hwnd, SCROLL_NOTCHES * scrolled)
+		return target
+
+	async def _scroll(self, hwnd: int, notches: int) -> bool:
+		"""Scroll the window's middle, grounded in where the window is now. False if it refused (moved, covered)."""
+		try:
+			grab = await self.grab(hwnd, picture=False)
+			await self.a.desktop.call("mouse", timeout=15, action="scroll", x=grab.x + grab.w // 2, y=grab.y + grab.h // 2, amount=notches, **grab.expect())
+			return True
+		except DesktopError as error:
+			log.info("couldn't scroll %s: %s", hwnd, error)
+			return False
+
 	# ------------------------------------------------------------------ act and verify
 
 	async def _point(self, target: Target, action: str) -> None:
@@ -166,7 +191,7 @@ class Operator:
 			return Outcome(False, "I can't do that with the pointer.")
 		attempts: list[str] = []
 		await self.bring_forward(hwnd)
-		ladder = [("text", self.find_by_text)] + ([("sight", self.find_by_sight)] if sight else [])
+		ladder = [("text", self.find_scrolling)] + ([("sight", self.find_by_sight)] if sight else [])
 		for how, find in ladder:
 			for attempt in range(2):  # a refused click is re-observed and tried once more
 				target = await find(hwnd, name)
