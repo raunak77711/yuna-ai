@@ -4,6 +4,7 @@
 //
 // Four separate things, never confused: `muted` (the owner said "be quiet": nothing is spoken until "unmute"),
 // `cancel()` (stop what's being said now, e.g. Stop or barge-in), the microphone (not here), and the task (the agent).
+import { type Envelope, levelAt, wavEnvelope } from './envelope.ts';
 import { enqueue, QuietBudget, sentences, startQuickly } from './speech-plan.ts';
 
 type Item = { text: string; longForm: boolean; onDone?: (completed: boolean) => void; audio?: Promise<Blob | null> };
@@ -16,6 +17,8 @@ export class Speaker {
 	private queue: Item[] = [];
 	private current: SpeechSynthesisUtterance | null = null;
 	private playing: HTMLAudioElement | null = null;
+	private envelopes = new WeakMap<Blob, Envelope>(); // how loud each made sentence is, for the waveform
+	private loudness: Envelope | null = null; // of the sentence playing now
 	private starting = false; // a sentence is being made in the natural voice
 	private epoch = 0; // bumped by cancel(): anything still in flight from before it is dropped
 	private naturalDownUntil = 0;
@@ -108,10 +111,12 @@ export class Speaker {
 		const sink = (element as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId;
 		if (sink && this.sinkId && this.sinkId !== 'default') void sink.call(element, this.sinkId).catch(() => undefined);
 		this.playing = element;
+		this.loudness = this.envelopes.get(audio) ?? null;
 		this.currentDone = item.onDone;
 		const finish = (completed: boolean) => {
 			if (this.playing !== element) return;
 			this.playing = null;
+			this.loudness = null;
 			element.onplaying = element.onended = element.onerror = null;
 			URL.revokeObjectURL(url);
 			this.currentDone = undefined;
@@ -126,9 +131,19 @@ export class Speaker {
 		if (upcoming && !upcoming.audio) upcoming.audio = this.fetchAudio(upcoming.text);
 	}
 
+	/** How loud Yuna's voice is right now (0..1, RMS), or null when nothing measurable is playing (the Windows voice can't be measured). */
+	level(): number | null {
+		if (!this.playing || !this.loudness || this.playing.paused) return null;
+		return levelAt(this.loudness, this.playing.currentTime) * Math.max(0, Math.min(1, this.volume));
+	}
+
 	private async fetchAudio(text: string): Promise<Blob | null> {
 		const bytes = await this.synthesize(text, this.naturalVoice, this.rate);
-		return bytes && bytes.byteLength > 44 ? new Blob([bytes as BlobPart], { type: 'audio/wav' }) : null;
+		if (!bytes || bytes.byteLength <= 44) return null;
+		const blob = new Blob([bytes as BlobPart], { type: 'audio/wav' });
+		const envelope = wavEnvelope(bytes);
+		if (envelope) this.envelopes.set(blob, envelope);
+		return blob;
 	}
 
 	private playSystem(item: Item): void {
@@ -167,6 +182,7 @@ export class Speaker {
 		this.starting = false;
 		const element = this.playing;
 		this.playing = null;
+		this.loudness = null;
 		if (element) {
 			element.onplaying = element.onended = element.onerror = null;
 			element.pause();

@@ -6,6 +6,7 @@ const spoken: string[] = [];
 const played: FakeAudio[] = [];
 class FakeAudio {
 	volume = 1;
+	currentTime = 0;
 	paused = false;
 	onplaying: (() => void) | null = null;
 	onended: (() => void) | null = null;
@@ -97,4 +98,43 @@ test('a cancel while a sentence is still being made drops it when it arrives', a
 	await tick();
 	assert.equal(played.length, 0);
 	assert.deepEqual(spoken, []);
+});
+
+/** A 1-second mono 16-bit WAV: loud for the first half, silent for the second. */
+function halfLoudWav(): Uint8Array {
+	const rate = 24000;
+	const out = new Uint8Array(44 + rate * 2);
+	const view = new DataView(out.buffer);
+	const put = (at: number, text: string) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+	put(0, 'RIFF'); view.setUint32(4, 36 + rate * 2, true); put(8, 'WAVE'); put(12, 'fmt ');
+	view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true);
+	view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); put(36, 'data'); view.setUint32(40, rate * 2, true);
+	for (let i = 0; i < rate / 2; i += 1) view.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * 200 * i) / rate) * 20000), true);
+	return out;
+}
+
+test('the level follows the voice as it plays, scales with the volume, and is unknown when nothing measurable plays', async () => {
+	const speaker = make(async () => halfLoudWav());
+	assert.equal(speaker.level(), null); // nothing playing
+	speaker.say('Hello there.', 1);
+	await tick();
+	assert.equal(played.length, 1);
+	played[0].currentTime = 0.2;
+	const loud = speaker.level();
+	assert.ok(loud !== null && loud > 0.3, `expected a clear level, got ${loud}`);
+	played[0].currentTime = 0.8;
+	assert.equal(speaker.level(), 0); // the silent half
+	speaker.volume = 0.5;
+	played[0].currentTime = 0.2;
+	assert.ok(Math.abs((speaker.level() ?? 0) - loud / 2) < 0.01);
+	played[0].end();
+	await tick();
+	assert.equal(speaker.level(), null); // finished
+});
+
+test('the Windows voice cannot be measured, so it reports no level rather than a made-up one', async () => {
+	const speaker = make(async () => null);
+	speaker.say('Hello.', 1);
+	await tick();
+	assert.equal(speaker.level(), null);
 });

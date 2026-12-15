@@ -92,8 +92,8 @@ function App() {
 		let sentQuiet = false;
 		const history: number[] = Array(BARS).fill(0);
 		const tick = () => {
-			// While Yuna talks, the bars follow what the speakers are actually playing; otherwise the microphone.
-			const source = livePlayer.playing ? livePlayer.level() : levelRef.current;
+			// While Yuna talks, the bars follow what the speakers are actually playing (Gemini Live, or her own offline voice); otherwise the microphone.
+			const source = livePlayer.playing ? livePlayer.level() : (speaker.level() ?? levelRef.current);
 			const value = Math.min(1, Math.sqrt(source) * 3.2);
 			history.push(value);
 			history.shift();
