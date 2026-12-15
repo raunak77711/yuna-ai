@@ -283,3 +283,14 @@ async def test_an_app_window_is_allowed_but_submitting_still_needs_approval(rig)
 	assert controller.gate.domain_blocked("app://formapp") is None
 	assert controller.gate.domain_blocked("file:///c:/x.html") is not None
 	assert DesktopError
+
+
+# ---------------------------------------------------------------- what's on the screen
+
+
+async def test_the_screen_is_described_from_the_window_itself_without_any_model(rig):
+	_, assistant, desktop, _ = rig
+	desktop.form.insert(0, {**control("text", "Your session has expired.", 5), "in": "alert"})
+	said_now = (await assistant.screen.describe())["say"]
+	assert "Your session has expired." in said_now and "Full name" in said_now and "Continue" in said_now
+	assert not any(cmd in ("ocr.read", "screen.capture") for cmd, _ in desktop.calls)
