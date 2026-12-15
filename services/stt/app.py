@@ -26,6 +26,7 @@ from faster_whisper import WhisperModel
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+import hardware
 import tts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s stt: %(message)s")
@@ -44,8 +45,9 @@ CHUNK_SECONDS = int(os.environ.get("WHISPER_CHUNK_SECONDS", "10"))
 
 
 class Slot:
-	def __init__(self, role: str, name: str):
+	def __init__(self, role: str, name: str, device: str = "cpu", compute_type: str = ""):
 		self.role, self.name = role, name
+		self.device, self.compute_type = device, compute_type or COMPUTE_TYPE
 		self.model: WhisperModel | None = None
 		self.lock = threading.Lock()  # one transcription per model instance at a time
 		self.load_ms = 0
@@ -65,17 +67,26 @@ class Slot:
 			with self.lock:
 				if self.model is None:
 					started = time.perf_counter()
-					model = WhisperModel(self.name, device="cpu", compute_type=COMPUTE_TYPE, cpu_threads=THREADS, download_root=MODELS_DIR)
+					try:
+						model = WhisperModel(self.name, device=self.device, compute_type=self.compute_type, cpu_threads=THREADS, download_root=MODELS_DIR)
+					except Exception as error:  # noqa: BLE001 - a model WHISPER_MODEL=auto picked that isn't downloaded or can't run here
+						if self.name == hardware.FALLBACK and self.device == "cpu":
+							raise
+						log.warning("%s model %s (%s) couldn't load (%s); using %s on the CPU", self.role, self.name, self.device, str(error)[:120], hardware.FALLBACK)
+						self.name, self.device, self.compute_type = hardware.FALLBACK, "cpu", COMPUTE_TYPE
+						model = WhisperModel(self.name, device="cpu", compute_type=COMPUTE_TYPE, cpu_threads=THREADS, download_root=MODELS_DIR)
 					self.load_ms = round((time.perf_counter() - started) * 1000)
 					# Warm up so the first real utterance isn't slow.
 					list(model.transcribe(np.zeros(16000, dtype=np.float32), language="en", chunk_length=CHUNK_SECONDS)[0])
 					self.model = model
-					log.info("%s model %s (%s) loaded in %d ms", self.role, self.name, COMPUTE_TYPE, self.load_ms)
+					log.info("%s model %s (%s, %s) loaded in %d ms", self.role, self.name, self.device, self.compute_type, self.load_ms)
 		return self.model
 
 
+_WANTED = os.environ.get("WHISPER_MODEL", "small")
+CHOICE = hardware.choose(hardware.probe()) if _WANTED == "auto" else hardware.fixed(_WANTED, COMPUTE_TYPE)
 SLOTS = {
-	"command": Slot("command", os.environ.get("WHISPER_MODEL", "small")),
+	"command": Slot("command", CHOICE.model, CHOICE.device, CHOICE.compute_type),
 	"wake": Slot("wake", os.environ.get("WHISPER_WAKE_MODEL", "base.en")),
 }
 
@@ -125,6 +136,8 @@ def health():
 	return {
 		"ok": command.load_ms > 0 and wake.load_ms > 0,  # loaded at least once: a resting model comes back by itself
 		"model": command.name,
+		"model_choice": CHOICE.reason,
+		"device": command.device,
 		"wake_model": wake.name,
 		"compute_type": COMPUTE_TYPE,
 		"language": LANGUAGE,

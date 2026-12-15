@@ -84,7 +84,8 @@ export class NativeEngine {
 		if (problem) return problem;
 		say('Downloading speech recognition, about 600 MB (step 3 of 3)…');
 		const env = this.options.env();
-		const models = [env.WHISPER_MODEL || 'small', env.WHISPER_WAKE_MODEL || 'base.en'];
+		// WHISPER_MODEL=auto lets the speech service pick for this hardware; what is downloaded here is the safe CPU model it falls back to.
+		const models = [!env.WHISPER_MODEL || env.WHISPER_MODEL === 'auto' ? 'small' : env.WHISPER_MODEL, env.WHISPER_WAKE_MODEL || 'base.en'];
 		problem = await run(this.python, ['-c', 'import sys; from faster_whisper import WhisperModel; [WhisperModel(m, device="cpu", compute_type="int8", download_root=sys.argv[1]) for m in sys.argv[2:]]', `${home}\\models`, ...models], 'speech models');
 		if (problem) return problem;
 		this.options.writeText(this.marker, this.options.version || 'development');
