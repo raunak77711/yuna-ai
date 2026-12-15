@@ -9,3 +9,6 @@ __pycache__/
 apps/desktop/.vite/
 apps/desktop/build/stack/
 apps/desktop/build/winhost/
+# .NET build output (machine-specific paths and restore caches; rebuilt by `dotnet build`)
+apps/desktop/native/winhost/bin/
+apps/desktop/native/winhost/obj/
