@@ -25,6 +25,16 @@ test('arguments are checked per command', () => {
 	assert.equal(validateDesktopRequest({ request_id: 'bogus', cmd: 'volume.get', args: {} }).ok, false);
 });
 
+test('vscode links are limited to opening a folder and handing Claude Code a prompt, not any extension\'s URL handler', () => {
+	const open = (uri: string) => validateDesktopRequest({ request_id: id, cmd: 'open.uri', args: { uri } }).ok;
+	assert.equal(open('vscode://file/C:/Users/me/project'), true);
+	assert.equal(open('vscode://anthropic.claude-code/open?prompt=fix%20the%20tests'), true);
+	assert.equal(open('vscode://vscode.git/clone?url=https%3A%2F%2Fexample.com%2Frepo.git'), false); // would start a clone
+	assert.equal(open('vscode://some.extension/anything'), false);
+	assert.equal(open('vscode:extension/some.extension'), false); // would open an install page
+	assert.equal(open('vscode-insiders://file/C:/x'), false);
+});
+
 test('unknown extra arguments are dropped, not passed to the helper', () => {
 	const result = validateDesktopRequest({ request_id: id, cmd: 'volume.get', args: { sneaky: 'x' } });
 	assert.ok(result.ok);

@@ -23,7 +23,8 @@ export const DESKTOP_COMMANDS = {
 	'volume.mute': z.object({ mute: z.boolean() }),
 	'media.status': z.object({}),
 	'media.control': z.object({ action: z.enum(['play', 'pause', 'next', 'previous', 'toggle']), app: short(80).optional() }),
-	'open.uri': z.object({ uri: z.string().max(2000).regex(/^(https?|spotify|mailto|ms-settings|vscode|whatsapp|discord):/i) }),
+	// VS Code links are only for opening a folder and handing Claude Code a prompt: other extensions' handlers (a git clone, an install page) never.
+	'open.uri': z.object({ uri: z.string().max(2000).regex(/^(?:(?:https?|spotify|mailto|ms-settings|whatsapp|discord):|vscode:\/\/(?:file\/|anthropic\.claude-code\/open\?))/i) }),
 	'open.path': z.object({ path: short(600).min(3) }),
 	'open.known_folder': z.object({ folder: z.enum(['downloads', 'documents', 'desktop', 'pictures', 'music', 'videos', 'home']) }),
 	'files.find': z.object({ query: short(120).optional(), extensions: z.array(short(10)).max(20).optional(), limit: z.number().int().min(1).max(20).optional(), folders: z.boolean().optional() }),
