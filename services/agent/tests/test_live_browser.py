@@ -487,7 +487,7 @@ async def test_latest_pdf_is_attached_after_a_yes_and_not_submitted(rig, tmp_pat
 	rig.files = [_file(tmp_path, "report-final.pdf"), _file(tmp_path, "old.pdf")]
 	await rig.open("/upload")
 	said = await rig.say("मेरो latest PDF upload गर।")
-	assert [c["kind"] for c in rig.asked] == ["site", "upload"]
+	assert [c["kind"] for c in rig.asked] == ["site_upload", "upload"]
 	assert ["File", "report-final.pdf"] in rig.asked[-1]["details"]
 	assert await rig.js("document.getElementById('report').files[0].name") == "report-final.pdf"
 	assert "haven't submitted" in said

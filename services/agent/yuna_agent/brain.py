@@ -16,12 +16,14 @@ Rules, enforced here rather than by any model:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from . import local_plan
 from .contracts import EventType, TaskField, new_id
 from .ollama import ProviderError
 from .prompts import Correction, LocalBox, Plan, answer_prompt, correction_prompt, draft_prompt, local_locate_prompt, plan_prompt, rewrite_prompt
@@ -31,6 +33,7 @@ log = logging.getLogger("yuna.brain")
 ROLES = ("main", "fast", "vision", "embedding")
 CLOUD_ROLES = ("main", "fast", "vision", "voice")  # voice: Gemini Live and Gemini transcription; no local model
 MODES = ("local", "hybrid")
+PERFORMANCE = ("auto", "light", "full")
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
 ROLE_LABELS = {"main": "reasoning", "fast": "quick decisions", "vision": "screen understanding", "embedding": "memory search", "voice": "voice conversation"}
 
@@ -59,7 +62,8 @@ class Brain:
 		models = {"main": s.model_main, "fast": s.model_fast, "vision": s.model_vision, "embedding": s.model_embedding}
 		models.update({role: name for role, name in (saved.get("models") or {}).items() if role in ROLES})
 		mode = saved.get("mode") or (s.ai_mode if s.ai_mode in MODES else "local")
-		return {"mode": mode, "models": models, "gemini_roles": [r for r in saved.get("gemini_roles", []) if r in CLOUD_ROLES]}
+		return {"mode": mode, "models": models, "gemini_roles": [r for r in saved.get("gemini_roles", []) if r in CLOUD_ROLES],
+			"performance": saved.get("performance") if saved.get("performance") in PERFORMANCE else "auto"}
 
 	async def set_config(self, patch: dict) -> dict:
 		current = self.config()
@@ -72,6 +76,10 @@ class Brain:
 			if any(role not in CLOUD_ROLES for role in roles):
 				raise ValueError(f"Gemini can only be enabled for {', '.join(CLOUD_ROLES)}")
 			current["gemini_roles"] = sorted(set(roles))
+		if "performance" in patch:
+			if patch["performance"] not in PERFORMANCE:
+				raise ValueError("performance must be auto, light or full")
+			current["performance"] = patch["performance"]
 		for role, name in (patch.get("models") or {}).items():
 			if role not in ROLES or (name and not MODEL_NAME.match(name)):
 				raise ValueError(f"invalid model for {role}")
@@ -81,7 +89,14 @@ class Brain:
 		await self.refresh()
 		return current
 
+	@property
+	def light(self) -> bool:
+		"""Light mode frees the graphics card soon after each use. On by itself with 4 GB or less; the owner can choose."""
+		chosen = self.config()["performance"]
+		return chosen == "light" or (chosen == "auto" and 0 < getattr(self.settings, "vram_mb", 0) <= 4200)
+
 	async def refresh(self) -> dict:
+		self.ollama.keep_alive = "2m" if self.light else "30m"
 		self._ollama_status = await self.ollama.status()
 		return self.status
 
@@ -125,6 +140,8 @@ class Brain:
 			return False, f"Choose a local model for {ROLE_LABELS[role]} in Settings → AI."
 		if not self._ollama_status.get("ok"):
 			return False, "The local model server (Ollama) isn't running."
+		if re.search(r"[:-]cloud$", model) or model in self._ollama_status.get("remote", []):
+			return False, f"{model} runs on ollama.com, not on this PC, so Yuna doesn't use it for local work. Choose another model in Settings → AI."
 		if not self._installed(model):
 			return False, f"The local model {model} isn't downloaded yet. Download it in Settings → AI."
 		if role == "vision" and self._can(model, "vision") is False:
@@ -156,7 +173,7 @@ class Brain:
 				"detail": detail,
 			}
 		roles["voice"] = {"provider": "gemini" if self.allows_cloud("voice") else "local", "model": "Gemini Live" if self.allows_cloud("voice") else "Whisper (local)", "ready": True, "detail": ""}
-		return {"mode": config["mode"], "gemini_roles": config["gemini_roles"], "models": config["models"], "roles": roles, "ollama": self._ollama_status}
+		return {"mode": config["mode"], "gemini_roles": config["gemini_roles"], "models": config["models"], "performance": config["performance"], "light": self.light, "roles": roles, "ollama": self._ollama_status}
 
 	def _record(self, role: str, started: float) -> None:
 		provider = self.provider_for(role)
@@ -173,7 +190,7 @@ class Brain:
 
 	# ------------------------------------------------------------------ jobs (same names as the Gemini class)
 
-	async def plan(self, utterance: str, context: str, catalogue: str, push_to_talk: bool = False) -> dict | None:
+	async def plan(self, utterance: str, context: str, catalogue: str, push_to_talk: bool = False, tools: dict | None = None) -> dict | None:
 		started = time.perf_counter()
 		if self.provider_for("main") == "gemini":
 			result = await self.gemini.plan(utterance, context, catalogue, push_to_talk=push_to_talk) if self.gemini.available else None
@@ -181,6 +198,18 @@ class Brain:
 			return result
 		if not self.ready("main")[0]:
 			return None
+		if tools and not push_to_talk:
+			names = local_plan.likely(tools, utterance)
+			try:
+				found = await self.ollama.json(self.model_for("main"), local_plan.prompt(tools, names, utterance, context), local_plan.schema(tools, names))
+			except ProviderError as error:
+				log.warning("local plan failed: %s", error)
+				return None
+			self._record("main", started)
+			if found is None:
+				return None
+			steps = [{"tool": s["tool"], "args_json": json.dumps(s.get("args") or {})} for s in found.get("steps") or [] if isinstance(s, dict) and s.get("tool") in names]
+			return {"mode": "assistant" if steps else "conversation", "steps": steps, "reply": "" if steps else str(found.get("reply") or "")}
 		try:
 			result = await self.ollama.structured(self.model_for("main"), plan_prompt(utterance, context, catalogue, push_to_talk), Plan)
 		except ProviderError as error:
@@ -240,7 +269,7 @@ class Brain:
 		if not self.ready("main")[0]:
 			return ""
 		try:
-			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=900, temperature=0.6)
+			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=2600 if kind == "code" else 900, temperature=0.2 if kind == "code" else 0.6)
 		except ProviderError as error:
 			log.warning("local draft failed: %s", error)
 			return ""

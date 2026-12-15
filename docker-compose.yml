@@ -43,16 +43,16 @@ services:
     build:
       context: services/stt
       args:
-        WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
-        WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-tiny.en}
+        WHISPER_MODEL: ${WHISPER_MODEL:-small}
+        WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-base.en}
       labels:
         ai.yuna.stack: ${YUNA_STACK_VERSION:-dev}
     image: yuna-stt:latest
     environment:
-      WHISPER_MODEL: ${WHISPER_MODEL:-base.en}
-      WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-tiny.en}
-      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
-      WHISPER_THREADS: ${WHISPER_THREADS:-4}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_WAKE_MODEL: ${WHISPER_WAKE_MODEL:-base.en}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-auto}
+      WHISPER_THREADS: ${WHISPER_THREADS:-}
       WHISPER_CHUNK_SECONDS: ${WHISPER_CHUNK_SECONDS:-10}
       WHISPER_COMPUTE_TYPE: int8
     expose: ["8790"] # internal to the compose network; only the agent calls it

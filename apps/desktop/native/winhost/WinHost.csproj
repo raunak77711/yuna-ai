@@ -14,4 +14,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" /> <!-- Windows' own UI Automation client, for apps .NET's can't see into (Embedded.cs) -->
+  </ItemGroup>
 </Project>

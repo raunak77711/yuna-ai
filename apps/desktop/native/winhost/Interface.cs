@@ -70,6 +70,32 @@ static class Interface
 		try { return await Task.Run(work).WaitAsync(TimeSpan.FromSeconds(seconds)); }
 		catch (TimeoutException) { throw new UserFacing("That app isn't answering, so I can't work its controls right now."); }
 		catch (ElementNotAvailableException) { throw new UserFacing("That window changed or closed while I was working in it."); }
+		catch (IndexOutOfRangeException) { throw new UserFacing("That window is asleep or still loading, so I can't read it yet."); } // .NET's answer to an empty tree from a suspended app
+	}
+
+	static IEnumerable<AutomationElement> Kids(AutomationElement element, Dictionary<AutomationElement, List<AutomationElement>> split) =>
+		split.TryGetValue(element, out var found) ? found : element.CachedChildren.Cast<AutomationElement>();
+
+	/// One read of the whole tree is fast, but .NET can't decode some apps' answer (WhatsApp, other WebView2 apps). Then
+	/// each branch is read on its own, so only the part it can't decode is taken apart.
+	static AutomationElement Load(AutomationElement element, Dictionary<AutomationElement, List<AutomationElement>> split, int depth)
+	{
+		try { return element.GetUpdatedCache(Request()); }
+		catch (Exception e) when (e is IndexOutOfRangeException or ArgumentException or InvalidOperationException && depth < 60)
+		{
+			var request = Request();
+			request.TreeScope = TreeScope.Element;
+			AutomationElement self;
+			var kids = new List<AutomationElement>();
+			self = element.GetUpdatedCache(request);
+			for (var child = TreeWalker.ControlViewWalker.GetFirstChild(element); child != null && kids.Count < 400; child = TreeWalker.ControlViewWalker.GetNextSibling(child))
+			{
+				try { kids.Add(Load(child, split, depth + 1)); }
+				catch (Exception inner) when (inner is ElementNotAvailableException or IndexOutOfRangeException or ArgumentException or InvalidOperationException) { }
+			}
+			split[self] = kids;
+			return self;
+		}
 	}
 
 	public static async Task<JsonNode?> Snapshot(JsonObject a)
@@ -77,6 +103,7 @@ static class Interface
 		var hwnd = a.Long("hwnd") != 0 ? new IntPtr(a.Long("hwnd")) : Native.GetForegroundWindow();
 		if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd)) throw new UserFacing("That window isn't open any more.");
 		var max = Math.Clamp((int)a.Num("max", 600), 10, 1500);
+		if (Embedded.Suits(hwnd)) return await Bounded(() => Embedded.Snapshot(hwnd, max), 15);
 		var watch = Stopwatch.StartNew();
 		// A browser builds its page tree only once someone asks, and fills it in over the next second: wait for the page
 		// itself, not for a fixed time.
@@ -84,13 +111,14 @@ static class Interface
 		var items = new List<Item>();
 		var rows = new JsonArray();
 		string url = "", pageTitle = "", lastText = "";
+		var split = new Dictionary<AutomationElement, List<AutomationElement>>(ReferenceEqualityComparer.Instance);
 		var truncated = false;
 		var id = $"s{Interlocked.Increment(ref counter)}";
 
 		void Walk(AutomationElement element, string group, bool page, int depth, string place, bool heading)
 		{
 			if (depth > 90) return;
-			foreach (AutomationElement child in element.CachedChildren)
+			foreach (var child in Kids(element, split))
 			{
 				if (items.Count >= max) { truncated = true; return; }
 				var type = Prop(child, AutomationElement.ControlTypeProperty, ControlType.Custom);
@@ -117,7 +145,7 @@ static class Interface
 				// or a document outside any web page that only offers text.
 				else if ((role is "document" or "group" or "custom" or "pane") && (hasValue ? !readOnly : role == "document" && !page && Prop(child, AutomationElement.IsTextPatternAvailableProperty, false))) { role = "edit"; rich = true; }
 				// A web date or time box is one field made of small month/day/year spinners.
-				var parts = role == "edit" ? DateParts(child.CachedChildren.Cast<AutomationElement>().SelectMany(c => c.CachedChildren.Cast<AutomationElement>().Prepend(c)), cached: true) : [];
+				var parts = role == "edit" ? DateParts(Kids(child, split).SelectMany(c => Kids(c, split).Prepend(c)), cached: true) : [];
 				var rect = Prop(child, AutomationElement.BoundingRectangleProperty, System.Windows.Rect.Empty);
 				var focused = Prop(child, AutomationElement.HasKeyboardFocusProperty, false);
 				var isField = Fields.Contains(role);
@@ -162,7 +190,7 @@ static class Interface
 		}
 		for (var attempt = 0; ; attempt++)
 		{
-			var root = await Bounded(() => AutomationElement.FromHandle(hwnd).GetUpdatedCache(Request()), 12);
+			var root = await Bounded(() => Load(AutomationElement.FromHandle(hwnd), split, 0), 12);
 			items.Clear(); rows.Clear(); url = pageTitle = lastText = ""; truncated = false;
 			await Bounded(() => { Walk(root, "", false, 0, "", false); return 0; }, 10);
 			if (!fresh || attempt >= 10 || rows.Any(r => r!["page"] != null)) break;
@@ -277,6 +305,7 @@ static class Interface
 
 	public static Task<JsonNode?> Act(JsonObject a)
 	{
+		if (Embedded.Owns(a.Str("ref"))) return Bounded(() => (JsonNode?)Embedded.Act(a), 20);
 		var item = Resolve(a.Str("ref"));
 		var action = a.Str("action");
 		var value = a.Str("value");

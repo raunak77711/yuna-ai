@@ -61,6 +61,9 @@ COMMANDS = {
 	"ui.act",  # one action on one reference: click, set, check, select, focus, read; verified
 	"keys.chord",  # a named shortcut from a fixed list (copy, undo, new tab, snap left…)
 	"mouse",
+	"magnifier",  # Windows' own Magnifier: on/off, level, view, inverted colours
+	"code.save",  # a new source file in Documents\\Yuna Code; never overwrites, never runs
+	"widget",  # show or hide the today widget
 	"settings.get",  # Yuna's own settings, owned by the desktop app
 	"settings.set",  # change one; answers with the value it really has now
 	"browsers.info",  # the owner's default browser and the installed ones

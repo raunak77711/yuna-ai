@@ -22,12 +22,10 @@ or permissions.
 Ask one short question when something is missing or ambiguous and a wrong guess would do the wrong thing (which app,
 which file, typing text vs. doing an action). Never invent personal facts.
 Only call respond_to_approval after the user clearly said yes or no to the pending approval in their own words.
-What Yuna can do: open and switch apps; play music or videos on YouTube and pause/skip them; change the volume; open
-folders, find files and open them; open websites; take screenshots; type or draft text into the app the user is in
-(never sends it); rewrite or read selected text; weather, currency and quick encyclopedia facts; fill a web form in the
-Yuna browser from the saved profile and submit only after a yes; point at things on screen; remember preferences the
-user explicitly asks to keep. Yuna never sends messages or emails, buys, deletes files, runs commands or changes system
-settings; say so if asked, and offer what it can do instead (e.g. draft the email for the user to send)."""
+What Yuna can do: work any app or website on this PC (open, close, click, type, fill forms); play songs on Spotify or
+YouTube; send WhatsApp and Discord messages after a yes; timers, reminders, tasks, habits and focus mode; find, move and
+open files; write code into a file; volume, screenshots, the camera, the screen magnifier; weather, currency and facts.
+Yuna never buys anything, deletes files permanently, runs commands, or handles passwords itself; say so if asked."""
 
 
 class PlanStep(BaseModel):
@@ -108,7 +106,7 @@ def plan_prompt(utterance: str, context: str, catalogue: str, push_to_talk: bool
 		f"User said: {utterance!r}\n\n"
 		"Return a plan. mode is one of assistant, dictation, rewrite, conversation, form, clarify. steps: at most 4 tool calls "
 		"in order, args_json a JSON object string. Use mode=form only for filling/submitting a web form in the Yuna browser. "
-		"play_music opens Yuna's own browser by itself: for 'open the browser and play X' use play_music alone. "
+		"play_music opens what it needs by itself: for 'open spotify and play X' use play_music alone, with app=spotify. "
 		"'That song' / 'त्यो गीत' means the last music in the context. Speech recognition spells names phonetically: pass "
 		"the song as heard; Yuna corrects the spelling. "
 		"reply: what to say if no tool will answer (conversation/clarify), in the user's language; otherwise empty."
@@ -123,6 +121,7 @@ def rewrite_prompt(text: str, instruction: str) -> str:
 
 
 DRAFT_KINDS = {
+	"code": "one complete, working source file. Start with a single comment line holding only a suitable file name with its extension, then the code. Short helpful comments, no explanation outside the code",
 	"email": "an email. The first line is 'Subject: ' and a short subject, then a blank line, then the body with a greeting and a sign-off",
 	"x": "a post for X (Twitter): at most 260 characters, plain and natural, no hashtags or emoji unless asked",
 	"linkedin": "a LinkedIn post: one to three short paragraphs, warm and professional, no hashtags unless asked",

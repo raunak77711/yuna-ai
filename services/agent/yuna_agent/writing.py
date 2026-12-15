@@ -164,3 +164,52 @@ class WritingSkill:
 		await self.a.desktop.call("open.uri", uri=uri)
 		return {"ok": True, "say": f"Claude Code is open{opened} with your request filled in: “{prompt}”. Check it and send it yourself; I won't send it or accept any changes."}
 
+
+	# ---------------------------------------------------------------- code
+
+	async def write_code(self, request: str) -> dict:
+		"""A new source file in Documents\\Yuna Code, opened to read. Yuna writes it and never runs it."""
+		text, problem = await self._draft("code", request)
+		if text is None:
+			return {"ok": False, "say": problem}
+		name, code = split_code(text, request)
+		if not code:
+			return {"ok": False, "say": "I couldn't write that code just now, so nothing was saved."}
+		self.last_text = code
+		saved = await self.a.desktop.call("code.save", name=name, text=code)
+		lines = code.count("\n") + 1
+		where = f"{saved['name']}, {lines} line{'s' if lines != 1 else ''}, in Documents, Yuna Code"
+		if (await self.a.desktop.call("vscode.claude")).get("vscode"):
+			await self.a.desktop.call("open.uri", timeout=20, uri="vscode://file/" + quote(saved["path"].replace("\\", "/"), safe="/:"))
+			return {"ok": True, "say": f"I wrote {where}, and opened it in VS Code. Read it before you run it.", "path": saved["path"]}
+		return {"ok": True, "say": f"I wrote {where}. Read it before you run it.", "path": saved["path"]}
+
+
+EXTENSIONS = {
+	"python": "py", "javascript": "js", "typescript": "ts", "html": "html", "css": "css", "java": "java", "c++": "cpp", "cpp": "cpp", "c#": "cs", "csharp": "cs", "go": "go", "rust": "rs",
+	"php": "php", "ruby": "rb", "kotlin": "kt", "swift": "swift", "sql": "sql", "powershell": "ps1", "bash": "sh", "shell": "sh", "react": "jsx", "web page": "html", "website": "html", "c": "c",
+}
+FENCE = re.compile(r"```[\w+#-]*\n(?P<code>.*?)(?:```|\Z)", re.S)
+FILE_NAME = re.compile(r"^\W*(?:file ?name:? ?)?(?P<n>[\w-]{1,50}\.(?P<x>[a-z]{1,5}))\W*$", re.I)
+
+
+def split_code(text: str, request: str) -> tuple[str, str]:
+	"""The file name the model proposed in the first lines (or one made from the request), and the bare code."""
+	found = FENCE.search(text)
+	named = next((m for line in text.splitlines()[:4] if (m := FILE_NAME.match(line.strip()))), None)
+	code = (found.group("code") if found else text).strip("\n")
+	first, _, rest = code.partition("\n")
+	if FILE_NAME.match(first.strip()):
+		code = rest.lstrip("\n")
+	low = request.lower()
+	extension = next((x for word, x in EXTENSIONS.items() if re.search(rf"(?<!\w){re.escape(word)}(?![\w+#])", low)), named.group("x").lower() if named else "txt")
+	if named and named.group("x").lower() in EXTENSIONS.values():
+		return named.group("n"), code.rstrip() + "\n" if code.strip() else ""
+	words = [w for w in re.findall(r"[a-z]+", low) if w not in ("write", "a", "an", "me", "the", "that", "to", "code", "program", "script", "in", "for", "make", "create", "with", "and", *EXTENSIONS)]
+	return "_".join(words[:4] or ["code"]) + f".{extension}", code.rstrip() + "\n" if code.strip() else ""
+
+
+LANGUAGE = "|".join(re.escape(x) for x in sorted(EXTENSIONS, key=len, reverse=True))
+CODE_ROUTES = [
+	(re.compile(rf"^(?:write|create|make|code|generate|build)(?: me)?(?: an?| the| some)?(?: (?:simple|small|basic|quick|short))? (?:(?:{LANGUAGE}) )(?:code|program|script|function|app|class|page|game|file)?\b.*$|^(?:write|generate|make)(?: me)?(?: an?| some)? (?:code|program|script|function)\b.+$|^code (?:me )?an? .+$"), lambda m: ("write_code", {"request": m.string})),
+]

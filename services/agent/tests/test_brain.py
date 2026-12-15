@@ -272,3 +272,9 @@ async def test_a_text_only_model_is_never_asked_to_look(monkeypatch, tmp_path):
 	await brain.set_config({"models": {"vision": "qwen3:8b"}})
 	assert brain.model_for("vision") == "qwen3-vl:4b"
 	assert (await brain.locate(b"png", "Save"))["box_2d"] == [200, 100, 400, 300]  # x-first from the model, y-first for callers
+
+
+async def test_models_that_run_on_ollamas_servers_are_never_used_as_local():
+	from yuna_agent.ollama import is_remote
+
+	assert is_remote({"name": "qwen3-vl:235b-cloud"}) and is_remote({"name": "x", "remote_host": "https://ollama.com"}) and not is_remote({"name": "qwen3.5:2b"})

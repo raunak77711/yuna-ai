@@ -70,6 +70,7 @@ class TimerSkill:
 		write = getattr(self.a.store, "set_setting", None)
 		if write:
 			write("timers", self.timers, private=True)
+		self.a.organizer.publish()
 		self._wake()
 
 	def start(self) -> None:
@@ -96,6 +97,7 @@ class TimerSkill:
 			write = getattr(self.a.store, "set_setting", None)
 			if write:
 				write("timers", self.timers, private=True)
+			self.a.organizer.publish()
 			asyncio.create_task(self._ring(timer, late=wait < -60))
 
 	async def _ring(self, timer: dict, late: bool) -> None:

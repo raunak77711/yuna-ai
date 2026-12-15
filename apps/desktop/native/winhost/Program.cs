@@ -108,6 +108,7 @@ static class Program
 		"files.create_folder" => Run(() => FileOps.CreateFolder(a.Str("in_folder"), a.Str("name"))),
 		"files.recycle" => Run(() => FileOps.Recycle(a.Str("path"), a.Bool("recursive"))),
 		"clipboard.read" => Run(() => Typist.Clipboard.Peek()),
+		"magnifier" => Magnifier.Set(a),
 		"windows.state" => Run(() => WindowState.Set(a.Long("hwnd"), a.Str("state"))),
 		_ => throw new UserFacing($"unknown command {cmd}"),
 	};
@@ -199,6 +200,14 @@ static class Native
 		if (inputs.Count == 0) return;
 		var sent = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<INPUT>());
 		if (sent != inputs.Count) throw new UserFacing("Windows blocked the keystrokes (is an admin window in front?)");
+	}
+
+	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+	public static string ClassOf(IntPtr hwnd)
+	{
+		var name = new StringBuilder(128);
+		GetClassName(hwnd, name, name.Capacity);
+		return name.ToString();
 	}
 
 	public static string Title(IntPtr hwnd)
@@ -645,7 +654,7 @@ static class Media
 
 static class Opener
 {
-	static readonly string[] Schemes = ["http", "https", "spotify", "mailto", "ms-settings", "vscode"];
+	static readonly string[] Schemes = ["http", "https", "spotify", "mailto", "ms-settings", "vscode", "whatsapp", "discord"];
 	static readonly HashSet<string> Executable = new(StringComparer.OrdinalIgnoreCase)
 	{
 		".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr",
@@ -661,7 +670,7 @@ static class Opener
 	public static Task<JsonNode?> Uri(string uri)
 	{
 		if (!System.Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !Schemes.Contains(parsed.Scheme.ToLowerInvariant()))
-			throw new UserFacing("I only open web, Spotify, VS Code, mail and Settings links.");
+			throw new UserFacing("I only open web, Spotify, VS Code, mail, chat and Settings links.");
 		return Open(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }, parsed.Scheme == "ms-settings" ? "Settings" : "", new JsonObject { ["opened"] = parsed.Scheme + ":" });
 	}
 
@@ -1101,7 +1110,7 @@ static class Keys
 		["enter"] = [0x0D], ["escape"] = [0x1B], ["tab"] = [0x09], ["shift_tab"] = [0x10, 0x09], ["space"] = [0x20], ["backspace"] = [0x08], ["delete"] = [0x2E], ["delete_word"] = [0x11, 0x08],
 		["up"] = [0x26], ["down"] = [0x28], ["left"] = [0x25], ["right"] = [0x27], ["home"] = [0x24], ["end"] = [0x23], ["page_up"] = [0x21], ["page_down"] = [0x22],
 		["document_start"] = [0x11, 0x24], ["document_end"] = [0x11, 0x23], ["start_menu"] = [0x5B], ["show_desktop"] = [0x5B, 0x44], ["task_view"] = [0x5B, 0x09], ["snap_left"] = [0x5B, 0x25], ["snap_right"] = [0x5B, 0x27],
-		["notifications"] = [0x5B, 0x4E], ["quick_settings"] = [0x5B, 0x41],
+		["notifications"] = [0x5B, 0x4E], ["quick_settings"] = [0x5B, 0x41], ["magnifier_off"] = [0x5B, 0x1B], ["quick_switcher"] = [0x11, 0x4B],
 	};
 
 	public static JsonNode Chord(string name, long hwnd)

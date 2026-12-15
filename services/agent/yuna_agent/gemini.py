@@ -265,7 +265,7 @@ class Gemini:
 
 	async def draft(self, kind: str, request: str, signer: str = "") -> str:
 		try:
-			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=900, temperature=0.6)
+			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=6000 if kind == "code" else 900, temperature=0.2 if kind == "code" else 0.6, **({"timeout": 45} if kind == "code" else {}))
 			return (response.text or "").strip()
 		except Exception as error:
 			log.warning("draft failed: %s", self._scrub(f"{type(error).__name__}: {error}"))

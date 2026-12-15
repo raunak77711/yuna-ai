@@ -257,6 +257,7 @@ class EventType(str, Enum):
 	confirm = "confirm"  # agent -> shell: yes/no for a non-form action (recycle a file, add to cart…) and its outcome
 	reading = "reading"  # agent -> shell: read a chapter aloud / pause / resume / seek / stop
 	reminder = "reminder"  # agent -> shell: a reminder is due (Windows notification + spoken), or the list changed
+	today = "today"  # agent -> shell: timers, focus, tasks and habits, whenever one changes (the widget and home window)
 
 
 class Event(BaseModel):

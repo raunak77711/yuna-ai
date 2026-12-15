@@ -8,14 +8,14 @@ import re
 
 from .semantics import ORDINAL, ordinal
 from .web import site_url
-from . import options, timers
+from . import magnify, messages, music, options, organizer, timers, writing
 
 NOUN = r"(?: (?:one|video|result|post|article|link|story|item|short|भिडियो|भिडिओ))?"
 NE_ORDINAL = r"(?P<n>पहिलो|दोस्रो|तेस्रो|चौथो|पाँचौं|पाँचौ|अन्तिम|pahilo|dosro|doshro|tesro|chautho|panchau)"
 PLATFORM = r"(?P<p>linked ?in|x|twitter)"
 FILE_WORDS = r"(?P<k>photo|picture|image|pdf|document|presentation|spreadsheet|invoice|video|screenshot|file)"
 # Arguments that are the user's own words and must keep their capitals.
-VERBATIM_ARGS = ("text", "query", "field", "name", "question")
+VERBATIM_ARGS = ("text", "query", "field", "name", "question", "task", "to", "on")
 
 
 def _platform(value: str | None) -> str:
@@ -60,9 +60,18 @@ def _keys(name: str):
 	return lambda m: ("shortcut", {"name": name})
 
 
+WIDGET_ROUTES = [
+	(re.compile(r"^(?P<v>show|open|bring up|hide|close|remove)(?: me)? (?:the |my )?(?:today )?widgets?$"), lambda m: ("widget", {"show": m.group("v") in ("show", "open", "bring up")})),
+]
 PATTERNS: list[tuple[re.Pattern, object]] = [
 	*timers.ROUTES,
 	*options.ROUTES,
+	*messages.ROUTES,
+	*music.ROUTES,
+	*organizer.ROUTES,
+	*magnify.ROUTES,
+	*writing.CODE_ROUTES,
+	*WIDGET_ROUTES,
 	# the user's own words, typed where the cursor is ("Type: close the window." types it)
 	(re.compile(r"^(?:type|dictate)(?: this| the following)?(?::|,| -)? (?P<text>(?!.+ (?:in|into|in to) (?:the |my )?[\w ]+(?: box| field| bar)?$).+)$|^(?:type|dictate)(?: this)?: ?(?P<text2>.+)$"), lambda m: ("type_text", {"text": m.group("text") or m.group("text2")})),
 	(re.compile(r"^(?:remember|save|keep) (?:my|these|those|the) (?:answers|details)(?: for next time)?$"), lambda m: ("remember_answers", {})),

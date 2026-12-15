@@ -3,8 +3,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_
 WORKDIR /app
 COPY requirements.* /app/
 RUN if [ -f requirements.lock ]; then pip install -r requirements.lock; else pip install -r requirements.in; fi
-ARG WHISPER_MODEL=base.en
-ARG WHISPER_WAKE_MODEL=tiny.en
+ARG WHISPER_MODEL=small
+ARG WHISPER_WAKE_MODEL=base.en
 # Bake both models into the image: no download (and no network) on first use.
 # The command model transcribes what you say; the smaller wake model only checks short segments for "Hey Yuna".
 RUN mkdir -p /models && python -c "from faster_whisper import WhisperModel; [WhisperModel(m, device='cpu', compute_type='int8', download_root='/models') for m in {'${WHISPER_MODEL}', '${WHISPER_WAKE_MODEL}'}]"

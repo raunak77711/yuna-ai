@@ -82,6 +82,7 @@ async def lifespan(_app: FastAPI):
 		spawn(gemini.startup_check())  # Local only never contacts Google, not even to check a key
 	spawn(_watch_models())
 	assistant.timers.start()
+	assistant.organizer.start()
 	reminder_scheduler.start()  # due and missed reminders are delivered once the desktop app is connected
 	yield
 	await reminder_scheduler.stop()
@@ -404,7 +405,7 @@ async def voice_ptt(request: Request, verbatim: bool = False):
 			mode = "dictation"
 			spawn(assistant.run_tool("type_text", {"text": text}))
 		else:
-			plan = await brain.plan(text, assistant.planning_context(), assistant.tool_catalogue(), push_to_talk=True)
+			plan = await brain.plan(text, assistant.planning_context(), assistant.tool_catalogue("" if brain.provider_for("main") == "gemini" else text + " type text"), push_to_talk=True)
 			mode = (plan or {}).get("mode", "assistant")
 			if plan is None:
 				# Planning failed: held-to-talk into a text field with no command words is dictation. Type exactly what
@@ -591,9 +592,12 @@ async def websocket(socket: WebSocket):
 			elif command.type == "desktop_hello":
 				said_hello = True
 				desktop.hello(command.text or "unknown", (command.result or {}).get("commands"))
+				assistant.organizer.publish()
 			elif command.type == "desktop_windows":
 				desktop.update_windows((command.result or {}).get("windows") or [], int((command.result or {}).get("foreground") or 0))
 				assistant.follow(desktop.current_window())
+				if assistant.organizer.data["focus"]:
+					spawn(assistant.organizer.guard(desktop.current_window()))
 			elif command.type == "cloud_consent":
 				consents.resolve(command.consent_id or "", bool(command.approve))
 			elif command.type == "confirm":

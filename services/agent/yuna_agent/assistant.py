@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote_plus
 
-from . import intents, routes
+from . import intents, local_plan, routes
 from .contracts import EventType
 from .feed import FeedSkill
 from .screen import ScreenSkill
@@ -40,6 +40,10 @@ from .writing import WritingSkill
 from .accounts import AccountSkill
 from .options import PROFILES, STEPS, SWITCHES, WINDOWS_PAGES, CHOICES, OptionSkill
 from .timers import TimerSkill
+from .organizer import OrganizerSkill
+from .magnify import VIEWS, MagnifierSkill
+from .messages import APPS as CHAT_APPS, MessageSkill
+from .music import SpotifySkill
 from .windows import SHORTCUTS, WindowSkill
 from .surfaces import Surfaces
 from .browser.session import BrowserUnavailable
@@ -132,6 +136,10 @@ class Assistant:
 		self.accounts = AccountSkill(self)
 		self.timers = TimerSkill(self)
 		self.options = OptionSkill(self)
+		self.organizer = OrganizerSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
+		self.magnify = MagnifierSkill(self)
+		self.messages = MessageSkill(self)
+		self.spotify = SpotifySkill(self)
 		self.browse = BrowseSkill(self)
 		self.web = WebSkill(self)
 		self.feed = FeedSkill(self)
@@ -298,7 +306,7 @@ class Assistant:
 			return True
 		if not (self.brain and self.brain.available):
 			return False
-		plan = await self.brain.plan(text, self.planning_context(), self.tool_catalogue())
+		plan = await self.brain.plan(text, self.planning_context(), self.tool_catalogue(), tools=self.tools)
 		if plan is None:
 			return False
 		if plan.get("mode") == "form":
@@ -335,9 +343,11 @@ class Assistant:
 		]
 		return "\n".join(parts)
 
-	def tool_catalogue(self) -> str:
+	def tool_catalogue(self, about: str = "") -> str:
+		"""Every tool, or only the likely ones for `about` (a small local model answers faster and better from a short list)."""
+		tools = [self.tools[n] for n in local_plan.likely(self.tools, about, 20)] if about else list(self.tools.values())
 		lines = []
-		for tool in self.tools.values():
+		for tool in tools:
 			params = ", ".join(f"{k}:{p.type}{'' if p.required else '?'}" + (f" one of {p.enum}" if p.enum else "") for k, p in tool.params.items())
 			lines.append(f"- {tool.name}({params}): {tool.description}")
 		return "\n".join(lines)
@@ -352,6 +362,7 @@ class Assistant:
 		shop = self.shopping
 		f = self.files
 		web = self.web
+		o = self.organizer
 		page = {"permission": "change", "slow": True}
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
@@ -365,7 +376,7 @@ class Assistant:
 			Tool("save_account", "Save a sign-in for a website: Windows itself asks for the name and password. Never ask the user to say a password.", {"site": Param(S, "website, if not the current one", required=False), "nickname": Param(S, "what the user calls it, e.g. work", required=False)}, self.accounts.save_account, slow=True, permission="change", audit_values=("site",)),
 			Tool("forget_account", "Forget a saved sign-in, after a yes.", {"site": Param(S, "website", required=False), "account": Param(S, "which account", required=False)}, self.accounts.forget_account, permission="destructive", audit_values=("site",)),
 			Tool("name_account", "Give a saved sign-in a nickname, e.g. 'work' or 'personal'.", {"nickname": Param(S, "the nickname"), "account": Param(S, "which account", required=False), "site": Param(S, "website", required=False)}, self.accounts.name_account, permission="change"),
-			Tool("play_music", "Find a song, artist or video on YouTube and play it (verified).", {"query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
+			Tool("play_music", "Find a song, artist, playlist or video on Spotify or YouTube and play it (verified).", {"app": Param(S, "only if the user named it", required=False, enum=["spotify", "youtube"]), "query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
 			Tool("next_song", "Play a different song: alternative=true picks another result for the last request ('not that one'), false skips to YouTube's next.", {"alternative": Param(B, "true for another result of the same search", required=False)}, self.next_song, slow=True, lane="music"),
 			Tool("media_control", "Pause, resume, skip or go back in whatever is playing.", {"action": Param(S, "media action", enum=["pause", "resume", "next", "previous"])}, self.media_control, lane="music"),
 			Tool("set_volume", "Change the system volume: an exact level, or a relative change.", {"level": Param(N, "0-100 exact level", required=False), "change": Param(S, "relative change", required=False, enum=["up", "down", "up_a_lot", "down_a_lot", "mute", "unmute"])}, self.set_volume),
@@ -442,6 +453,24 @@ class Assistant:
 			Tool("timer_status", "Say how long is left on the running timers, or one of them.", {"which": Param(S, "its name, if said", required=False)}, self.timers.timer_status),
 			Tool("cancel_timer", "Cancel a running timer by name, or 'all'.", {"which": Param(S, "its name, or 'all'", required=False)}, self.timers.cancel_timer),
 			Tool("change_timer", "Add time to a running timer, or take some off.", {"duration": Param(S, "how much"), "which": Param(S, "its name, if said", required=False), "less": Param(B, "true to take time off", required=False)}, self.timers.change_timer),
+			Tool("send_message", "Send a WhatsApp or Discord message to someone. Shows the exact text and person and waits for a yes.", {"to": Param(S, "the person's or channel's name"), "text": Param(S, "exactly what to send"), "app": Param(S, "which app", required=False, enum=sorted(CHAT_APPS))}, self.messages.send_message, slow=True, lane="message", permission="change", audit_values=("app",)),
+			Tool("set_music_app", "Choose where songs play by default.", {"which": Param(S, "app", enum=["spotify", "youtube"])}, self.spotify.set_music_app, audit_values=("which",)),
+			Tool("write_code", "Write a program or script into a new file and open it. Never runs it.", {"request": Param(S, "what it should do, and the language if said")}, w.write_code, slow=True, lane="writing", permission="change"),
+			Tool("add_task", "Add a task to the user's to-do list.", {"task": Param(S, "the task, with any date, repeat or priority the user said"), "priority": Param(S, "priority", required=False, enum=["high", "normal", "low"]), "due": Param(S, "when it's due, if not in the task", required=False)}, o.add_task, permission="change"),
+			Tool("list_tasks", "Say the user's open tasks.", {"when": Param(S, "which", required=False, enum=["today", "tomorrow", "overdue", "high"])}, o.list_tasks, audit_values=("when",)),
+			Tool("complete", "Mark a task or a daily habit as done.", {"which": Param(S, "its name")}, o.complete, permission="change"),
+			Tool("change_task", "Change a task's priority or due date.", {"which": Param(S, "the task"), "priority": Param(S, "priority", required=False, enum=["high", "normal", "low"]), "due": Param(S, "new date", required=False)}, o.change_task, permission="change"),
+			Tool("delete_task", "Remove a task.", {"which": Param(S, "the task")}, o.delete_task, permission="change"),
+			Tool("restore_task", "Bring back the task that was just removed.", {}, o.restore_task, permission="change"),
+			Tool("add_habit", "Track a daily habit, or a named routine of several.", {"name": Param(S, "the habit; for a routine, its parts separated by commas"), "routine": Param(S, "the routine's name, e.g. morning", required=False)}, o.add_habit, permission="change"),
+			Tool("habit_status", "Say which habits are done today, or one habit's streak.", {"which": Param(S, "one habit", required=False)}, o.habit_status),
+			Tool("remove_habit", "Stop tracking a habit, after a yes.", {"which": Param(S, "the habit")}, o.remove_habit, permission="destructive"),
+			Tool("focus", "Start focus mode: a countdown that puts chat and game apps away.", {"duration": Param(S, "how long, default 25 minutes", required=False), "on": Param(S, "what the user is working on", required=False)}, o.focus, audit_values=("duration",)),
+			Tool("end_focus", "End focus mode.", {}, o.end_focus),
+			Tool("focus_status", "Say how much focus time is left.", {}, o.focus_status),
+			Tool("brief", "Say what's on today: tasks due, reminders and habits left.", {}, o.brief),
+			Tool("magnifier", "Windows Magnifier for low vision: on, off, closer, farther, inverted colours.", {"action": Param(S, "what to do", enum=["on", "off", "closer", "farther", "invert", "normal_colours"]), "level": Param(N, "percent, 100-1600", required=False), "view": Param(S, "view", required=False, enum=sorted(VIEWS)), "follow": Param(S, "what it follows", required=False, enum=["mouse", "focus", "both"])}, self.magnify.magnifier, audit_values=("action", "level", "view", "follow")),
+			Tool("widget", "Show or hide the small today widget (timers, focus, tasks, habits).", {"show": Param(B, "show it")}, self.widget, audit_values=("show",)),
 			Tool("change_setting", "Change one of Yuna's own settings.", {"key": Param(S, "which setting", enum=[*SWITCHES, *CHOICES, *STEPS]), "value": Param(S, "'on'/'off', one of its choices, or 'up'/'down'")}, self.options.change_setting, permission="change", audit_values=("key", "value")),
 			Tool("permission_profile", "Say or change how much Yuna may do without asking. Less asking needs a yes.", {"name": Param(S, "mode; empty to just say it", required=False, enum=list(PROFILES))}, self.options.permission_profile, permission="change", audit_values=("name",)),
 			Tool("windows_settings", "Open a page of Windows Settings.", {"page": Param(S, "which page", enum=list(WINDOWS_PAGES))}, self.options.windows_settings),
@@ -484,6 +513,11 @@ class Assistant:
 
 	async def _remember_answers(self) -> dict:
 		return self.controller.remember_answers()
+
+	async def widget(self, show: bool = True) -> dict:
+		await self.desktop.call("widget", show=bool(show))
+		self.organizer.publish()
+		return {"ok": True, "say": "Here it is. Drag it anywhere." if show else "Hidden."}
 
 	async def open_app(self, name: str) -> dict:
 		wanted = intents.clean(name)
@@ -545,7 +579,9 @@ class Assistant:
 				raise
 			return await call()
 
-	async def play_music(self, query: str) -> dict:
+	async def play_music(self, query: str, app: str = "") -> dict:
+		if app == "spotify" or (app != "youtube" and not query.lower().rstrip().endswith("youtube") and self.spotify.preferred()):
+			return await self.spotify.play(query)
 		# Lookarounds, not \b: \b misfires next to Devanagari vowel signs.
 		query = re.sub(r"(?:^|(?<=\s))(?:on youtube|in youtube|youtube\s*(?:मा|ma|maa)|the song|song|गीत|गाना)(?=$|\s|[,.।!?])", "", query, flags=re.I)
 		query = re.sub(r"\s{2,}", " ", query).strip(" ,.।") or query

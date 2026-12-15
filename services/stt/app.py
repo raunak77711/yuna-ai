@@ -2,8 +2,10 @@
 
 Internal to the compose network: only the agent service calls it. Audio is transcribed in memory and never stored.
 Two models, each with its own lock, so a wake check never waits behind a command transcription:
-  command  WHISPER_MODEL       (default base.en)  what you say to Yuna
-  wake     WHISPER_WAKE_MODEL  (default tiny.en)  only "is this 'Hey Yuna'?" on short segments
+  command  WHISPER_MODEL       (default small)    what you say to Yuna, in English or Nepali
+  wake     WHISPER_WAKE_MODEL  (default base.en)  only "is this 'Hey Yuna'?" on short segments
+Measured on real Indian-accented English (docs/validation.md): base.en gets 27% of words wrong, small with beam search 13%.
+The command model is dropped from memory after WHISPER_IDLE_MINUTES without speech and loads again in about 1.5 s.
 """
 
 from __future__ import annotations
@@ -25,9 +27,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s stt: %
 log = logging.getLogger("stt")
 
 COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
-THREADS = int(os.environ.get("WHISPER_THREADS", "4"))
-LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "en") or None
+THREADS = int(os.environ.get("WHISPER_THREADS") or str(max(2, min(6, (os.cpu_count() or 4) // 2))))
+# "auto" picks between LANGUAGES for each utterance; a fixed code ("en") skips that. English-only models ignore it.
+LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "auto") or "auto"
+LANGUAGES = tuple(x.strip() for x in os.environ.get("WHISPER_LANGUAGES", "en,ne").split(",") if x.strip())
+BEAM = int(os.environ.get("WHISPER_BEAM", "5"))
+IDLE_S = float(os.environ.get("WHISPER_IDLE_MINUTES", "15")) * 60
 # Whisper pads every input to 30 s; commands and wake phrases are a few seconds, so encode a shorter window.
+MODELS_DIR = os.environ.get("WHISPER_MODELS_DIR", "/models")
 CHUNK_SECONDS = int(os.environ.get("WHISPER_CHUNK_SECONDS", "10"))
 
 
@@ -37,24 +44,34 @@ class Slot:
 		self.model: WhisperModel | None = None
 		self.lock = threading.Lock()  # one transcription per model instance at a time
 		self.load_ms = 0
+		self.used = time.monotonic()
+
+	def rest(self) -> None:
+		"""Free the memory when nobody has spoken for a while. Never while a transcription is running."""
+		if self.model is not None and time.monotonic() - self.used > IDLE_S and self.lock.acquire(blocking=False):
+			try:
+				self.model = None
+				log.info("%s model %s unloaded while idle", self.role, self.name)
+			finally:
+				self.lock.release()
 
 	def get(self) -> WhisperModel:
 		if self.model is None:
 			with self.lock:
 				if self.model is None:
 					started = time.perf_counter()
-					model = WhisperModel(self.name, device="cpu", compute_type=COMPUTE_TYPE, cpu_threads=THREADS, download_root="/models")
+					model = WhisperModel(self.name, device="cpu", compute_type=COMPUTE_TYPE, cpu_threads=THREADS, download_root=MODELS_DIR)
 					self.load_ms = round((time.perf_counter() - started) * 1000)
 					# Warm up so the first real utterance isn't slow.
-					list(model.transcribe(np.zeros(16000, dtype=np.float32), language=LANGUAGE, chunk_length=CHUNK_SECONDS)[0])
+					list(model.transcribe(np.zeros(16000, dtype=np.float32), language="en", chunk_length=CHUNK_SECONDS)[0])
 					self.model = model
 					log.info("%s model %s (%s) loaded in %d ms", self.role, self.name, COMPUTE_TYPE, self.load_ms)
 		return self.model
 
 
 SLOTS = {
-	"command": Slot("command", os.environ.get("WHISPER_MODEL", "base.en")),
-	"wake": Slot("wake", os.environ.get("WHISPER_WAKE_MODEL", "tiny.en")),
+	"command": Slot("command", os.environ.get("WHISPER_MODEL", "small")),
+	"wake": Slot("wake", os.environ.get("WHISPER_WAKE_MODEL", "base.en")),
 }
 
 
@@ -62,7 +79,15 @@ SLOTS = {
 async def lifespan(_app: FastAPI):
 	for slot in SLOTS.values():
 		threading.Thread(target=slot.get, daemon=True).start()  # warm in the background; /health reports readiness
+
+	async def tidy() -> None:
+		while IDLE_S > 0:
+			await asyncio.sleep(60)
+			SLOTS["command"].rest()  # the small wake model stays: it has to answer at once
+
+	task = asyncio.create_task(tidy())
 	yield
+	task.cancel()
 
 
 app = FastAPI(title="Yuna STT", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -72,7 +97,7 @@ app = FastAPI(title="Yuna STT", docs_url=None, redoc_url=None, openapi_url=None,
 def health():
 	command, wake = SLOTS["command"], SLOTS["wake"]
 	return {
-		"ok": command.model is not None and wake.model is not None,
+		"ok": command.load_ms > 0 and wake.load_ms > 0,  # loaded at least once: a resting model comes back by itself
 		"model": command.name,
 		"wake_model": wake.name,
 		"compute_type": COMPUTE_TYPE,
@@ -97,20 +122,42 @@ def _pcm_from_wav(data: bytes) -> np.ndarray:
 	return samples
 
 
+def _language(model: WhisperModel, audio: np.ndarray) -> str:
+	"""The likelier of the owner's languages. Whisper often calls Nepali Hindi (same script), so Hindi counts as Nepali."""
+	if not model.model.is_multilingual:
+		return "en"
+	if LANGUAGE != "auto":
+		return LANGUAGE
+	# The library's own detection pads to 30 s, which costs more than the transcription: look at the first few seconds.
+	features = model.feature_extractor(audio[: 16000 * CHUNK_SECONDS], chunk_length=CHUNK_SECONDS)
+	likely = {token.strip("<|>"): p for token, p in model.model.detect_language(model.encode(features))[0]}
+	if "ne" in LANGUAGES:
+		likely["ne"] = max(likely.get("ne", 0), likely.get("hi", 0))
+	return max(LANGUAGES, key=lambda code: likely.get(code, 0))
+
+
 def _run(slot: Slot, audio: np.ndarray, prompt: str) -> tuple[list, object, int]:
+	slot.used = time.monotonic()
 	model = slot.get()
 	with slot.lock:
 		started = time.perf_counter()
+		language = _language(model, audio)
 		segments, info = model.transcribe(
 			audio,
-			language=LANGUAGE,
-			beam_size=1,  # greedy: fastest, accurate enough for short commands
+			language=language,
+			beam_size=BEAM if slot.role == "command" else 1,
+			# Nepali speakers mix English names in; an English prompt would pull Nepali speech into English.
+
 			vad_filter=True,
 			vad_parameters={"min_silence_duration_ms": 300},
-			initial_prompt=prompt or None,
+			initial_prompt=(prompt or None) if language == "en" else None,
 			condition_on_previous_text=False,
 			without_timestamps=True,
 			chunk_length=CHUNK_SECONDS,
+			# Unclear speech can make Whisper repeat itself, retrying for half a minute: one try, no loops, a length limit.
+			temperature=0.0,
+			no_repeat_ngram_size=4,
+			max_new_tokens=120,
 		)
 		segments = list(segments)
 	return segments, info, round((time.perf_counter() - started) * 1000)
