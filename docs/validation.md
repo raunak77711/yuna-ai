@@ -269,3 +269,46 @@ The real-browser tests found four faults that the earlier tests did not: a post 
 - The real app with the deployed agent: a full-page picture was opened in the browser, saved and confirmed. Camera, screen capture and watching were not run through the full app.
 
 The test pages are `/videos`, `/videos/shorts`, `/social/login`, `/social/feed` and `/upload` on http://localhost:8088.
+
+## Universal control, Spotify, offline voice, workflows (2026-12-16)
+
+Same laptop (i5-1135G7, 19.8 GB, GeForce MX450 2 GB), Windows 11, native runtime (no Docker), Spotify 1.2.79 on a Free account. Local only except where stated.
+
+**Automated tests**
+
+| Where | Result |
+|---|---|
+| Agent (`services/agent/tests`, native, without the live-browser file) | 597 passed |
+| Desktop (`npm test`) | 89 passed; `tsc --noEmit` clean |
+| New this session | echo guard 9, vocabulary 3, operate 14, Spotify 12, local voice 10, workflows 9 (agent); Speaker 5, helper-version and grab schema (desktop) |
+
+**Live, on this PC, real programs (no simulation)**
+
+| Check | Result |
+|---|---|
+| Grounded click in a custom-painted window UI Automation cannot see (`tests/e2e/desktop/ground.py`) | PASS: OCR found and clicked "Open Garden" (1.2 s) and "ring bell" (0.8 s); the window's own log confirmed both |
+| `screen.grab` on a 1920x1080 window at 125% DPI | 583 ms with picture, 46 ms geometry only; a click with a stale window rectangle was refused |
+| Spotify tree (`ui.snapshot`) after the IAccessible2 wake-up | 726 elements, search results, Songs filter, row buttons named `Play <title> by <artist>` (before: 1 element) |
+| **Spotify playback** (`tests/e2e/desktop/spotify.py "Blinding Lights by The Weeknd"`) | **PASS** in 14.1 s: Windows' media session reported Spotify playing *Blinding Lights* by *The Weeknd*. A first run before the fix found the row `Blinding Lights (Made Famous by the Weeknd)` by *Hits Selection* and correctly did **not** claim success; it also showed the title was split at the first "by", which is fixed and covered by a test |
+| Speech service `/tts/speak` (Kokoro) | 503 while loading, 200 with a WAV after (load 6.5 s); wrong key and any `Origin` header refused (403) |
+
+**Measured, not claimed**
+
+- Offline voice speed: real-time factor **0.41-0.58 on an idle laptop** (a sentence takes about half as long to make as to say), 1.2-1.5 while the machine was busy with other work. Round-trip English word error 0.06-0.07. Nepali is intelligible but not good. See docs/voice-models.md. Reproduce with `tests/bench/tts_bench.py` and `tests/bench/asr_bench.py`.
+- Speech recognition on synthetic speech (Kokoro voices read three English sentences and two Nepali ones; Whisper reads them back; `chunk_length=10`, beam 5):
+
+| Whisper model (int8, 4 threads, CPU) | English word error | Nepali word error | Seconds per clip (en / ne) | Load | Memory |
+|---|---|---|---|---|---|
+| `base.en` | 0.08 | not Nepali | 2.9 / - | 1.6 s | 0.29 GB |
+| `small` (default) | 0.06 | 0.97 | 2.6 / 3.1 | 3.0 s | 0.48 GB |
+| `large-v3-turbo` | 0.06 | 1.10 | 11.3 / 12.2 | 9 s | 1.1 GB |
+| NepTrans v4 (`DontHash/neptrans-v4-ct2`) | 0.06 | **0.70** | 19.2 / 17.7 | 6 s (cached; 74 s first load) | 1.9 GB |
+
+  Three English and two Nepali sentences, spoken by Kokoro and read back (so the Nepali is a Hindi voice reading Nepali, and a score of 1.0 means about as many errors as words: this is a weak test, not a Nepali evaluation). Measured on an idle laptop; the same `small` run took 6.1 s per clip while the machine was busy, so timings here are the best case. **NepTrans v4 is clearly the best at Nepali and 7 times slower than `small`: unusable for commands on this CPU, worth trying on a GPU.** `large-v3-turbo` is not better than `small` on these clips and costs 4 times the time. NepTrans and `large-v3-turbo` were each downloaded once (1.6 GB) for this. The "Kathmandu University code-mixed" model was not found under a name I could verify, so it was not run. `WHISPER_MODEL=auto` (new) picks `small` on this laptop and the Nepali large model only with a 6 GB+ GPU, which has not been run.
+
+**Not verified**
+
+- Anything needing a person: the wake phrase, Ctrl+Space by hand, barge-in, echo cancellation through real speakers, Nepali-English dictation, whether the offline voice sounds warm.
+- Gemini Live in this session; browser automation and cross-application plans through the running app (their unit and live-browser suites passed earlier and were not rerun live today).
+- Spotify with a Premium account, an ad actually playing, a signed-out client, or an unavailable track: handled in code and unit tests only.
+

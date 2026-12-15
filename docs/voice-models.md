@@ -31,8 +31,8 @@ Clips were Gemini TTS (voice Sulafat) played through the laptop speakers or deco
 | Chatterbox, F5-TTS | MIT / CC-BY-NC | need a GPU for usable speed | Not tried: this laptop has a 2 GB MX450 and an i5-1135G7 |
 
 **What was actually measured** (i5-1135G7, 8 threads, 19.8 GB RAM, other apps running; int8 model):
-- Load 1.5-6.7 s (first call also loads espeak), about +130 MB RAM for the engine; about 800 MB resident when the Whisper test model shared the process.
-- Speed: real-time factor **1.2-1.5** (a 2.8 s sentence takes about 4 s). One run measured 0.6, which I could not repeat. So the first spoken sentence of a reply starts 2-4 s late, and the shell makes sentence N+1 while N plays. This is acceptable for an offline fallback and not for the main voice: that is why Gemini Live stays primary.
+- Load 1.5-6.7 s (first call also loads espeak), about +130-190 MB RAM for the engine.
+- Speed: real-time factor **0.41-0.58 on an idle laptop** (Heart 0.41, Nicole 0.44, Sarah and Bella 0.49, Emma 0.55, the Nepali setup 0.58), **1.2-1.5 when the CPU was busy** (an earlier run, with Spotify, Whisper and a model download going). So the first sentence of a reply starts about 1-2 s after it is ready when idle and 2-4 s when busy; the shell cuts a long first sentence at its comma and makes sentence N+1 while N plays. Fine for an offline fallback; Gemini Live stays primary.
 - Round trip, English (Kokoro speaks → Whisper `small` transcribes): word error 0.06-0.07 for all five English voices, the only miss being "VS Code" spelled differently. This says the pronunciation is intelligible; it says nothing about warmth.
 - Nepali (Kokoro Hindi voice with espeak `ne` phonemes → Whisper `small`, language `ne`): the text comes back as recognisable Nepali with Hindi-leaning spelling ("नमस्ते में युना हूम तबाईनलाई कसरी मद्ध करन सक्चो"), word error 0.97 against the exact Devanagari reference. Whisper `small` is itself weak in Nepali, so this is not a fair score, but it is **not good Nepali**. Use Gemini Live for Nepali conversation.
 
