@@ -74,6 +74,43 @@ FILE_KINDS = {
 	"photo": ["jpg", "jpeg", "png", "heic", "webp"], "image": ["jpg", "jpeg", "png", "webp", "gif"], "video": ["mp4", "mov", "mkv", "avi"],
 	"song": ["mp3", "m4a", "flac", "wav"], "code": ["py", "ts", "tsx", "js", "cs", "java", "go", "rs"],
 }
+# What people call a kind of file, as the FILE_KINDS name that searches for it.
+KIND_WORDS = {
+	"pdf": "pdf", "pdfs": "pdf", "document": "document", "documents": "document", "doc": "document", "docs": "document",
+	"spreadsheet": "spreadsheet", "spreadsheets": "spreadsheet", "presentation": "presentation", "presentations": "presentation",
+	"slides": "slides", "deck": "deck", "photo": "photo", "photos": "photo", "picture": "photo", "pictures": "photo",
+	"image": "image", "images": "image", "video": "video", "videos": "video", "song": "song", "songs": "song",
+}
+KIND_NOUNS = "|".join(sorted(KIND_WORDS, key=len, reverse=True))
+FILE_NOUNS = rf"(?:{KIND_NOUNS}|files?|folders?)"
+LEADING_WORDS = {"my", "the", "a", "an", "that", "this", "those", "these", "some", "all", "any", "of", "me", "latest", "newest", "recent", "last", "new", "most"}
+# "where is my cursor" is a question about the screen, not a file.
+NOT_FILES = re.compile(r"\b(cursor|mouse|pointer|focus|keyboard|screen|window|tab|taskbar|start menu|volume|wifi|bluetooth|battery)\b")
+
+
+def file_request(phrase: str) -> dict:
+	"""'the latest invoice pdf' -> {"query": "invoice", "kind": "pdf"}; 'my project folder' -> {"query": "project", "folders": True}.
+	Only the arguments that were said are returned; find_files already lists the newest first."""
+	words = phrase.split()
+	while words and words[0] in LEADING_WORDS:
+		words.pop(0)
+	args: dict = {}
+	while words and (words[-1] in KIND_WORDS or words[-1] in ("file", "files", "folder", "folders")):
+		last = words.pop()
+		if last in KIND_WORDS:
+			args.setdefault("kind", KIND_WORDS[last])
+		elif last.startswith("folder"):
+			args["folders"] = True
+	query = " ".join(words).strip()
+	return ({"query": query} if query else {}) | args
+
+
+def looks_like_a_file_request(phrase: str) -> bool:
+	"""An unknown 'app' name that is really 'my resume', 'the latest pdf' or 'that spreadsheet'."""
+	words = phrase.split()
+	return bool(words) and (words[0] in ("my", "that", "this", "those", "last", "latest", "newest", "recent") or words[-1] in KIND_WORDS or words[-1] in ("file", "files", "folder"))
+
+
 # Said on their own while Yuna is scrolling, these don't end the scroll; any other request does.
 SCROLL_SAFE = {
 	"feed_control", "keep_scrolling", "describe_video", "describe_page", "describe_screen", "set_volume", "media_control",
@@ -950,6 +987,10 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(?:create|make)(?: me)? (?:a )?(?:new )?folder (?:called|named) (?P<name>.+?) (?:on|in) (?:my |the )?(?P<f>desktop|documents|downloads|pictures|music|videos)(?: folder)?$"), lambda m: ("create_folder", {"name": m.group("name"), "in_folder": m.group("f")})),
 	(re.compile(r"^(?:read|show|tell me)(?: me)? (?:what'?s on )?(?:my |the )?clipboard$|^what'?s (?:on|in) (?:my |the )?clipboard$"), lambda m: ("read_clipboard", {})),
 	(re.compile(r"^(?P<s>minimi[sz]e|maximi[sz]e|restore) (?:it|this|that|this one|that one|this window|the window|that window)$"), lambda m: ("window_state", {"state": {"minimise": "minimize", "maximise": "maximize"}.get(m.group("s"), m.group("s"))})),
+	# finding files by voice (read-only; opening one is a second, spoken step)
+	(re.compile(rf"^(?:find|locate|look for|where(?:'?s| is| are))(?: me)? (?P<p>(?:[\w'.-]+ )*?{FILE_NOUNS})$"), lambda m: _file_route(m.group("p"))),
+	(re.compile(rf"^(?:find|locate|look for|where(?:'?s| is| are))(?: me)? (?:my|our) (?P<p>.+)$"), lambda m: _file_route(m.group("p"))),
+	(re.compile(rf"^(?:find|locate|look for|search for)(?: me)? (?:(?:my|the|a|an|some|all) )*(?P<n>{FILE_NOUNS})\s+(?:about|named|called|titled|with|for|on|containing)\s+(?!(?:this|the) (?:page|screen|site|website)\b)(?P<q>.+)$"), lambda m: ("find_files", file_request(m.group("n")) | ({"query": re.sub(r"^(?:the|a|an) ", "", m.group("q"))})) ),
 	# writing into apps (drafts only; nothing is sent or posted)
 	(re.compile(r"^(?:open )?(?:the )?(?P<proj>[\w .-]+?) (?:project|folder)? ?in (?:vs ?code|visual studio code) and (?:ask|tell) claude(?: code)? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p"), "project": m.group("proj").strip()})),
 	(re.compile(r"^(?:open (?:vs ?code|visual studio code) and )?(?:ask|tell) claude(?: code)?(?: in (?:vs ?code|visual studio code))? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p")})),
@@ -970,6 +1011,12 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"\bweather\b.*\b(in|at|for) (?P<p>[\w .'-]+?)(\?|$| today| now)|(?P<p2>[\wऀ-ॿ]+)\s*(को|ko) (weather|मौसम)"), lambda m: ("get_weather", {"place": (m.group("p") or m.group("p2") or "Kathmandu").strip()})),
 	(re.compile(r"^(what'?s|how'?s|what is) the weather( like)?( today| now)?\??$|^(आज(को)? )?(weather|मौसम) (कस्तो|kasto)"), lambda m: ("get_weather", {"place": "Kathmandu"})),
 ]
+
+
+def _file_route(phrase: str) -> tuple[str, dict] | None:
+	if NOT_FILES.search(phrase):
+		return None
+	return "find_files", file_request(phrase)
 
 
 COMPOUND = re.compile(r"\b(and then|then)\b| अनि | ani | kholera |खोलेर|kholera|र (?=\S+ (बजाऊ|खोल|गर))", re.I)
@@ -1033,6 +1080,7 @@ def _route(original: str, cleaned: str, verbatim: bool) -> tuple[str, dict] | No
 			return name, routes.restore_case(args, original, match)
 	for pattern, build in PATTERNS:
 		match = pattern.search(cleaned)
-		if match:
-			return build(match)
+		built = build(match) if match else None
+		if built is not None:
+			return built
 	return None

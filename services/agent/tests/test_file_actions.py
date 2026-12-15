@@ -194,3 +194,44 @@ async def test_windows_deleting_for_good_is_reported_honestly(tmp_path):
 	assistant, _ = make(tmp_path, {"files.info": info, "files.recycle": {"result": {"recycled": REPORT, "in_recycle_bin": False}}}, True)
 	result = await assistant.run_tool("recycle_file", {"number": 1})
 	assert "permanently" in result["say"] and "You can restore it" not in result["say"]
+
+
+# ---------------------------------------------------------------------------------------------- finding files by voice
+
+
+@pytest.mark.parametrize(
+	("said", "args"),
+	[
+		("find my resume", {"query": "resume"}),
+		("where is my resume", {"query": "resume"}),
+		("where's my tax return", {"query": "tax return"}),
+		("find the latest pdf", {"kind": "pdf"}),  # newest first is how find_files already sorts
+		("find the invoice pdf", {"query": "invoice", "kind": "pdf"}),
+		("find my project folder", {"query": "project", "folders": True}),
+		("find a folder called invoices", {"query": "invoices", "folders": True}),
+		("find files about invoices", {"query": "invoices"}),
+		("look for files named budget", {"query": "budget"}),
+		("find the budget spreadsheet", {"query": "budget", "kind": "spreadsheet"}),
+		("find my vacation photos", {"query": "vacation", "kind": "photo"}),
+		("locate the quarterly slides", {"query": "quarterly", "kind": "slides"}),
+	],
+)
+def test_finding_files_by_voice_routes_without_a_model(said, args):
+	assert route_locally(said) == ("find_files", args)
+
+
+def test_finding_text_on_the_page_stays_on_the_page():
+	assert route_locally("find my resume on this page") == ("find_on_page", {"text": "my resume"})
+	assert route_locally("find the image on this page") == ("find_on_page", {"text": "the image"})
+
+
+@pytest.mark.parametrize("said", ["find the login button", "find on page pricing", "find the best pizza near me", "find out what time it is", "where is the nearest atm", "find the weather", "search for cats", "where is my cursor", "where is my mouse", "search for my order status", "find files on this page"])
+def test_finding_things_that_are_not_files_is_left_alone(said):
+	routed = route_locally(said)
+	assert routed is None or routed[0] != "find_files", routed
+
+
+@pytest.mark.parametrize("said", ["open spotify", "open notepad", "open vs code", "open the downloads folder", "open the browser", "open calculator", "open github.com", "open word"])
+def test_opening_an_app_or_a_known_place_still_opens_it(said):
+	routed = route_locally(said)
+	assert routed is not None and routed[0] != "find_files", routed
