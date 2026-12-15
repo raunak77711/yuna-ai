@@ -291,3 +291,141 @@ def test_code_is_split_from_what_the_model_wraps_around_it():
 	assert split_code("Here you go:\n```js\nlet a = 1;\n```\nEnjoy!", "write a javascript counter") == ("counter.js", "let a = 1;\n")
 	name, code = split_code("# ../../evil.py\nprint(1)", "write a python script that prints one")
 	assert "/" not in name and name.endswith(".py")
+
+
+# ---- Spotify: the exact song, played and verified -------------------------------------------------------------------
+
+def _rows(*names):
+	return [{"ref": f"r.{i}", "role": "button", "name": n, "x": 100, "y": 100 + 60 * i, "w": 40, "h": 40, "page": True} for i, n in enumerate(names, 1)]
+
+
+def test_the_requested_artist_must_be_the_one_credited():
+	from yuna_agent.music import best_track, rank_tracks
+	rows = _rows("Play Blinding Lights by Glass Animals", "Play Blinding Lights (Remix) by The Weeknd, Rosalía", "Play Blinding Lights by The Weeknd")
+	assert best_track("Blinding Lights by The Weeknd", rows)[1] == "Blinding Lights by The Weeknd"
+	assert [r[3] for r in rank_tracks("Blinding Lights by The Weeknd", rows)] == ["Blinding Lights", "Blinding Lights (Remix)"]  # the other artist is out
+
+
+def test_a_cover_that_names_the_original_artist_in_its_title_is_not_the_original():
+	from yuna_agent.music import best_track
+	rows = _rows("Play Blinding Lights (Made Famous by The Weeknd) by Hits Selection", "Play Blinding Lights by The Weeknd")
+	assert best_track("Blinding Lights by The Weeknd", rows)[1] == "Blinding Lights by The Weeknd"
+	assert best_track("Blinding Lights by The Weeknd", rows[:1]) is None  # artist 'Hits Selection' is not The Weeknd
+
+
+def test_only_the_results_page_is_read_not_the_now_playing_panel_or_sidebar():
+	from yuna_agent.music import best_track
+	panel = {"ref": "p", "role": "button", "name": "Play Blinding Lights by The Weeknd", "in": "aside"}
+	assert best_track("Blinding Lights by The Weeknd", [panel]) is None
+	assert best_track("Blinding Lights by The Weeknd", [{**panel, "in": "main"}]) is not None
+
+
+def test_a_remix_wins_only_when_it_was_asked_for():
+	from yuna_agent.music import best_track
+	rows = _rows("Play Levitating (Remix) by Dua Lipa", "Play Levitating by Dua Lipa")
+	assert best_track("levitating by dua lipa", rows)[1] == "Levitating by Dua Lipa"
+	assert best_track("levitating remix by dua lipa", rows)[1] == "Levitating (Remix) by Dua Lipa"
+
+
+def test_the_same_title_by_two_artists_is_ambiguous_only_when_no_artist_was_named():
+	from yuna_agent.music import is_ambiguous
+	rows = _rows("Play Stay by Rihanna", "Play Stay by The Kid LAROI, Justin Bieber")
+	assert is_ambiguous("stay", rows)
+	assert not is_ambiguous("stay by rihanna", rows)
+
+
+def test_a_sign_in_page_is_recognised_and_a_signed_in_one_is_not():
+	from yuna_agent.music import needs_sign_in
+	assert needs_sign_in([{"role": "button", "name": "Log in"}, {"role": "button", "name": "Sign up"}])
+	assert not needs_sign_in([{"role": "button", "name": "Log in"}, {"role": "edit", "name": "What do you want to play?"}])
+
+
+def test_ads_are_not_the_song_and_only_the_song_counts():
+	from yuna_agent.music import is_ad, playing_matches
+	assert is_ad({"status": "playing", "title": "Advertisement", "artist": ""}, "Blinding Lights")
+	assert is_ad({"status": "playing", "title": "Get Premium", "artist": "Spotify"}, "Blinding Lights")
+	assert not is_ad({"status": "playing", "title": "Blinding Lights", "artist": "The Weeknd"}, "Blinding Lights")
+	assert not playing_matches("Blinding Lights", "The Weeknd", {"status": "playing", "title": "Blinding Lights", "artist": "Glass Animals"})
+	assert not playing_matches("Blinding Lights", "The Weeknd", {"status": "paused", "title": "Blinding Lights", "artist": "The Weeknd"})
+	assert playing_matches("Blinding Lights", "The Weeknd", {"status": "playing", "title": "Blinding Lights", "artist": "The Weeknd"})
+
+
+class FakeSpotify:
+	"""Windows' media session says what Spotify is doing; a click only changes it when `starts` says so."""
+
+	available = True
+
+	def __init__(self, rows, starts="invoke", session=None):
+		self.rows, self.starts, self.calls = rows, starts, []
+		self.state = session or {"status": "paused", "title": "Old", "app": "Spotify.exe", "artist": ""}
+
+	async def call(self, cmd, timeout=0, **a):
+		self.calls.append((cmd, a))
+		if cmd == "windows.list":
+			return {"windows": [{"hwnd": 5, "process": "Spotify", "title": "Spotify"}]}
+		if cmd == "media.status":
+			return {"sessions": [dict(self.state)]}
+		if cmd == "ui.snapshot":
+			return {"elements": self.rows}
+		if cmd == "ui.act" and self.starts == "invoke":
+			self.state.update(status="playing", title="Blinding Lights", artist="The Weeknd")
+		if cmd == "mouse" and a.get("action") == "click" and self.starts == "pointer":
+			self.state.update(status="playing", title="Blinding Lights", artist="The Weeknd")
+		if cmd == "screen.grab":
+			return {"hwnd": 5, "rect": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "dpi": 96, "scale": 1.0, "width": 1920, "height": 1080, "foreground": True, "covered": False, "thumb": "AAAA"}
+		return {}
+
+
+async def test_spotify_plays_the_exact_song_and_names_it(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by Glass Animals", "Play Blinding Lights by The Weeknd"))
+	result = await SpotifySkill(assistant).play("Blinding Lights by The Weeknd")
+	assert result["ok"] and result["say"] == "Playing Blinding Lights by The Weeknd."
+	clicked = [a["ref"] for cmd, a in player.calls if cmd == "ui.act"]
+	assert clicked == ["r.2"]  # the Weeknd's row, not the first one
+
+
+async def test_spotify_moves_the_pointer_onto_the_row_when_its_control_does_nothing(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by The Weeknd"), starts="pointer")
+	skill = SpotifySkill(assistant)
+	real, skill._confirm = skill._confirm, lambda t, a, b, wait=9, playlist=False: real(t, a, b, wait=0.8, playlist=playlist)
+	result = await skill.play("Blinding Lights by The Weeknd")
+	assert result["ok"]
+	moves = [a["action"] for cmd, a in player.calls if cmd == "mouse"]
+	assert moves == ["hover", "click"]  # hover first: the play button only shows while the pointer is on the row
+	assert all(a.get("expect_hwnd") == 5 for cmd, a in player.calls if cmd == "mouse")  # grounded in the window as it was seen
+
+
+async def test_spotify_does_not_claim_playing_when_nothing_started(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by The Weeknd"), starts="never")
+	skill = SpotifySkill(assistant)
+	real, skill._confirm = skill._confirm, lambda t, a, b, wait=9, playlist=False: real(t, a, b, wait=0.8, playlist=playlist)
+	result = await skill.play("Blinding Lights by The Weeknd")
+	assert not result["ok"] and "hasn't started" in result["say"]
+	assert [a["action"] for cmd, a in player.calls if cmd == "mouse"] == ["hover", "click"]  # one grounded attempt, then it stops
+
+
+async def test_spotify_signed_out_is_reported_not_worked_around(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify([{"ref": "a", "role": "button", "name": "Log in"}, {"ref": "b", "role": "button", "name": "Sign up"}])
+	result = await SpotifySkill(assistant).play("Blinding Lights by The Weeknd")
+	assert not result["ok"] and "sign in" in result["say"]
+	assert not [1 for cmd, _ in player.calls if cmd in ("ui.act", "mouse", "keys.type")]  # no typing, no clicking
+
+
+async def test_spotify_says_an_ad_is_first_and_waits_for_the_song(rig):  # noqa: F811
+	_, assistant, _, said = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by The Weeknd"), starts="never", session={"status": "playing", "title": "Advertisement", "artist": "", "app": "Spotify.exe"})
+	skill = SpotifySkill(assistant)
+	original = player.call
+
+	async def later(cmd, timeout=0, **a):
+		if cmd == "media.status" and len([c for c, _ in player.calls if c == "media.status"]) > 5:
+			player.state.update(status="playing", title="Blinding Lights", artist="The Weeknd")  # the ad ended
+		return await original(cmd, timeout, **a)
+
+	player.call = later
+	result = await skill.play("Blinding Lights by The Weeknd")
+	assert result["ok"] and "Blinding Lights" in result["say"]
