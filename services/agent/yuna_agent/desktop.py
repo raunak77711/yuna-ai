@@ -60,7 +60,8 @@ COMMANDS = {
 	"ui.snapshot",  # the controls and text of one window (UI Automation), each with a short reference
 	"ui.act",  # one action on one reference: click, set, check, select, focus, read; verified
 	"keys.chord",  # a named shortcut from a fixed list (copy, undo, new tab, snap left…)
-	"mouse",
+	"mouse",  # pointer moves and clicks; grounded ones carry the window they were aimed at (expect_hwnd/expect_rect)
+	"screen.grab",  # one window as seen, with its screen rectangle, DPI and picture scale, for grounded visual actions
 	"magnifier",  # Windows' own Magnifier: on/off, level, view, inverted colours
 	"code.save",  # a new source file in Documents\\Yuna Code; never overwrites, never runs
 	"widget",  # show or hide the today widget

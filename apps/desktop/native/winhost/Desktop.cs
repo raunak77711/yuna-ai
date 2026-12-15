@@ -211,10 +211,14 @@ static class Pointer
 		var ms = Math.Clamp((int)a.Num("ms", 160), 0, 1500);
 		GetCursorPos(out var at);
 		int x = (int)a.Num("x", at.X), y = (int)a.Num("y", at.Y);
-		switch (a.Str("action"))
+		var action = a.Str("action");
+		// A point found in a picture is acted on only if the window is still where, and as, it was when the picture was taken.
+		if (action is "move" or "hover" or "click" or "double_click" or "right_click") Vision.Guard(a, x, y);
+		switch (action)
 		{
 			case "where": break;
 			case "move": Move(x, y, ms); break;
+			case "hover": Move(x, y, ms); Thread.Sleep(Math.Clamp((int)a.Num("hold_ms", 350), 0, 2000)); break; // controls that appear only under the pointer
 			case "click": Click(x, y, ms); break;
 			case "double_click": Click(x, y, ms); Thread.Sleep(60); Click(x, y, 0); break;
 			case "right_click": Move(x, y, ms); Button(RightDown); Thread.Sleep(25); Button(RightUp); break;

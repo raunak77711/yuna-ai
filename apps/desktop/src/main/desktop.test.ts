@@ -103,7 +103,24 @@ test('a browser only opens web addresses, and a password can never travel throug
 test('an old helper build is recognised', () => {
 	assert.equal(winhostOutdated('1.4.0'), true);
 	assert.equal(winhostOutdated('unknown'), true);
-	assert.equal(winhostOutdated('2.0.0'), false);
+	assert.equal(winhostOutdated('2.0.0'), true); // no screen.grab or grounded pointer
+	assert.equal(winhostOutdated('2.1.0'), false);
+	assert.equal(winhostOutdated('2.4.1'), false);
+	assert.equal(winhostOutdated('3.0.0'), false);
+});
+
+test('grounded pointer actions and window pictures: typed, bounded, and screen access is required to look', () => {
+	const ask = (cmd: string, args: object) => validateDesktopRequest({ request_id: 'dsk_0123456789ab', cmd, args });
+	const rect = { x: -1920, y: 0, w: 1920, h: 1080 }; // a monitor left of the main one has negative coordinates
+	assert.ok(ask('mouse', { action: 'hover', x: -900, y: 300, expect_hwnd: 4242, expect_rect: rect, require_foreground: true, hold_ms: 400 }).ok);
+	assert.ok(ask('screen.grab', { hwnd: 4242, max_side: 1568 }).ok && ask('screen.grab', { picture: false }).ok);
+	assert.ok(!ask('screen.grab', { max_side: 99_999 }).ok);
+	assert.ok(!ask('mouse', { action: 'click', x: 1, y: 1, expect_rect: { ...rect, w: 0 } }).ok);
+	assert.ok(!ask('mouse', { action: 'teleport', x: 1, y: 1 }).ok);
+	const allow = { allowDesktop: true, allowFiles: true, allowScreen: false };
+	assert.match(permissionRefusal('screen.grab', allow) ?? '', /Screen access/);
+	assert.equal(permissionRefusal('screen.grab', { ...allow, allowScreen: true }), null);
+	assert.match(permissionRefusal('mouse', { ...allow, allowDesktop: false }) ?? '', /Windows actions/);
 });
 
 test('settings by voice: only listed ones, only valid values, never the shortcut or Windows actions', () => {

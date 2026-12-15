@@ -23,7 +23,7 @@ static class Program
 {
 	static readonly object WriteLock = new();
 	static StreamWriter Out = null!;
-	public const string Version = "2.0.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
+	public const string Version = "2.1.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
 
 	static async Task Main()
 	{
@@ -90,6 +90,7 @@ static class Program
 		"ui.snapshot" => Interface.Snapshot(a),
 		"ui.act" => Interface.Act(a),
 		"mouse" => Run(() => Pointer.Act(a)),
+		"screen.grab" => Run(() => Vision.Grab(a)),
 		"keys.chord" => Run(() => Keys.Chord(a.Str("name"), a.Long("hwnd"))),
 		"accounts.list" => Run(() => Credentials.List(a.Str("site"))),
 		"accounts.save" => Run(() => Credentials.Save(a.Str("site"), a.Str("account"))),
@@ -1310,7 +1311,7 @@ static class Ocr
 		return new JsonObject { ["lines"] = lines, ["window"] = new JsonObject { ["x"] = r.Left, ["y"] = r.Top, ["w"] = w, ["h"] = h } };
 	}
 
-	static byte[] Capture(int x, int y, int w, int h)
+	internal static byte[] Capture(int x, int y, int w, int h)
 	{
 		var screen = GetDC(IntPtr.Zero);
 		var memory = CreateCompatibleDC(screen);

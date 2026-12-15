@@ -63,10 +63,15 @@ export const DESKTOP_COMMANDS = {
 	'ui.act': z.object({ ref, action: z.enum(['click', 'set', 'check', 'uncheck', 'select', 'options', 'focus', 'read']), value: z.string().max(20_000).optional() }),
 	'keys.chord': z.object({ name: z.string().regex(/^[a-z_]{2,20}$/), hwnd: hwnd.optional() }), // winhost keeps the fixed list
 	mouse: z.object({
-		action: z.enum(['where', 'move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'scroll_sideways']),
+		action: z.enum(['where', 'move', 'hover', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'scroll_sideways']),
 		x: pixel.optional(), y: pixel.optional(), to_x: pixel.optional(), to_y: pixel.optional(),
-		amount: z.number().min(-20).max(20).optional(), ms: z.number().int().min(0).max(1500).optional(),
+		amount: z.number().min(-20).max(20).optional(), ms: z.number().int().min(0).max(1500).optional(), hold_ms: z.number().int().min(0).max(2000).optional(),
+		// Grounded actions: refused by the helper unless that window is still where, and as, it was when it was seen.
+		expect_hwnd: hwnd.optional(), require_foreground: z.boolean().optional(),
+		expect_rect: z.object({ x: pixel, y: pixel, w: z.number().int().min(1).max(32_767), h: z.number().int().min(1).max(32_767) }).optional(),
 	}),
+	// One window as the owner sees it, with where it is in physical pixels, its DPI and the picture's scale (Vision.cs).
+	'screen.grab': z.object({ hwnd: hwnd.optional(), max_side: z.number().int().min(256).max(3072).optional(), picture: z.boolean().optional() }),
 	// Windows' own Magnifier. With no arguments it only reports how it is set.
 	magnifier: z.object({ on: z.boolean().optional(), level: z.number().int().min(100).max(1600).optional(), view: z.enum(['lens', 'docked', 'full_screen']).optional(), follow: z.enum(['mouse', 'focus', 'both']).optional(), inverted: z.boolean().optional() }),
 	'code.save': z.object({ name: z.string().regex(CODE_NAME), text: z.string().min(1).max(200_000) }), // a new file in Documents\\Yuna Code
@@ -86,8 +91,12 @@ export const DESKTOP_COMMANDS = {
 } as const;
 
 // The helper this shell was built for. An older one (a stale build left in place) lacks commands the agent relies on.
-export const WINHOST_MAJOR = 2;
-export const winhostOutdated = (version: string): boolean => !(Number.parseInt(version, 10) >= WINHOST_MAJOR);
+export const WINHOST_VERSION = [2, 1] as const; // 2.1: screen.grab and grounded pointer actions
+export const winhostOutdated = (version: string): boolean => {
+	const [major, minor] = version.split('.').map((part) => Number.parseInt(part, 10));
+	if (!Number.isFinite(major)) return true;
+	return major !== WINHOST_VERSION[0] ? major < WINHOST_VERSION[0] : !(minor >= WINHOST_VERSION[1]);
+};
 
 export type DesktopCommand = keyof typeof DESKTOP_COMMANDS;
 
@@ -140,7 +149,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
-const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
+const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.grab', 'screen.share', 'image.save']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save']);
 const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget']);
 export function permissionRefusal(
