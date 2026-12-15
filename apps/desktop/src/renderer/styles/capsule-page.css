@@ -3,6 +3,11 @@ html, body, #root { height: 100%; background: transparent; overflow: hidden; }
 
 .stage { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px; }
 .stage[data-edge='top'] { flex-direction: column-reverse; justify-content: flex-end; }
+.stage[data-align='start'] { align-items: flex-start; }
+.stage[data-align='end'] { align-items: flex-end; }
+.capsule { cursor: grab; touch-action: none; }
+.capsule button { cursor: pointer; }
+:root[data-dragging] .capsule { cursor: grabbing; }
 .stage[data-edge='left'], .stage[data-edge='right'] { justify-content: center; }
 
 /* Arise: Yuna emerges from the shadow (dark, slightly blurred and small, then herself). Leaving is the reverse. Quick and

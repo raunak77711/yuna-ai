@@ -105,6 +105,12 @@ class OptionSkill:
 		chosen = (read("permission_profile") if read else None) or "standard"
 		return chosen if chosen in PROFILES else "standard"
 
+	def use_profile(self, name: str) -> None:
+		self.a.store.set_setting("permission_profile", name)
+		sites = getattr(getattr(self.a.controller, "gate", None), "sites", None)
+		if sites is not None:
+			sites.forget_session()  # what the old mode allowed by itself ends with it
+
 	async def permission_profile(self, name: str = "") -> dict:
 		name = name.strip().lower().replace("hands free", "hands-free")
 		if not name:
@@ -114,10 +120,7 @@ class OptionSkill:
 		if name != "standard" and name != self.profile():
 			if self.a.confirmations is None or not await self.a.confirmations.ask("permission_profile", f"Switch to {name} mode? {PROFILES[name]}", [("Mode", name), ("What changes", PROFILES[name])], danger=True):
 				return {"ok": False, "say": f"Okay, still in {self.profile()} mode.", "refused": True}
-		self.a.store.set_setting("permission_profile", name)
-		sites = getattr(getattr(self.a.controller, "gate", None), "sites", None)
-		if sites is not None:
-			sites.forget_session()  # what the old mode allowed by itself ends with it
+		self.use_profile(name)
 		return {"ok": self.profile() == name, "say": f"{name.capitalize()} mode. {PROFILES[name] if name == 'standard' else ''}".strip()}
 
 

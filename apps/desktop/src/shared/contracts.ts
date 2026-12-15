@@ -65,7 +65,7 @@ export const AgentEvent = z.object({
 	task_id: z.string().nullable().optional(),
 	task_revision: z.number().nullable().optional(),
 	execution_generation: z.number().nullable().optional(),
-	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui', 'cloud_consent', 'ai_status', 'confirm', 'reading', 'reminder']),
+	event_type: z.enum(['hello', 'task_updated', 'say', 'caption', 'highlight', 'clear_highlight', 'busy', 'notice', 'error', 'live_audio', 'live_state', 'transcript', 'desktop_request', 'ui', 'cloud_consent', 'ai_status', 'confirm', 'reading', 'reminder', 'today']),
 	payload: z.record(z.string(), z.unknown()),
 	source: z.string(),
 });
@@ -131,6 +131,33 @@ export interface Settings {
 	idleSeconds: number; // inactivity before the capsule shrinks back to the resting state
 	orbX: number | null; // where the owner dragged the tiny logo (screen DIPs); null = bottom-right corner
 	orbY: number | null;
+	capsuleX: number | null; // where the owner dragged the capsule (the side of the bar that stays put); null = the chosen edge
+	capsuleY: number | null;
+	capsuleAlign: 'start' | 'center' | 'end'; // which side of the bar that is
+	widgetShown: boolean; // the small today window: timers, focus, tasks and habits
+	widgetX: number | null;
+	widgetY: number | null;
+	widgetOnTop: boolean; // in front of other windows, or behind them like a note on the desk
+}
+
+/** What the today widget and the home window show (organizer.today in the agent). */
+export interface TodayTask {
+	id: string;
+	title: string;
+	priority: 'high' | 'normal' | 'low';
+	due: number | null;
+	all_day: boolean;
+	repeat: string;
+	done_at?: number | null;
+}
+export interface Today {
+	now: number;
+	timers: Array<{ id: string; name: string; total: number; ends: number }>;
+	focus: { on: string; started: number; ends: number; total: number } | null;
+	focus_minutes: number;
+	tasks: TodayTask[];
+	done_today: TodayTask[];
+	habits: Array<{ id: string; name: string; routine: string; done: boolean; streak: number; week: boolean[] }>;
 }
 
 export const defaultSettings: Settings = {
@@ -174,6 +201,13 @@ export const defaultSettings: Settings = {
 	idleSeconds: 7,
 	orbX: null,
 	orbY: null,
+	capsuleX: null,
+	capsuleY: null,
+	capsuleAlign: 'center',
+	widgetShown: false,
+	widgetX: null,
+	widgetY: null,
+	widgetOnTop: true,
 };
 
 // What the floating assistant is doing right now. The capsule owns the microphone and speech, so it reports this to

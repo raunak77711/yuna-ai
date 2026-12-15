@@ -156,6 +156,15 @@ class TimerSkill:
 		self._save()
 		return {"ok": True, "say": f"Cancelled {'all ' + str(len(found)) + ' timers' if len(found) > 1 else self._called(found[0]).replace('Your', 'your', 1)}."}
 
+	def drop(self, timer_id: str) -> bool:
+		"""The ✕ on one timer."""
+		kept = [t for t in self.timers if t["id"] != timer_id]
+		found = len(kept) < len(self.timers)
+		if found:
+			self._timers = kept
+			self._save()
+		return found
+
 	async def change_timer(self, duration: str, which: str = "", less: bool = False) -> dict:
 		found = self._find(which)
 		if len(found) != 1:

@@ -1,0 +1,36 @@
+/* Today: the countdown is the one loud thing; tasks and habits stay quiet rows. Shared by the widget and the home window. */
+.td { display: grid; gap: 14px; color: var(--td-text, var(--text)); font: 400 var(--fs-md)/1.35 var(--font); }
+.td ul { list-style: none; margin: 0; padding: 0; display: grid; }
+.td button { font: inherit; color: inherit; background: none; border: 0; text-align: start; cursor: pointer; }
+.td button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 8px; }
+.td svg { width: 14px; height: 14px; display: block; }
+
+.td-counts { gap: 12px; }
+.td-count { display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; column-gap: 12px; }
+.td-count-time { font: 300 calc(38px * var(--text-scale))/1 var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.td-count-name { color: var(--td-soft, var(--text-2)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-x { display: grid; place-items: center; width: 28px; height: 28px; align-self: center; border-radius: 50%; color: var(--td-soft, var(--text-2)) !important; }
+.td-x:hover { background: var(--td-hover, var(--surface-raised)) !important; color: inherit !important; }
+.td-track { grid-column: 1 / -1; height: 2px; margin-top: 8px; border-radius: 2px; background: var(--td-line, var(--line)); overflow: hidden; }
+.td-track > span { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 1s linear; }
+
+.td-task, .td-habit { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 4px 6px !important; margin: 0 -6px; box-sizing: content-box; border-radius: 9px; }
+.td-task:hover, .td-habit:hover { background: var(--td-hover, var(--surface-raised)); }
+.td-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-box { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--td-ring, var(--line-strong)); color: transparent; }
+.td-task[data-priority='high'] .td-box { box-shadow: inset 0 0 0 2px var(--stop); }
+.td-task:hover .td-box { color: var(--td-soft, var(--text-2)); }
+.td-task[aria-checked='true'] { color: var(--td-soft, var(--text-2)); }
+.td-task[aria-checked='true'] .td-title { text-decoration: line-through; text-decoration-color: var(--td-ring, var(--line-strong)); }
+.td-task[aria-checked='true'] .td-box { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.td-due { flex: none; font-size: var(--fs-sm); color: var(--td-soft, var(--text-2)); font-variant-numeric: tabular-nums; }
+.td-due.late { color: var(--td-late, var(--warning)); }
+
+.td-week { display: flex; gap: 4px; }
+.td-week i { width: 7px; height: 7px; border-radius: 50%; background: var(--td-ring, var(--line-strong)); opacity: .55; }
+.td-week i[data-on='true'] { background: var(--accent); opacity: 1; }
+.td-week i[data-today='true'][data-on='false'] { background: none; opacity: 1; box-shadow: inset 0 0 0 1.5px var(--td-soft, var(--text-2)); }
+.td-streak { min-width: 2ch; text-align: end; font-size: var(--fs-sm); color: var(--td-soft, var(--text-2)); font-variant-numeric: tabular-nums; }
+.td-more, .td-empty { margin: 0; color: var(--td-soft, var(--text-2)); font-size: var(--fs-sm); }
+:root[data-motion='reduced'] .td-track > span { transition: none; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion='full']) .td-track > span { transition: none; } }

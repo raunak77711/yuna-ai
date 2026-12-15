@@ -496,7 +496,7 @@ function App() {
 					return;
 				}
 				setPalette(!taskRef.current || ['completed', 'cancelled', 'failed'].includes(taskRef.current.status)); // the voice stage
-				setExpanded(true);
+				setExpanded(source !== 'wake'); // called by name, she comes as the small bar only: whatever you are looking at stays in view
 				if (source === 'wake') {
 					// "Hey Yuna, play Pearls by Sade": the command runs once, in the voice session. A bare "Hey Yuna" gets a hello.
 					if (command) setTranscript(command);
@@ -603,6 +603,48 @@ function App() {
 		return () => window.removeEventListener('mousemove', onMove);
 	}, []);
 
+	// Drag the bar anywhere; it stays there. The buttons in it keep working as buttons.
+	useEffect(() => {
+		let bar: Element | null = null;
+		let from = { x: 0, y: 0 };
+		let moving = false;
+		const down = (event: PointerEvent) => {
+			const target = event.target as Element;
+			if (event.button !== 0 || target.closest('button, input, textarea, a')) return;
+			bar = target.closest('.capsule');
+			if (!bar) return;
+			from = { x: event.screenX, y: event.screenY };
+			bar.setPointerCapture(event.pointerId);
+			yuna.capsuleDrag('start');
+		};
+		const move = (event: PointerEvent) => {
+			if (!bar) return;
+			if (!moving && Math.abs(event.screenX - from.x) + Math.abs(event.screenY - from.y) < 5) return;
+			moving = true;
+			document.documentElement.dataset.dragging = '';
+			yuna.capsuleDrag('move');
+		};
+		const up = () => {
+			if (bar && moving) {
+				const { x, y, width, height } = bar.getBoundingClientRect();
+				yuna.capsuleDrag('end', { x, y, width, height });
+			}
+			delete document.documentElement.dataset.dragging;
+			bar = null;
+			moving = false;
+		};
+		window.addEventListener('pointerdown', down);
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', up);
+		return () => {
+			window.removeEventListener('pointerdown', down);
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', up);
+		};
+	}, []);
+
 	// One assistant state for every surface: the home window mirrors exactly this.
 	useEffect(() => {
 		yuna.reportState({ interaction, micOn, busyLabel, caption, transcript, reply, shown });
@@ -680,7 +722,7 @@ function App() {
 
 	if (!shown) return <div aria-live="polite" className="sr-only" id="announcer" />;
 	return (
-		<div className={`stage${leaving ? ' leaving' : ' arising'}`} data-edge={settings?.edge ?? 'bottom'}>
+		<div className={`stage${leaving ? ' leaving' : ' arising'}`} data-edge={settings?.edge ?? 'bottom'} data-align={settings?.capsuleAlign ?? 'center'}>
 			{view.captionsOn && caption && !(expanded && card) && <div className="caption interactive" role="status">{caption}</div>}
 			{expanded && card && <CardView key={card.kind + ((card as any).questionId ?? (card as any).approvalId ?? (card as any).consentId ?? '')} card={card} view={view} actions={actions} />}
 			{/* The voice stage carries its own mic, stop and status: showing the capsule under it too would be redundant. */}

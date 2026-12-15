@@ -327,6 +327,41 @@ class OrganizerSkill:
 		self._save()
 		return {"ok": True, "private": True, "say": f"{task['title']} is back."}
 
+	# ---- by hand, from the widget or the home window: the item is named by its id, never guessed
+
+	async def by_hand(self, op: str, item: str = "", text: str = "") -> dict:
+		if op == "add_task":
+			return await self.add_task(text[:300])
+		if op == "add_habit":
+			return await self.add_habit(text[:60])
+		if op == "end_focus":
+			return await self.end_focus()
+		if op == "focus":
+			return await self.focus()
+		if op == "cancel_timer":
+			return {"ok": self.a.timers.drop(item), "say": ""}
+		task = next((t for t in self.data["tasks"] if t["id"] == item), None)
+		habit = next((h for h in self.data["habits"] if h["id"] == item), None)
+		if op == "done" and task and not task.get("done_at"):
+			self._finish_task(task)
+			self._trim()
+		elif op == "undo" and task and task.get("done_at"):
+			task["done_at"] = None
+		elif op in ("done", "undo") and habit:
+			day = self.clock().date().isoformat()
+			habit["days"] = [d for d in habit["days"] if d != day][-730:] + ([day] if op == "done" else [])
+		elif op == "delete_task" and task:
+			self.data["tasks"].remove(task)
+			self._last_deleted = task
+		elif op == "restore_task" and self._last_deleted:
+			return await self.restore_task()
+		elif op == "remove_habit" and habit:
+			self.data["habits"].remove(habit)
+		else:
+			return {"ok": False, "say": "That isn't in the list any more."}
+		self._save()
+		return {"ok": True, "say": ""}
+
 	# ---- habits
 
 	async def add_habit(self, name: str, routine: str = "") -> dict:

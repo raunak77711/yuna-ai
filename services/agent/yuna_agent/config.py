@@ -71,6 +71,7 @@ class Settings:
 	model_embedding: str = field(default_factory=lambda: _env("YUNA_MODEL_EMBEDDING"))
 	# Graphics memory of this PC in MB, told by the desktop app when it starts the agent; 0 = unknown.
 	vram_mb: int = field(default_factory=lambda: int(_env("YUNA_VRAM_MB", "0") or 0))
+	stt_key: str = field(default_factory=lambda: _env("YUNA_STT_KEY", ""), repr=False)  # made by the app for the two services it starts
 	stt_url: str = field(default_factory=lambda: _env("YUNA_STT_URL", "http://stt:8790"))
 	data_dir: str = field(default_factory=lambda: _env("YUNA_DATA_DIR", "/data"))
 	# Reminders are understood and delivered in this time zone (IANA name).

@@ -4,7 +4,9 @@ import { z } from 'zod';
 
 const hwnd = z.number().int().nonnegative();
 const short = (max = 200) => z.string().max(max);
-const ref = z.string().regex(/^s\d{1,9}\.\d{1,4}$/);
+const ref = z.string().regex(/^[sc]\d{1,9}\.\d{1,4}$/);
+// Source files only: nothing Windows runs when it is double-clicked.
+const CODE_NAME = /^[\w-]{1,50}\.(py|js|jsx|ts|tsx|html|css|java|c|cpp|h|cs|go|rs|php|rb|kt|swift|sql|ps1|sh|json|md|txt)$/i;
 const pixel = z.number().int().min(-32_768).max(32_767);
 
 export const DESKTOP_COMMANDS = {
@@ -20,7 +22,7 @@ export const DESKTOP_COMMANDS = {
 	'volume.mute': z.object({ mute: z.boolean() }),
 	'media.status': z.object({}),
 	'media.control': z.object({ action: z.enum(['play', 'pause', 'next', 'previous', 'toggle']), app: short(80).optional() }),
-	'open.uri': z.object({ uri: z.string().max(2000).regex(/^(https?|spotify|mailto|ms-settings|vscode):/i) }),
+	'open.uri': z.object({ uri: z.string().max(2000).regex(/^(https?|spotify|mailto|ms-settings|vscode|whatsapp|discord):/i) }),
 	'open.path': z.object({ path: short(600).min(3) }),
 	'open.known_folder': z.object({ folder: z.enum(['downloads', 'documents', 'desktop', 'pictures', 'music', 'videos', 'home']) }),
 	'files.find': z.object({ query: short(120).optional(), extensions: z.array(short(10)).max(20).optional(), limit: z.number().int().min(1).max(20).optional(), folders: z.boolean().optional() }),
@@ -64,6 +66,10 @@ export const DESKTOP_COMMANDS = {
 		x: pixel.optional(), y: pixel.optional(), to_x: pixel.optional(), to_y: pixel.optional(),
 		amount: z.number().min(-20).max(20).optional(), ms: z.number().int().min(0).max(1500).optional(),
 	}),
+	// Windows' own Magnifier. With no arguments it only reports how it is set.
+	magnifier: z.object({ on: z.boolean().optional(), level: z.number().int().min(100).max(1600).optional(), view: z.enum(['lens', 'docked', 'full_screen']).optional(), follow: z.enum(['mouse', 'focus', 'both']).optional(), inverted: z.boolean().optional() }),
+	'code.save': z.object({ name: z.string().regex(CODE_NAME), text: z.string().min(1).max(200_000) }), // a new file in Documents\\Yuna Code
+	widget: z.object({ show: z.boolean() }), // the small today window
 	'settings.get': z.object({}),
 	'settings.set': z.object({ key: z.string(), value: z.union([z.string().max(40), z.number(), z.boolean()]) }),
 	'browsers.info': z.object({}),
@@ -134,8 +140,8 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload']);
-const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save']);
+const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget']);
 export function permissionRefusal(
 	cmd: string,
 	allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean; allowCamera?: boolean },

@@ -126,6 +126,25 @@ async def test_focus_puts_chat_apps_away_once_and_ends_by_itself(rig):  # noqa: 
 	assert organizer.today()["focus"] is None and organizer.today()["focus_minutes"] == 25
 
 
+async def test_the_widget_acts_on_one_item_by_its_id_and_can_undo(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	organizer = assistant.organizer
+	await organizer.by_hand("add_task", text="buy milk tomorrow")
+	await organizer.by_hand("add_task", text="buy milk powder")
+	await organizer.by_hand("add_habit", text="Reading")
+	tasks, habit = organizer.today()["tasks"], organizer.today()["habits"][0]
+	milk = next(t for t in tasks if t["title"] == "Buy milk")
+	assert (await organizer.by_hand("done", milk["id"]))["ok"] and [t["title"] for t in organizer.today()["tasks"]] == ["Buy milk powder"]
+	assert (await organizer.by_hand("undo", milk["id"]))["ok"] and len(organizer.today()["tasks"]) == 2
+	await organizer.by_hand("done", habit["id"])
+	assert organizer.today()["habits"][0]["done"] and organizer.today()["habits"][0]["streak"] == 1
+	await organizer.by_hand("undo", habit["id"])
+	assert not organizer.today()["habits"][0]["done"]
+	await assistant.timers.set_timer("5 minutes", "tea")
+	assert (await organizer.by_hand("cancel_timer", assistant.timers.timers[0]["id"]))["ok"] and assistant.timers.timers == []
+	assert not (await organizer.by_hand("done", "todo_gone"))["ok"] and not (await organizer.by_hand("format_disk", milk["id"]))["ok"]
+
+
 class Phone:
 	"""A chat app as its window reads: a search box, people, and the open chat's message box."""
 

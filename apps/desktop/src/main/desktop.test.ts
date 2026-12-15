@@ -115,3 +115,14 @@ test('settings by voice: only listed ones, only valid values, never the shortcut
 	for (const key of ['hotkey', 'allowDesktop', 'micDeviceId', '__proto__', 'constructor']) assert.equal(voiceSetting(key, true), null);
 	for (const key of Object.keys(VOICE_SETTINGS)) assert.ok(key in defaultSettings, key);
 });
+
+test('chat windows, the magnifier, code files and the widget pass; anything wider does not', () => {
+	const ask = (cmd: string, args: object) => validateDesktopRequest({ request_id: 'dsk_0123456789ab', cmd, args }).ok;
+	assert.ok(ask('ui.act', { ref: 'c12.4', action: 'click' }) && ask('magnifier', {}) && ask('magnifier', { on: true, level: 200, view: 'lens' }) && ask('widget', { show: true }));
+	assert.ok(ask('open.uri', { uri: 'whatsapp://' }) && ask('code.save', { name: 'prime_check.py', text: 'print(1)' }));
+	for (const name of ['../x.py', 'run.bat', 'setup.exe', 'a.lnk', 'C:x.py', 'x.py.cmd', 'x.py:evil', '.py', 'a b.py']) assert.ok(!ask('code.save', { name, text: 'x' }), name);
+	assert.ok(!ask('magnifier', { level: 99_999 }) && !ask('open.uri', { uri: 'file:///C:/x' }));
+	const allow = { allowDesktop: true, allowFiles: false, allowScreen: true };
+	assert.match(permissionRefusal('code.save', allow) ?? '', /File access/);
+	assert.equal(permissionRefusal('widget', { ...allow, allowDesktop: false }), null);
+});

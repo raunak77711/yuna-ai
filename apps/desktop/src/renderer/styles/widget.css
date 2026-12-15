@@ -1,0 +1,16 @@
+/* The today widget's own window: night glass like the capsule, dragged by its top, as tall as what is in it. */
+html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.wd {
+	--td-text: var(--cap-text); --td-soft: #a9a9a3; --td-line: rgba(255, 255, 255, .12); --td-ring: rgba(255, 255, 255, .34); --td-hover: var(--cap-hover); --td-late: #ffc46b;
+	--accent: #f6f1e7; --accent-ink: #111113; --focus: #f6f1e7;
+	margin: 4px; padding: 0 16px 16px; max-height: 612px; box-sizing: border-box; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .2) transparent;
+	background: var(--cap-bg); color: var(--cap-text); border: 1px solid var(--cap-edge); border-radius: 20px; box-shadow: var(--cap-sheen);
+}
+.wd-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 2px; height: 44px; margin-right: -8px; -webkit-app-region: drag; cursor: grab; }
+.wd-top h1 { flex: 1; margin: 0; font: 600 var(--fs-md)/1 var(--font); }
+.wd-top button { -webkit-app-region: no-drag; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--td-soft); cursor: pointer; }
+.wd-top button:hover { background: var(--td-hover); color: var(--cap-text); }
+.wd-top button:focus-visible { outline: 2px solid var(--focus); }
+.wd-top button[aria-pressed='true'] { color: var(--cap-text); }
+.wd-top svg { width: 15px; height: 15px; }

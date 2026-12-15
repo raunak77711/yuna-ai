@@ -31,6 +31,7 @@ import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geo
 import { ensureLocalEnv } from './firstrun';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
 import { MediaWindows } from './mediaWindows';
+import { cornerAt, spotFor, windowAt } from './placement';
 import { checkDocumentPath, checkUploadPath, pathEnv, protectedReason } from './paths';
 import { claudeExtensionVersion, vscodeCandidates } from './vscode';
 import { NativeEngine } from './native';
@@ -42,6 +43,7 @@ const CAPTURE = process.argv.includes('--capture');
 const RENDERER = join(__dirname, '../renderer');
 const PRELOAD = join(__dirname, 'preload.js');
 const CAPSULE_BASE = { width: 460, height: 620 };
+const CAPSULE_PAD = 12; // the empty border in the capsule's window (.stage padding)
 const CAPSULE_ZOOM: Record<Settings['capsuleSize'], number> = { compact: 0.9, regular: 1, large: 1.15 };
 const capsuleZoom = () => CAPSULE_ZOOM[settings.capsuleSize] ?? 1;
 const capsuleSize = () => ({ width: Math.round(CAPSULE_BASE.width * capsuleZoom()), height: Math.round(CAPSULE_BASE.height * capsuleZoom()) });
@@ -140,6 +142,7 @@ function saveSettings(): void {
 
 let capsule: BrowserWindow | null = null;
 let homeWindow: BrowserWindow | null = null; // the unified home: overview, live control and settings in one window
+let widget: BrowserWindow | null = null; // the today card; exists only while it is shown
 let orb: BrowserWindow | null = null; // the tiny floating logo: Yuna at rest
 let orbSuppressed = false; // "hide" / "invisible": nothing on screen until she's called again
 const pendingCards = new Set<string>(); // confirmation and cloud-consent cards waiting on the owner
@@ -174,7 +177,7 @@ const secureWebPreferences = {
 let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
 
 function broadcast(channel: string, payload: unknown): void {
-	for (const window of [capsule, homeWindow, ...overlays.values()]) {
+	for (const window of [capsule, homeWindow, widget, ...overlays.values()]) {
 		if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
 	}
 }
@@ -193,8 +196,15 @@ function activeDisplay(): Display {
 
 function positionCapsule(display: Display = activeDisplay()): void {
 	if (!capsule) return;
-	const area = display.workArea;
 	const { width, height } = capsuleSize();
+	const { capsuleX, capsuleY } = settings;
+	if (capsuleX !== null && capsuleY !== null) {
+		// The owner put it somewhere: it comes back there, whatever screen the mouse is on.
+		const home = screen.getDisplayNearestPoint({ x: capsuleX, y: capsuleY }).workArea;
+		capsule.setBounds(windowAt({ ...settings, capsuleX, capsuleY }, { width, height }, home, CAPSULE_PAD * capsuleZoom()));
+		return;
+	}
+	const area = display.workArea;
 	const margin = 12;
 	const positions = {
 		bottom: { x: area.x + Math.round((area.width - width) / 2), y: area.y + area.height - height - margin },
@@ -203,6 +213,25 @@ function positionCapsule(display: Display = activeDisplay()): void {
 		right: { x: area.x + area.width - width - margin, y: area.y + Math.round((area.height - height) / 2) },
 	};
 	capsule.setBounds({ ...positions[settings.edge], width, height });
+}
+
+// Dragging: the window follows the mouse; letting go remembers where the bar is.
+let capsuleGrab: { dx: number; dy: number } | null = null;
+function dragCapsule(phase: unknown, bar: unknown): void {
+	if (!capsule) return;
+	const cursor = screen.getCursorScreenPoint();
+	const { x, y } = capsule.getBounds();
+	if (phase === 'start') capsuleGrab = { dx: cursor.x - x, dy: cursor.y - y };
+	else if (!capsuleGrab) return;
+	else if (phase === 'move') capsule.setBounds({ x: cursor.x - capsuleGrab.dx, y: cursor.y - capsuleGrab.dy, ...capsuleSize() });
+	else if (phase === 'end') {
+		capsuleGrab = null;
+		const b = bar as Partial<Record<'x' | 'y' | 'width' | 'height', unknown>> | null;
+		if (![b?.x, b?.y, b?.width, b?.height].every((n) => typeof n === 'number' && Number.isFinite(n))) return;
+		const zoom = capsuleZoom();
+		const box = { x: x + Number(b!.x) * zoom, y: y + Number(b!.y) * zoom, width: Number(b!.width) * zoom, height: Number(b!.height) * zoom };
+		updateSettings(spotFor(box, screen.getDisplayNearestPoint(cursor).workArea));
+	}
 }
 
 function createCapsule(): void {
@@ -239,6 +268,74 @@ function createCapsule(): void {
 		}
 	});
 	positionCapsule();
+}
+
+// ---------------------------------------------------------------- the today widget
+
+const WIDGET_WIDTH = 296;
+let widgetHeight = 220;
+let today: unknown = null; // the agent's latest timers, focus, tasks and habits
+
+function placeWidget(): void {
+	if (!widget || widget.isDestroyed()) return;
+	const size = { width: WIDGET_WIDTH, height: widgetHeight };
+	const { widgetX, widgetY } = settings;
+	const saved = widgetX !== null && widgetY !== null;
+	const area = (saved ? screen.getDisplayNearestPoint({ x: widgetX, y: widgetY }) : screen.getPrimaryDisplay()).workArea;
+	widget.setBounds({ ...cornerAt(saved ? widgetX : area.x + area.width - WIDGET_WIDTH - 16, saved ? widgetY : area.y + 16, size, area), ...size });
+}
+
+/** Shown without taking the keyboard. Hiding closes the window, so a hidden widget costs nothing. */
+function showWidget(show: boolean): void {
+	if (settings.widgetShown !== show) updateSettings({ widgetShown: show });
+	if (!show) {
+		widget?.destroy();
+		widget = null;
+		return;
+	}
+	if (widget && !widget.isDestroyed()) return;
+	widget = new BrowserWindow({
+		width: WIDGET_WIDTH,
+		height: widgetHeight,
+		show: false,
+		frame: false,
+		transparent: true,
+		backgroundColor: '#00000000',
+		resizable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		skipTaskbar: true,
+		hasShadow: false,
+		alwaysOnTop: settings.widgetOnTop,
+		title: 'Yuna today',
+		webPreferences: { ...secureWebPreferences, backgroundThrottling: true },
+	});
+	widget.setContentProtection(settings.hideFromCapture);
+	widget.loadFile(join(RENDERER, 'widget.html'));
+	widget.on('moved', () => {
+		if (!widget || widget.isDestroyed()) return;
+		const [x, y] = widget.getPosition();
+		updateSettings({ widgetX: x, widgetY: y });
+	});
+	widget.on('closed', () => (widget = null));
+	placeWidget();
+}
+
+function registerWidgetIpc(): void {
+	const fromWidget = (sender: Electron.WebContents) => !!widget && !widget.isDestroyed() && widget.webContents.id === sender.id;
+	ipcMain.on('yuna:widget:size', (event, height: unknown) => {
+		if (!fromWidget(event.sender) || typeof height !== 'number' || !Number.isFinite(height)) return;
+		widgetHeight = Math.round(Math.min(Math.max(height, 80), 620));
+		placeWidget();
+		if (!widget!.isVisible()) widget!.showInactive();
+	});
+	ipcMain.on('yuna:widget:close', (event) => fromWidget(event.sender) && showWidget(false));
+	ipcMain.on('yuna:widget:pin', (event, on: unknown) => fromWidget(event.sender) && updateSettings({ widgetOnTop: on === true }));
+	ipcMain.handle('yuna:today', async (event) => {
+		if (!fromOurWindow(event.sender)) return null;
+		return (today = (await agent?.request('/v1/today', 'GET').catch(() => null)) ?? today);
+	});
 }
 
 // ---------------------------------------------------------------- the tiny floating logo
@@ -483,6 +580,7 @@ function handleHighlight(payload: Record<string, unknown>): void {
 function rebuildOverlays(): void {
 	for (const window of overlays.values()) if (!window.isDestroyed()) window.destroy();
 	overlays.clear();
+	placeWidget();
 	positionCapsule(capsule?.isVisible() ? screen.getDisplayMatching(capsule.getBounds()) : undefined);
 }
 
@@ -495,6 +593,7 @@ function onAgentEvent(event: AgentEvent): void {
 	switch (event.event_type) {
 		case 'hello':
 		case 'ai_status': {
+			if (event.event_type === 'hello') widget?.webContents.send('yuna:today:refresh');
 			// status.mode says who carries the voice conversation: Gemini Live only when the owner switched the voice job
 			// to Gemini (Hybrid); otherwise local Whisper and Windows voices.
 			const ai = (event.event_type === 'hello' ? payload.ai : payload) as { roles?: { voice?: { provider?: string } } } | undefined;
@@ -525,6 +624,10 @@ function onAgentEvent(event: AgentEvent): void {
 			return; // shell-internal: renderers never see Windows requests
 		case 'ui':
 			handleUiAction(payload);
+			return;
+		case 'today':
+			today = payload;
+			for (const window of [widget, homeWindow]) if (window && !window.isDestroyed()) window.webContents.send('yuna:today', payload);
 			return;
 	}
 	if (event.event_type === 'task_updated') lastTask = payload.task ?? null;
@@ -637,6 +740,13 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			break;
 		case 'files.check_upload':
 			reply = checkUpload(String(request.args.path));
+			break;
+		case 'code.save':
+			reply = saveCode(String(request.args.name), String(request.args.text));
+			break;
+		case 'widget':
+			showWidget(request.args.show === true);
+			reply = { ok: true, result: { shown: !!widget } };
 			break;
 		case 'settings.get':
 			reply = { ok: true, result: { settings: Object.fromEntries(Object.keys(VOICE_SETTINGS).map((key) => [key, settings[key as keyof Settings]])) } };
@@ -796,6 +906,27 @@ async function savePicture(kind: string, base64: string): Promise<WinHostReply> 
 	} catch {
 		return { ok: false, error: "I couldn't save the picture." };
 	}
+}
+
+// Code Yuna wrote: always a new file in one folder, never over an existing one, and never run.
+function saveCode(name: string, text: string): WinHostReply {
+	try {
+		const folder = join(app.getPath('documents'), 'Yuna Code');
+		mkdirSync(folder, { recursive: true });
+		const dot = name.lastIndexOf('.');
+		for (let n = 1; n < 1000; n++) {
+			const file = n === 1 ? name : `${name.slice(0, dot)}-${n}${name.slice(dot)}`;
+			try {
+				writeFileSync(join(folder, file), text, { flag: 'wx' });
+				return { ok: true, result: { name: file, path: join(folder, file) } };
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			}
+		}
+	} catch {
+		/* said below */
+	}
+	return { ok: false, error: "I couldn't save that in Documents." };
 }
 
 // Before a file is attached to a website: it exists, it's the owner's own, and it isn't a key or password store.
@@ -1029,6 +1160,7 @@ function updateTray(): void {
 				checked: settings.invisible,
 				click: (item) => updateSettings({ invisible: item.checked }),
 			},
+			{ label: 'Today widget', type: 'checkbox', checked: settings.widgetShown, click: (item) => showWidget(item.checked) },
 			{ type: 'separator' },
 			{ label: 'Open the Yuna browser', click: () => void showManagedBrowser() },
 			{ label: 'Settings…', click: () => openHome('general') },
@@ -1135,11 +1267,15 @@ function logTail(lines = 120): string[] {
 function updateSettings(patch: Partial<Settings>): Settings {
 	const hotkeyChanged = patch.hotkey !== undefined && patch.hotkey !== settings.hotkey;
 	settings = { ...settings, ...patch };
-	saveSettings();
 	if (hotkeyChanged) registerHotkey();
+	if (patch.edge && patch.capsuleX === undefined) settings = { ...settings, capsuleX: null, capsuleY: null, capsuleAlign: 'center' }; // an edge chosen by name replaces a dragged spot
 	if (patch.edge || patch.capsuleSize) {
 		capsule?.webContents.setZoomFactor(capsuleZoom());
 		positionCapsule();
+	}
+	if (widget && !widget.isDestroyed()) {
+		if (patch.widgetOnTop !== undefined) widget.setAlwaysOnTop(settings.widgetOnTop);
+		if (patch.hideFromCapture !== undefined) widget.setContentProtection(settings.hideFromCapture);
 	}
 	if (patch.launchAtLogin !== undefined) applyLoginItem();
 	if (patch.theme) {
@@ -1159,6 +1295,7 @@ function updateSettings(patch: Partial<Settings>): Settings {
 	if (patch.allowCamera === false) media?.close('camera'); // switching it off ends it at once
 	if (patch.allowScreen === false) media?.close('share');
 	if (patch.hideFromCapture !== undefined && orb && !orb.isDestroyed()) orb.setContentProtection(settings.hideFromCapture);
+	saveSettings();
 	broadcast('yuna:settings', settings);
 	updateTray();
 	refreshOrb();
@@ -1180,13 +1317,16 @@ const AGENT_ROUTES: Array<[string, RegExp]> = [
 	['PUT', /^\/v1\/ai\/config$/],
 	['POST', /^\/v1\/ai\/models\/unload$/],
 	['DELETE', /^\/v1\/ai\/models\/[A-Za-z0-9][A-Za-z0-9._:\/-]{0,120}$/],
+	['GET', /^\/v1\/(options|today)$/],
+	['PUT', /^\/v1\/options$/],
+	['POST', /^\/v1\/organizer$/],
 	['GET', /^\/v1\/sites$/],
 	['DELETE', /^\/v1\/sites\/[a-z0-9.-]{1,200}$/],
 	['PUT', /^\/v1\/sites\/[a-z0-9.-]{1,200}\/block$/],
 ];
 
 function fromOurWindow(sender: Electron.WebContents): boolean {
-	return [capsule, homeWindow, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
+	return [capsule, homeWindow, widget, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
 }
 
 function fromHome(sender: Electron.WebContents): boolean {
@@ -1234,6 +1374,9 @@ function registerIpc(): void {
 	ipcMain.handle('yuna:status', () => status);
 	ipcMain.on('yuna:capsule:interactive', (event, interactive: unknown) => {
 		if (capsule && event.sender.id === capsule.webContents.id) capsule.setIgnoreMouseEvents(!interactive, { forward: true });
+	});
+	ipcMain.on('yuna:capsule:drag', (event, phase: unknown, bar: unknown) => {
+		if (capsule && event.sender.id === capsule.webContents.id) dragCapsule(phase, bar);
 	});
 	ipcMain.on('yuna:capsule:hide', (event) => {
 		if (capsule && event.sender.id === capsule.webContents.id) capsule.hide();
@@ -1309,6 +1452,9 @@ function registerIpc(): void {
 	});
 	ipcMain.handle('yuna:agent', async (event, method: unknown, path: unknown, body: unknown) => {
 		if (!fromOurWindow(event.sender) || typeof method !== 'string' || typeof path !== 'string') return { error: 'refused' };
+		const small = !!widget && !widget.isDestroyed() && widget.webContents.id === event.sender.id;
+		if (small && path !== '/v1/organizer') return { error: 'refused' }; // the widget ticks things off; that is all it may do
+		if (path === '/v1/options' && method === 'PUT' && !fromHome(event.sender)) return { error: 'refused' }; // how much to ask is chosen in the home window
 		if (!AGENT_ROUTES.some(([m, pattern]) => m === method && pattern.test(path))) return { error: 'refused' };
 		try {
 			return await agent?.request(path, method, body);
@@ -1578,6 +1724,8 @@ app.whenReady().then(async () => {
 	createCapsule();
 	createOrb();
 	registerOrbIpc();
+	registerWidgetIpc();
+	if (settings.widgetShown) showWidget(true);
 	capsule?.on('show', updateTray);
 	capsule?.on('hide', updateTray);
 	startWinHost();

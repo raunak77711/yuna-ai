@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import io
 import logging
 import os
@@ -93,6 +94,23 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Yuna STT", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
+KEY = os.environ.get("YUNA_STT_KEY", "")  # shared with the agent by the app that starts both; empty inside the compose network
+MAX_BYTES = 8_000_000  # what the desktop app may send; about four minutes
+MAX_SECONDS = 240
+
+
+async def _guarded_body(request: Request) -> bytes:
+	"""Only Yuna's agent may use this: web pages (which always send Origin) and other programs are turned away."""
+	if "origin" in request.headers or not hmac.compare_digest(request.headers.get("x-yuna-key", "").encode(), KEY.encode()):
+		raise HTTPException(403, "not for you")
+	body = bytearray()
+	async for part in request.stream():
+		body += part
+		if len(body) > MAX_BYTES:
+			raise HTTPException(413, "too long")
+	return bytes(body)
+
+
 @app.get("/health")
 def health():
 	command, wake = SLOTS["command"], SLOTS["wake"]
@@ -113,6 +131,8 @@ def _pcm_from_wav(data: bytes) -> np.ndarray:
 		if reader.getsampwidth() != 2:
 			raise ValueError("expected 16-bit PCM WAV")
 		rate, channels = reader.getframerate(), reader.getnchannels()
+		if not 8000 <= rate <= 48000 or channels > 2 or reader.getnframes() / rate > MAX_SECONDS:
+			raise ValueError("unexpected sample rate, channels or length")
 		samples = np.frombuffer(reader.readframes(reader.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
 	if channels > 1:
 		samples = samples.reshape(-1, channels).mean(axis=1)
@@ -168,7 +188,7 @@ async def transcribe(request: Request, prompt: str = "", role: str = "command"):
 	slot = SLOTS.get(role)
 	if slot is None:
 		raise HTTPException(400, "role must be command or wake")
-	data = await request.body()
+	data = await _guarded_body(request)
 	try:
 		audio = _pcm_from_wav(data)
 	except (wave.Error, ValueError, EOFError) as error:

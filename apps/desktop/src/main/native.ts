@@ -1,5 +1,6 @@
 // Runs Yuna's agent and speech recognition as two ordinary background processes: no Docker, no virtual machine. They live
 // in their own Python environment under %LOCALAPPDATA%\Yuna, which the owner sets up once. Both listen on this PC only.
+import { createHmac } from 'node:crypto';
 import type { Child, RunResult, SupervisorDeps } from './supervisor';
 
 export interface NativeOptions {
@@ -78,8 +79,7 @@ export class NativeEngine {
 		let problem = this.deps.exists(this.python) ? '' : await run(uv, ['venv', '--python', '3.12', runtime], 'Python');
 		if (problem) return problem;
 		say('Downloading what the agent needs (step 2 of 3)…');
-		const part = (name: string, file: string) => `${stackRoot}\\services\\${name}\\requirements.${file}`;
-		problem = await run(uv, ['pip', 'install', '--python', this.python, '-r', part('agent', 'in'), '-r', part('stt', 'in'), '-c', part('agent', 'lock')], 'packages');
+		problem = await run(uv, ['pip', 'install', '--python', this.python, '--require-hashes', '-r', `${stackRoot}\\services\\native.lock`], 'packages');
 		problem ||= await run(uv, ['pip', 'install', '--python', this.python, '--no-deps', BROWSER_USE], 'packages');
 		if (problem) return problem;
 		say('Downloading speech recognition, about 600 MB (step 3 of 3)…');
@@ -121,14 +121,17 @@ export class NativeEngine {
 			if (await this.answers(AGENT_HEALTH)) return 'another program is using the port Yuna’s agent needs (8765).';
 		}
 		const values = this.options.env();
+		// Speech recognition answers only the agent. Derived, so a restarted Yuna still fits services that kept running.
+		const key = createHmac('sha256', values.YUNA_LOCAL_TOKEN || 'yuna').update('speech').digest('hex');
 		if (!(await this.answers(STT_HEALTH))) {
 			const speech = Object.fromEntries(Object.entries(values).filter(([key, value]) => key.startsWith('WHISPER_') && value));
-			this.launch('stt', 'app:app', '8790', { ...speech, WHISPER_MODELS_DIR: `${this.options.home}\\models`, HF_HUB_OFFLINE: '1' });
+			this.launch('stt', 'app:app', '8790', { ...speech, WHISPER_MODELS_DIR: `${this.options.home}\\models`, HF_HUB_OFFLINE: '1', YUNA_STT_KEY: key });
 		}
 		if (!(await this.answers(AGENT_HEALTH))) {
 			this.launch('agent', 'yuna_agent.app:app', '8765', {
 				...values,
 				YUNA_ENGINE: 'native',
+				YUNA_STT_KEY: key,
 				YUNA_DATA_DIR: this.options.dataDir,
 				YUNA_STT_URL: 'http://127.0.0.1:8790',
 				YUNA_BROWSER_CDP_HOST: '127.0.0.1',

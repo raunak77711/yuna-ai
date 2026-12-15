@@ -60,6 +60,7 @@ test('without Docker: starts the agent and speech as background processes and is
 	assert.match(agent.line, /yuna_agent\.app:app .*127\.0\.0\.1 --port 8765/);
 	assert.equal(agent.env.YUNA_VRAM_MB, '2048');
 	assert.equal(stt.env.GEMINI_API_KEY, undefined); // speech recognition never gets the keys
+	assert.ok(stt.env.YUNA_STT_KEY && stt.env.YUNA_STT_KEY === agent.env.YUNA_STT_KEY && !stt.line.includes(stt.env.YUNA_STT_KEY)); // it answers only the agent
 	assert.ok(!agent.line.includes('secret'));
 	await supervisor.stop();
 	assert.equal(log.killed, 2);

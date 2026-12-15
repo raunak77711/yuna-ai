@@ -31,7 +31,7 @@ from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
 from .ollama import OllamaProvider, ProviderError
 from .confirm import Confirmations
-from .options import standing_grant
+from .options import PROFILES, standing_grant
 from .permissions import PermissionGate
 from .sites import SiteAccess
 from .reminders import ReminderScheduler
@@ -63,7 +63,7 @@ assistant.confirmations = confirmations
 confirmations.standing = lambda kind: standing_grant(assistant.options.profile(), kind)
 controller.assistant = assistant
 reminder_scheduler = ReminderScheduler(store, bus, desktop, settings.timezone)
-stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20)
+stt_client = httpx.AsyncClient(base_url=settings.stt_url, timeout=20, headers={"x-yuna-key": settings.stt_key})
 started_at = time.time()
 _background: set[asyncio.Task] = set()
 live_session: LiveBridge | None = None  # the shell's current Gemini Live session (one shell at a time)
@@ -308,6 +308,38 @@ async def delete_reminder(reminder_id: str):
 	if not store.delete_reminder(reminder_id):
 		raise HTTPException(404, "no such reminder")
 	return {"ok": True}
+
+
+@app.get("/v1/today")
+async def get_today():
+	"""Timers, focus, tasks and habits: what the widget and the home window show."""
+	return assistant.organizer.today()
+
+
+@app.post("/v1/organizer")
+async def post_organizer(request: Request):
+	body = await request.json()
+	return await assistant.organizer.by_hand(str(body.get("op", "")), str(body.get("id", "")), str(body.get("text", "")))
+
+
+@app.get("/v1/options")
+async def get_options():
+	return {"permission_profile": assistant.options.profile(), "profiles": PROFILES, "music_app": store.setting("music_app") or "youtube"}
+
+
+@app.put("/v1/options")
+async def put_options(request: Request):
+	"""The owner's own choice in Yuna's window (the shell lets only that window reach this)."""
+	body = await request.json()
+	for key, allowed in (("permission_profile", PROFILES), ("music_app", ("youtube", "spotify"))):
+		if key in body:
+			if body[key] not in allowed:
+				raise HTTPException(422, f"unknown {key}")
+			if key == "permission_profile":
+				assistant.options.use_profile(body[key])
+			else:
+				store.set_setting(key, body[key])
+	return await get_options()
 
 
 @app.post("/v1/assistant/run")

@@ -13,6 +13,7 @@ const files = [
 	'docker-compose.yml',
 	'.dockerignore',
 	'.env.example',
+	'services/native.lock',
 	'services/agent/Dockerfile',
 	'services/agent/requirements.in',
 	'services/agent/requirements.lock',
