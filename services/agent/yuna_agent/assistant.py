@@ -835,7 +835,7 @@ class Assistant:
 
 	async def remember(self, key: str, value: str) -> dict:
 		self.store.set_preference(key, value)
-		return {"ok": True, "say": f"I'll remember that. You can see or delete it in Settings, Memory."}
+		return {"ok": True, "say": "I'll remember that. You can see or delete it in Settings, Memory."}
 
 	async def forget(self, key: str) -> dict:
 		self.store.delete_preference(key)

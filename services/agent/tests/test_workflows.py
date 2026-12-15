@@ -2,7 +2,7 @@
 
 from test_windows import rig, said, until  # noqa: F401 - rig is a fixture
 
-from yuna_agent import intents, workflows
+from yuna_agent import intents
 from yuna_agent.workflows import Journal, build, fill
 
 OK = {"ok": True, "say": "Done."}

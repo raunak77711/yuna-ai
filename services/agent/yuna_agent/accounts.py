@@ -64,7 +64,7 @@ class AccountSkill:
 		if self.a.confirmations is None or not await self.a.confirmations.ask("forget_account", f"Forget the saved sign-in for {chosen['site']}?", [("Account", chosen["account"])]):
 			return {"ok": False, "say": "Okay, I kept it.", "refused": True}
 		await self.a.desktop.call("accounts.forget", site=chosen["site"], account=chosen["account"])
-		return {"ok": True, "say": f"Forgotten. Windows no longer holds that password for me."}
+		return {"ok": True, "say": "Forgotten. Windows no longer holds that password for me."}
 
 	async def name_account(self, nickname: str, account: str = "", site: str = "") -> dict:
 		where = await self._site(site)

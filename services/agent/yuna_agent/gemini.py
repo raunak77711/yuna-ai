@@ -560,7 +560,6 @@ class LiveBridge:
 
 	async def _dispatch(self, name: str, args: dict) -> str:
 		controller = self.controller
-		task = controller.task
 		if self.assistant is not None and name in self.assistant.tools:
 			tool = self.assistant.tools[name]
 			# Slow tools announce their verified outcome later (relayed to this session); fast ones answer now.

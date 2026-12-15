@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
 
 import pytest
 
@@ -13,7 +12,7 @@ from fakes import FakeBrowser, checkbox, select, text
 from yuna_agent import intents
 from yuna_agent.config import Settings
 from yuna_agent.contracts import Action, ActionKind, ClientCommand, EventType, FieldKind, ObservedField, Task, TaskStatus
-from yuna_agent.controller import Controller, build_workflow, leaks_values
+from yuna_agent.controller import Controller, leaks_values
 from yuna_agent.events import EventBus
 from yuna_agent.matcher import express_value, place_field
 from yuna_agent.permissions import PermissionGate

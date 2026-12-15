@@ -12,11 +12,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from urllib.parse import quote, urlencode
 
 from .browser.cdp import CDPError
 from .browser.pages import host
-from .contracts import Action, ActionKind, ApprovalRequest, now_ms
+from .contracts import ActionKind, ApprovalRequest, now_ms
 from .permissions import origin_of, params_hash
 from .surfaces import is_window
 from .semantics import ORDINAL, RISK_WORDS, RISKY_URL, ordinal, plain, resolve, risk_of
