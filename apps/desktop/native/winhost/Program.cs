@@ -1161,23 +1161,58 @@ static class Ui
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
 	static readonly HashSet<IntPtr> Enabled = [];
 
+	[ComImport, Guid("6d5140c1-7436-11ce-8034-00aa006009fa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+	interface IServiceProvider { [PreserveSig] int QueryService(ref Guid service, ref Guid riid, out IntPtr obj); }
+	static readonly Guid IAccessibleId = new("618736E0-3C3D-11CF-810C-00AA00389B71");
+	static readonly Guid IAccessible2Id = new("E89F726E-C4F4-4c19-BB19-B647D7FA8478");
+
 	// Chromium-based apps (Spotify, Teams, VS Code, WhatsApp) build their web accessibility tree only when an assistive
-	// client asks for the render widget's MSAA object. Without this, UI Automation sees an empty "Document".
+	// client shows up. Older builds have a render-widget child window whose MSAA object wakes it. Current Chromium and
+	// CEF (Spotify 2026) have no such child: there the signal a screen reader gives is asking the window's IAccessible
+	// for IAccessible2, which turns on the web tree within about 250 ms (measured on Spotify: 0 -> 193 elements).
+	// Without this, UI Automation sees an empty "Document" and nothing in the app can be found or pressed.
 	public static bool EnableWebAccessibility(IntPtr top)
 	{
 		lock (Enabled) if (!Enabled.Add(top)) return false;
+		var iid = IAccessibleId;
+		var chromium = false;
 		EnumChildWindows(top, (child, _) =>
 		{
 			var name = new StringBuilder(128);
 			GetClassName(child, name, name.Capacity);
 			if (name.ToString().StartsWith("Chrome_RenderWidgetHostHWND"))
 			{
-				var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); // IAccessible
+				chromium = true;
 				AccessibleObjectFromWindow(child, 0xFFFFFFFC /* OBJID_CLIENT */, ref iid, out object _);
 			}
 			return true;
 		}, IntPtr.Zero);
+		var topClass = new StringBuilder(128);
+		GetClassName(top, topClass, topClass.Capacity);
+		if (chromium || topClass.ToString().StartsWith("Chrome_WidgetWin")) AnnounceAssistiveClient(top);
 		return true;
+	}
+
+	// On a thread-pool (MTA) thread the cross-process IAccessible proxy doesn't answer for IServiceProvider, so this runs
+	// on its own short-lived STA thread, as a screen reader's UI thread would.
+	static void AnnounceAssistiveClient(IntPtr top)
+	{
+		var thread = new Thread(() => AskForIAccessible2(top)) { IsBackground = true, Name = "assistive client" };
+		thread.SetApartmentState(ApartmentState.STA);
+		thread.Start();
+		thread.Join(2000);
+	}
+
+	static void AskForIAccessible2(IntPtr top)
+	{
+		try
+		{
+			var iid = IAccessibleId;
+			if (AccessibleObjectFromWindow(top, 0xFFFFFFFC /* OBJID_CLIENT */, ref iid, out object accessible) != 0 || accessible is not IServiceProvider provider) return;
+			var ia2 = IAccessible2Id;
+			if (provider.QueryService(ref ia2, ref ia2, out var pointer) == 0 && pointer != IntPtr.Zero) Marshal.Release(pointer);
+		}
+		catch (Exception error) when (error is COMException or InvalidCastException) { } // not Chromium after all: nothing to wake
 	}
 
 	public static async Task<JsonNode?> Find(JsonObject a)
