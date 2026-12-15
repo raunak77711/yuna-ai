@@ -415,7 +415,7 @@ def _reliable(result: dict) -> tuple[bool, str]:
 async def voice_utterance(request: Request):
 	"""Whisper fallback: a finalized utterance (WAV) -> text -> the controller, in one round trip."""
 	started = time.perf_counter()
-	result = await _transcribe(request, "Yuna. Fill the form. Computer Science. Spring intake. Submit.")
+	result = await _transcribe(request, assistant.recognition_prompt())
 	ok, reason = _reliable(result)
 	text = result.get("text", "").strip()
 	if ok:
@@ -443,7 +443,7 @@ async def voice_ptt(request: Request, verbatim: bool = False):
 			transcript = {**second, "model": f"{transcript['model']} -> {second['model']}"}
 	if transcript is None or not transcript.get("text"):
 		# Offline fallback: local Whisper (English model).
-		result = await stt_client.post("/transcribe", content=body, params={"prompt": "Yuna.", "role": "command"}, headers={"content-type": "audio/wav"})
+		result = await stt_client.post("/transcribe", content=body, params={"prompt": assistant.recognition_prompt(), "role": "command"}, headers={"content-type": "audio/wav"})
 		whisper = result.json()
 		ok, reason = _reliable(whisper)
 		if not ok:
@@ -501,7 +501,7 @@ async def voice_wake(request: Request, allow_bare: bool = False, test: bool = Fa
 	if len(rest.split()) >= 2:
 		# "Hey Yuna, fill this form" in one breath. The wake model is too rough to act on: re-read the same audio
 		# with the command model, and act only on what that one heard after the wake phrase.
-		full = await _transcribe(request, "Hey Yuna. Fill the form. Computer Science. Spring intake. Submit.")
+		full = await _transcribe(request, "Hey " + assistant.recognition_prompt())
 		stt_ms += full.get("latency_ms") or 0
 		heard = full.get("text", "").strip()
 		command_match = WAKE.search(heard) or BARE_WAKE.search(heard)

@@ -50,6 +50,7 @@ from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .media import YouTube
 from .nexus import Nexus
+from .vocabulary import recognition_prompt
 
 log = logging.getLogger("yuna.assistant")
 
@@ -342,6 +343,17 @@ class Assistant:
 			"Recent conversation: " + " | ".join(f"{who}: {what[:120]}" for who, what in list(ctx.history)[-6:]),
 		]
 		return "\n".join(parts)
+
+	def recognition_prompt(self) -> str:
+		"""Names Whisper should expect next: the open question's choices, the song, apps on this PC, files just found."""
+		task = getattr(self.controller, "task", None)
+		question = getattr(task, "question", None) if task is not None and task.status in ("needs_input", "needs_approval") else None
+		return recognition_prompt(
+			choices=list(getattr(question, "choices", None) or []),
+			music=str(self.context.last_music.get("title") or ""),
+			apps=[a.get("name", "") for a in self._apps],
+			files=[f.get("name", "") for f in self.context.last_files[:5]],
+		)
 
 	def tool_catalogue(self, about: str = "") -> str:
 		"""Every tool, or only the likely ones for `about` (a small local model answers faster and better from a short list)."""
