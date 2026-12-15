@@ -164,6 +164,8 @@ class Phone:
 		if cmd == "ui.snapshot":
 			e = [{"ref": "search", "role": "edit", "name": "Search or start a new chat", "y": 10}]
 			e += [{"ref": f"p{i}", "role": "row", "name": f"{p} 10:53 PM hey", "y": 60 * (i + 1)} for i, p in enumerate(self.people) if self.search and p.lower().startswith(self.search.lower())]
+			if self.search:
+				e += [{"ref": "h", "role": "row", "name": "Messages", "y": 600}, {"ref": "old", "role": "row", "name": f"{self.search} 11/10/2026 an old message", "y": 640}]
 			e += [{"ref": "box", "role": "edit", "name": f"Type a message to {self.open_chat}", "value": self.box, "y": 900}] + [{"ref": "m", "role": "text", "name": t, "y": 500} for t in self.sent]
 			return {"elements": e + ([{"ref": "send", "role": "button", "name": "Send", "y": 900}] if self.box else [])}
 		if cmd == "ui.act":

@@ -2,7 +2,7 @@
 // line per answer on stdout. Restarted if it exits; requests in flight fail cleanly instead of hanging.
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface WinHostReply {
@@ -12,12 +12,16 @@ export interface WinHostReply {
 }
 
 export function findWinHost(appPath: string, resourcesPath: string): string | null {
+	const shipped = join(resourcesPath, 'winhost', 'yuna-winhost.exe');
+	if (existsSync(shipped)) return shipped;
+	// Development: whichever build is newest, so a stale one left in another folder is never picked up.
 	const candidates = [
-		join(resourcesPath, 'winhost', 'yuna-winhost.exe'),
+		join(appPath, 'build/winhost/yuna-winhost.exe'),
 		join(appPath, 'native/winhost/bin/Release/net10.0-windows10.0.19041.0/yuna-winhost.exe'),
 		join(appPath, 'native/winhost/bin/Debug/net10.0-windows10.0.19041.0/yuna-winhost.exe'),
 	];
-	return candidates.find((file) => existsSync(file)) ?? null;
+	const built = (file: string) => statSync(file.replace(/\.exe$/, '.dll'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+	return candidates.filter((file) => existsSync(file)).sort((a, b) => built(b) - built(a))[0] ?? null;
 }
 
 export class WinHost extends EventEmitter {

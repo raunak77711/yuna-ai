@@ -24,6 +24,9 @@ static class Embedded
 		[50011] = "menu_item", [50019] = "tab", [50024] = "tree_item", [50029] = "row", [50020] = "text", [50006] = "image", [50030] = "document",
 	};
 
+	/// Only the kinds of control that make a row: the app filters before anything crosses between processes.
+	static readonly IUIAutomationCondition Wanted = Client.CreateOrConditionFromArray(Roles.Keys.Select(type => Client.CreatePropertyCondition(Type, type)).ToArray());
+
 	public static bool Suits(IntPtr hwnd) => Native.ClassOf(hwnd) == "WinUIDesktopWin32WindowClass";
 	public static bool Owns(string reference) => reference.StartsWith('c');
 
@@ -41,9 +44,14 @@ static class Embedded
 		var watch = Stopwatch.StartNew();
 		var request = Client.CreateCacheRequest();
 		foreach (var property in new[] { Name, Type, Rect, Enabled, Offscreen, Password, Focused, HasValue, Value, ReadOnly, Localized }) request.AddProperty(property);
-		var all = Client.ElementFromHandle(hwnd).FindAllBuildCache(TreeScope.TreeScope_Descendants, Client.ControlViewCondition, request);
+		var root = Client.ElementFromHandle(hwnd);
+		// The page itself, when there is one: walking the frame around it visits the same page once per layer.
+		var page = root.FindFirst(TreeScope.TreeScope_Descendants, Client.CreatePropertyCondition(Type, 50030));
+		var found = watch.ElapsedMilliseconds;
+		var all = (page ?? root).FindAllBuildCache(TreeScope.TreeScope_Subtree, Wanted, request);
 		var items = new List<Item>();
 		var rows = new JsonArray();
+		var seen = new HashSet<(string, string, int, int, int, int)>(); // these apps list the same page several times over
 		var id = $"c{Interlocked.Increment(ref counter)}";
 		string title = "", last = "";
 		var truncated = false;
@@ -57,6 +65,7 @@ static class Embedded
 			var rect = Get<double[]>(e, Rect, []);
 			if (rect.Length < 4 || rect[2] < 1 || rect[3] < 1 || name.Length == 0 && role != "edit" || role == "text" && name == last) continue;
 			last = name;
+			if (!seen.Add((role, name, (int)rect[0], (int)rect[1], (int)rect[2], (int)rect[3]))) continue;
 			var secret = role is "edit" or "combo_box" ? Secret.Is(e, Get(e, Password, false)) : Get(e, Password, false);
 			items.Add(new Item(e, role, name, hwnd, secret));
 			var row = new JsonObject { ["ref"] = $"{id}.{items.Count}", ["role"] = role, ["name"] = name, ["x"] = (int)rect[0], ["y"] = (int)rect[1], ["w"] = (int)rect[2], ["h"] = (int)rect[3] };
@@ -74,7 +83,7 @@ static class Embedded
 			Order.Enqueue(id);
 			while (Order.Count > 6) Snapshots.Remove(Order.Dequeue());
 		}
-		return new JsonObject { ["snapshot"] = id, ["window"] = Windows.Describe(hwnd), ["elements"] = rows, ["truncated"] = truncated, ["ms"] = watch.ElapsedMilliseconds, ["app_title"] = title };
+		return new JsonObject { ["snapshot"] = id, ["window"] = Windows.Describe(hwnd), ["elements"] = rows, ["truncated"] = truncated, ["ms"] = watch.ElapsedMilliseconds, ["found_ms"] = found, ["visited"] = all.Length, ["app_title"] = title };
 	});
 
 	static Item Resolve(string reference)
@@ -104,15 +113,29 @@ static class Embedded
 		Pointer.Click(x, y);
 	}
 
-	static bool HasFocus(Item item) => item.Element.CurrentHasKeyboardFocus != 0;
+	[StructLayout(LayoutKind.Sequential)]
+	struct GuiThread { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, MoveSize, Caret; public int Left, Top, Right, Bottom; }
+	[DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThread info);
 
+	/// The page can call a box focused while Windows still sends the keys to the frame around the page: both must agree.
+	static bool HasFocus(Item item)
+	{
+		if (item.Element.CurrentHasKeyboardFocus == 0) return false;
+		var info = new GuiThread { Size = Marshal.SizeOf<GuiThread>() };
+		return GetGUIThreadInfo(0, ref info) && info.Focus != IntPtr.Zero && Native.ClassOf(info.Focus) is var name && (name.StartsWith("Chrome_") || name.StartsWith("Intermediate D3D"));
+	}
+
+	/// A real click, as a person would: these apps draw the page themselves, and focus given any other way reaches the page
+	/// but not the keyboard.
 	static bool Focus(Item item)
 	{
-		if (!Windows.ForceForeground(item.Window)) return false;
-		try { item.Element.SetFocus(); } catch (COMException) { }
-		Thread.Sleep(80);
-		if (!HasFocus(item)) { Click(item); Thread.Sleep(120); }
-		return HasFocus(item);
+		Click(item);
+		for (var i = 0; i < 10; i++)
+		{
+			Thread.Sleep(50);
+			if (HasFocus(item)) return true;
+		}
+		return false;
 	}
 
 	public static JsonNode Act(JsonObject a) => Try<JsonNode>(() =>

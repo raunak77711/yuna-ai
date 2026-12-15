@@ -44,6 +44,7 @@ function App() {
 	const followUp = useRef<number | null>(null);
 	const hideTimer = useRef<number | null>(null);
 	const hovering = useRef(false);
+	const [mirroring, setMirroring] = useState(false);
 	const mirror = useRef(false); // the home window is open: stream the real levels to it too
 	// Reading aloud: a window of paragraphs from the agent, spoken one by one; the agent saves the position.
 	const reading = useRef<{ docId: string; title: string; paragraphs: string[]; offset: number; index: number; total: number; paused: boolean } | null>(null);
@@ -81,6 +82,7 @@ function App() {
 
 	// ---------- waveform from real amplitude (rAF; nothing animates in silence)
 	useEffect(() => {
+		if (!shown && !mirroring) return; // nothing on screen: no drawing at all (Yuna rests for hours)
 		let frame = 0;
 		let count = 0;
 		let sentQuiet = false;
@@ -102,17 +104,18 @@ function App() {
 		};
 		frame = requestAnimationFrame(tick);
 		return () => cancelAnimationFrame(frame);
-	}, []);
+	}, [shown, mirroring]);
 
 	// ---------- busy threshold
 	useEffect(() => {
+		if (!busy.size) return setBusyLabel(null);
 		const timer = setInterval(() => {
 			const now = performance.now();
 			const longest = [...busy.values()].find((b) => now - b.since > BUSY_THRESHOLD_MS);
-			setBusyLabel(longest ? longest.label : interaction === 'transcribing' ? null : null);
+			setBusyLabel(longest ? longest.label : null);
 		}, 100);
 		return () => clearInterval(timer);
-	}, [busy, interaction]);
+	}, [busy]);
 
 	const show = useCallback(() => {
 		if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -505,7 +508,10 @@ function App() {
 				armFollowUp();
 			}),
 			yuna.on.pttEnd(() => void endPtt()),
-			yuna.on.mirror((on: boolean) => (mirror.current = !!on)),
+			yuna.on.mirror((on: boolean) => {
+				mirror.current = !!on;
+				setMirroring(!!on);
+			}),
 			yuna.on.pttPrepare(() => prepareMic()),
 			yuna.on.dismiss(() => hideNow()),
 			yuna.on.cancel(() => {

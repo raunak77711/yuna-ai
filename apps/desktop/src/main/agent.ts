@@ -65,7 +65,7 @@ export class AgentConnection extends EventEmitter {
 				this.setState('unauthorized', 'The local token was rejected: Yuna and her service use different settings files. See Troubleshooting (docs/troubleshooting.md), then restart.');
 				return;
 			}
-			this.setState('offline', 'Yuna’s service isn’t reachable yet. It starts with Docker; see the startup steps on the home page.');
+			this.setState('offline', 'Yuna’s service isn’t reachable yet. See the startup steps on the home page.');
 			this.scheduleReconnect();
 		});
 		socket.on('error', () => {

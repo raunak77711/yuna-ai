@@ -104,7 +104,11 @@ class MessageSkill:
 
 		def matches(elements: list[dict]) -> list[dict]:
 			rows: list[dict] = []
+			# Below "Messages" the app lists old messages that contain the word, not people.
+			people_end = min((e["y"] for e in elements if e["role"] in ("row", "text") and plain(e["name"]).lower() == "messages"), default=1e9)
 			for e in elements:
+				if e["y"] >= people_end:
+					continue
 				name = plain(e["name"]).lower()
 				if e["role"] in ("row", "list_item", "button", "tree_item") and name.startswith(wanted) and (len(name) == len(wanted) or not name[len(wanted)].isalnum()) and not name.endswith("chat filter"):
 					if all(abs(e["y"] - r["y"]) > 24 for r in rows):  # a row and the button inside it are one person
