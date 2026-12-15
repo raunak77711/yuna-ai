@@ -59,9 +59,9 @@ def rank_tracks(query: str, elements: list[dict]) -> list[tuple[float, dict, str
 	return sorted(ranked, key=lambda r: -r[0])
 
 
-def best_track(query: str, elements: list[dict]) -> tuple[dict, str] | None:
-	"""The listed track that is what was asked for, if there is one."""
-	ranked = rank_tracks(query, elements)
+def best_track(query: str, elements: list[dict], exclude: frozenset[str] = frozenset()) -> tuple[dict, str] | None:
+	"""The listed track that is what was asked for, if there is one. `exclude` holds labels already tried ("not that one")."""
+	ranked = [r for r in rank_tracks(query, elements) if r[2] not in exclude]
 	return (ranked[0][1], ranked[0][2]) if ranked and ranked[0][0] > 0.3 else None
 
 
@@ -127,7 +127,8 @@ class SpotifySkill:
 		except DesktopError:
 			return []
 
-	async def play(self, query: str) -> dict:
+	async def play(self, query: str, exclude: frozenset[str] = frozenset()) -> dict:
+		"""Play what was asked for. `exclude`: recordings already tried and refused ("not that one")."""
 		async with self.a.busy("Finding it on Spotify"):
 			playlist = PLAYLIST.match(query)
 			window = await self._window()
@@ -149,19 +150,36 @@ class SpotifySkill:
 					await self.a.desktop.call("ui.act", timeout=20, ref=tab["ref"], action="click")
 					filtered, steady = True, ""
 					continue
-				found = best_track(query, elements) if window else None
+				found = best_track(query, elements, exclude) if window else None
 				if found and found[1] == steady:  # the same answer twice: the page has settled
 					choice = found
 					break
 				steady = found[1] if found else ""
 			if choice is None:
-				return {"ok": False, "say": "Spotify isn't installed or didn't open." if window is None else f"Spotify didn't list a clear match for {query}."}
+				if window is None:
+					return {"ok": False, "say": "Spotify isn't installed or didn't open."}
+				return {"ok": False, "say": f"Spotify didn't list another match for {query}." if exclude else f"Spotify didn't list a clear match for {query}."}
 			title, artist = TRACK.match(choice[0]["name"]).group("title", "artist")
 			ambiguous = is_ambiguous(query, elements)
 			started = await self._start(window["hwnd"], choice[0], title, artist, before)
+			started["label"] = choice[1]  # what was pressed, so "not that one" can ask for a different recording
 			if started["ok"] and ambiguous and not split_request(query)[1]:
 				started["say"] += " If you meant another artist, tell me who."
 			return started
+
+	async def skip(self) -> dict:
+		"""The next track in Spotify's own queue, said only when Windows reports a different song playing."""
+		before = await self._session()
+		try:
+			await self.a.desktop.call("media.control", action="next", app="spotify")
+		except DesktopError as error:
+			return {"ok": False, "say": str(error)}
+		for _ in range(14):
+			await asyncio.sleep(0.4)
+			now = await self._session()
+			if now.get("status") == "playing" and now.get("title") and now.get("title") != before.get("title") and not is_ad(now, ""):
+				return self._said(now) | {"say": f"Next up: {now['title']}{' by ' + now['artist'] if now.get('artist') else ''}."}
+		return {"ok": False, "say": "I pressed next, but Spotify hasn't moved to another song."}
 
 	async def _start(self, hwnd: int, row: dict, title: str, artist: str, before: dict) -> dict:
 		"""Press play on a row and see Windows say it's that song. Each way is tried once, in order of exactness: the row's

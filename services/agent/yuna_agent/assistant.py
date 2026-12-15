@@ -614,7 +614,10 @@ class Assistant:
 
 	async def play_music(self, query: str, app: str = "") -> dict:
 		if app == "spotify" or (app != "youtube" and not query.lower().rstrip().endswith("youtube") and self.spotify.preferred()):
-			return await self.spotify.play(query)
+			result = await self.spotify.play(query)
+			# "Not that one" and "next" must stay on Spotify: remember where this played and which recording.
+			self.context.last_music = {"query": query, "title": result.get("title", ""), "choice": {}, "skipped": [], "app": "spotify", "labels": [result["label"]] if result.get("label") else []}
+			return result
 		# Lookarounds, not \b: \b misfires next to Devanagari vowel signs.
 		query = re.sub(r"(?:^|(?<=\s))(?:on youtube|in youtube|youtube\s*(?:मा|ma|maa)|the song|song|गीत|गाना)(?=$|\s|[,.।!?])", "", query, flags=re.I)
 		query = re.sub(r"\s{2,}", " ", query).strip(" ,.।") or query
@@ -654,6 +657,16 @@ class Assistant:
 
 	async def next_song(self, alternative: bool = False) -> dict:
 		last = self.context.last_music
+		if last.get("app") == "spotify" and last.get("query"):
+			if not alternative:
+				return await self.spotify.skip()
+			async with self.busy("Finding another one"):
+				result = await self.spotify.play(last["query"], frozenset(last.get("labels", [])))
+			if result.get("label"):
+				last.setdefault("labels", []).append(result["label"])
+			if result.get("ok"):
+				last["title"] = result.get("title", "")
+			return result
 		if alternative and last.get("query"):
 			skip = {last.get("choice", {}).get("url"), *last.get("skipped", [])} - {None}
 			async with self.busy("Finding another one"):

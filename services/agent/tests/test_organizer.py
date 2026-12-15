@@ -10,7 +10,7 @@ import pytest
 from test_windows import rig, said, until  # noqa: F401 - rig is a fixture
 from yuna_agent.assistant import route_locally
 from yuna_agent.messages import MessageSkill
-from yuna_agent.music import SpotifySkill, best_track
+from yuna_agent.music import TRACK, SpotifySkill, best_track
 from yuna_agent.organizer import parse_task, streak
 from yuna_agent.writing import split_code
 
@@ -368,7 +368,11 @@ class FakeSpotify:
 		if cmd == "ui.snapshot":
 			return {"elements": self.rows}
 		if cmd == "ui.act" and self.starts == "invoke":
-			self.state.update(status="playing", title="Blinding Lights", artist="The Weeknd")
+			row = next((r for r in self.rows if r["ref"] == a.get("ref")), None)
+			title, artist = TRACK.match(row["name"]).group("title", "artist") if row and TRACK.match(row["name"]) else ("Blinding Lights", "The Weeknd")
+			self.state.update(status="playing", title=title, artist=artist)
+		if cmd == "media.control" and a.get("action") == "next":
+			self.state.update(status="playing", title="Save Your Tears", artist="The Weeknd")
 		if cmd == "mouse" and a.get("action") == "click" and self.starts == "pointer":
 			self.state.update(status="playing", title="Blinding Lights", artist="The Weeknd")
 		if cmd == "screen.grab":
@@ -429,3 +433,32 @@ async def test_spotify_says_an_ad_is_first_and_waits_for_the_song(rig):  # noqa:
 	player.call = later
 	result = await skill.play("Blinding Lights by The Weeknd")
 	assert result["ok"] and "Blinding Lights" in result["say"]
+
+
+async def test_not_that_one_stays_on_spotify_and_plays_a_different_recording(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by The Weeknd", "Play Blinding Lights - Live by The Weeknd"))
+	first = await assistant.play_music("Blinding Lights by The Weeknd", "spotify")
+	assert first["ok"] and assistant.context.last_music["app"] == "spotify" and assistant.context.last_music["labels"] == ["Blinding Lights by The Weeknd"]
+	second = await assistant.next_song(alternative=True)
+	assert second["ok"] and "Live" in second["say"]
+	assert [a["ref"] for cmd, a in player.calls if cmd == "ui.act"] == ["r.1", "r.2"]  # a different row, in Spotify, not YouTube
+	third = await assistant.next_song(alternative=True)
+	assert not third["ok"] and "another match" in third["say"]  # nothing else is a match: said, not guessed
+
+
+async def test_next_on_spotify_says_the_new_song_only_when_windows_reports_it(rig):  # noqa: F811
+	_, assistant, _, _ = rig
+	player = assistant.desktop = FakeSpotify(_rows("Play Blinding Lights by The Weeknd"))
+	await assistant.play_music("Blinding Lights by The Weeknd", "spotify")
+	result = await assistant.next_song()
+	assert result["ok"] and result["say"] == "Next up: Save Your Tears by The Weeknd."
+	assert ("media.control", {"action": "next", "app": "spotify"}) in player.calls
+	player.call, real = player.call, player.call
+
+	async def stuck(cmd, timeout=0, **a):
+		return {} if cmd == "media.control" else await real(cmd, timeout, **a)
+
+	player.call = stuck
+	player.state.update(title="Save Your Tears")
+	assert "hasn't moved" in (await assistant.next_song())["say"]
