@@ -124,7 +124,8 @@ export function permissionRefusal(
 	// Ending something is never refused: a switch turned off mid-way must not leave a camera or an indicator up.
 	if ((cmd === 'screen.share' && args.state === 'off') || (cmd === 'camera' && args.action === 'close')) return null;
 	if (cmd === 'camera' && allow.allowCamera === false) return 'Camera access is off in Settings → Permissions.';
-	if (SCREEN_COMMANDS.has(cmd) && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
+	const reads = SCREEN_COMMANDS.has(cmd) || (cmd === 'ui.act' && (args.action === 'read' || args.action === 'options'));
+	if (reads && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';
 	if (cmd === 'screenshot') return null; // taken by the shell itself, not the helper
 	if (FILE_COMMANDS.has(cmd) && !allow.allowFiles) return 'File access is off in Settings → Permissions.';
 	if (!SHELL_COMMANDS.has(cmd) && !allow.allowDesktop) return 'Windows actions are off in Settings → Permissions.';

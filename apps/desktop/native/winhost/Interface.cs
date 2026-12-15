@@ -35,6 +35,13 @@ static class Interface
 	// Containers: listed only when they hold the focus. Their contents are listed themselves.
 	static readonly HashSet<string> Containers = ["pane", "group", "custom", "list", "toolbar", "statusbar", "titlebar", "menubar", "menu", "tree", "table", "datagrid", "thumb", "scrollbar", "separator", "header"];
 
+	// Parts of a page worth knowing about, as browsers name them. They say where a control is, and what is an announcement.
+	static readonly Dictionary<string, string> Places = new(StringComparer.OrdinalIgnoreCase)
+	{
+		["navigation"] = "navigation", ["banner"] = "banner", ["content information"] = "footer", ["complementary"] = "aside", ["dialog"] = "dialog", ["alert dialog"] = "dialog",
+		["alert"] = "alert", ["status"] = "status", ["output"] = "status", ["search"] = "search", ["main"] = "main",
+	};
+
 	static CacheRequest Request()
 	{
 		var request = new CacheRequest { TreeScope = TreeScope.Subtree, TreeFilter = Automation.ControlViewCondition, AutomationElementMode = AutomationElementMode.Full };
@@ -42,7 +49,7 @@ static class Interface
 		{
 			AutomationElement.NameProperty, AutomationElement.ControlTypeProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty,
 			AutomationElement.IsOffscreenProperty, AutomationElement.IsPasswordProperty, AutomationElement.HasKeyboardFocusProperty, AutomationElement.HelpTextProperty,
-			AutomationElement.IsRequiredForFormProperty,
+			AutomationElement.IsRequiredForFormProperty, AutomationElement.LocalizedControlTypeProperty,
 			AutomationElement.IsValuePatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty, AutomationElement.IsSelectionItemPatternAvailableProperty,
 			AutomationElement.IsInvokePatternAvailableProperty, AutomationElement.IsTextPatternAvailableProperty,
 			ValuePattern.ValueProperty, ValuePattern.IsReadOnlyProperty, TogglePattern.ToggleStateProperty, SelectionItemPattern.IsSelectedProperty,
@@ -80,7 +87,7 @@ static class Interface
 		var truncated = false;
 		var id = $"s{Interlocked.Increment(ref counter)}";
 
-		void Walk(AutomationElement element, string group, bool page, int depth)
+		void Walk(AutomationElement element, string group, bool page, int depth, string place, bool heading)
 		{
 			if (depth > 90) return;
 			foreach (AutomationElement child in element.CachedChildren)
@@ -98,6 +105,10 @@ static class Interface
 				var value = hasValue && !password ? Secret.Hide(Prop(child, ValuePattern.ValueProperty, "")) ?? "" : "";
 				name = Secret.Hide(name) ?? "";
 				var inPage = page;
+				var localized = page ? Prop(child, AutomationElement.LocalizedControlTypeProperty, "") : "";
+				var where = Places.TryGetValue(localized, out var named) ? named : type == ControlType.Window ? "dialog" : place;
+				var isHeading = heading || localized.Equals("heading", StringComparison.OrdinalIgnoreCase);
+				var rich = false;
 				if (role == "document" && Regex.IsMatch(value, "^(https?|file):", RegexOptions.IgnoreCase))
 				{
 					if (url.Length == 0) { url = value; pageTitle = name; }
@@ -105,7 +116,7 @@ static class Interface
 				}
 				// A rich editor (contenteditable, Word, Notepad, a multi-line box) is a document or group with a writable value,
 				// or a document outside any web page that only offers text.
-				else if ((role is "document" or "group" or "custom" or "pane") && (hasValue ? !readOnly : role == "document" && !page && Prop(child, AutomationElement.IsTextPatternAvailableProperty, false))) role = "edit";
+				else if ((role is "document" or "group" or "custom" or "pane") && (hasValue ? !readOnly : role == "document" && !page && Prop(child, AutomationElement.IsTextPatternAvailableProperty, false))) { role = "edit"; rich = true; }
 				// A web date or time box is one field made of small month/day/year spinners.
 				var parts = role == "edit" ? DateParts(child.CachedChildren.Cast<AutomationElement>().SelectMany(c => c.CachedChildren.Cast<AutomationElement>().Prepend(c)), cached: true) : [];
 				var rect = Prop(child, AutomationElement.BoundingRectangleProperty, System.Windows.Rect.Empty);
@@ -122,6 +133,10 @@ static class Interface
 					items.Add(new Item(child, role, name, hwnd));
 					var row = new JsonObject { ["ref"] = $"{id}.{items.Count}", ["role"] = role, ["name"] = name, ["x"] = (int)rect.X, ["y"] = (int)rect.Y, ["w"] = (int)rect.Width, ["h"] = (int)rect.Height };
 					if (inPage) row["page"] = true;
+					if (where.Length > 0 && where != "main") row["in"] = where;
+					if (isHeading) row["heading"] = true;
+					if (rich) row["rich"] = true;
+					if (role == "link" && value.StartsWith("http", StringComparison.OrdinalIgnoreCase)) row["url"] = value;
 					if (group.Length > 0 && isField) row["group"] = group;
 					if (focused) row["focused"] = true;
 					if (!Prop(child, AutomationElement.IsEnabledProperty, true)) row["disabled"] = true;
@@ -143,14 +158,14 @@ static class Interface
 				}
 				if (name.Length > 0) lastText = name;
 				if (role is "combo_box" or "slider" or "spinner" || parts.Count > 0) continue; // its options and arrow buttons are parts of it
-				Walk(child, type == ControlType.Group && name.Length > 0 ? name : group, inPage, depth + 1);
+				Walk(child, type == ControlType.Group && name.Length > 0 ? name : group, inPage, depth + 1, where, isHeading);
 			}
 		}
 		for (var attempt = 0; ; attempt++)
 		{
 			var root = await Bounded(() => AutomationElement.FromHandle(hwnd).GetUpdatedCache(Request()), 12);
 			items.Clear(); rows.Clear(); url = pageTitle = lastText = ""; truncated = false;
-			await Bounded(() => { Walk(root, "", false, 0); return 0; }, 10);
+			await Bounded(() => { Walk(root, "", false, 0, "", false); return 0; }, 10);
 			if (!fresh || attempt >= 10 || rows.Any(r => r!["page"] != null)) break;
 			await Task.Delay(200);
 		}
@@ -498,7 +513,12 @@ static class Interface
 		if (!item.Element.Current.IsPassword) throw new UserFacing("That isn't a password box.");
 		var pages = new List<string>();
 		for (var p = TreeWalker.ControlViewWalker.GetParent(item.Element); p != null; p = TreeWalker.ControlViewWalker.GetParent(p))
-			if (p.Current.ControlType == ControlType.Document) pages.Add(Has<ValuePattern>(p, ValuePattern.Pattern, out var value) ? value.Current.Value ?? "" : "");
+			if (p.Current.ControlType == ControlType.Document) 
+			{
+				// Only a real page root states an address; an element inside a page that calls itself a document doesn't count.
+				var root = p.Current.AutomationId == "RootWebArea" || p.Current.FrameworkId == "Gecko";
+				pages.Add(root && Has<ValuePattern>(p, ValuePattern.Pattern, out var value) ? value.Current.Value ?? "" : "");
+			}
 		return (item.Element, pages, item.Window);
 	}
 

@@ -14,7 +14,7 @@ static class Secret
 {
 	static readonly object Gate = new();
 	static readonly HashSet<string> Boxes = [];
-	static readonly HashSet<string> Used = []; // keyed hashes of the passwords filled in; never the passwords
+	static readonly Dictionary<string, int> Used = []; // keyed hashes of the passwords filled in, with their length; never the passwords
 	static readonly byte[] Key = RandomNumberGenerator.GetBytes(32);
 
 	static string Id(AutomationElement e) => string.Join('.', e.GetRuntimeId());
@@ -34,21 +34,33 @@ static class Secret
 	public static void Filled(AutomationElement box, string secret)
 	{
 		Is(box, true);
-		lock (Gate) Used.Add(Hash(secret));
+		if (secret.Length > 0) lock (Gate) Used[Hash(secret)] = secret.Length;
 	}
 
-	/// The text, unless it is a password that was filled in here.
+	/// The text with any password that was filled in here taken out, also from the middle of longer text.
 	public static string? Hide(string? text)
 	{
-		if (string.IsNullOrEmpty(text) || text.Length > 600) return text;
-		lock (Gate) return Used.Count > 0 && Used.Contains(Hash(text.Trim('\r', '\n'))) ? "" : text;
+		if (string.IsNullOrEmpty(text)) return text;
+		lock (Gate)
+		{
+			foreach (var length in Used.Values.Distinct().ToList())
+				for (var i = 0; i + length <= text.Length && i < 20_000; i++)
+					if (Used.ContainsKey(Hash(text.Substring(i, length)))) text = text[..i] + "•••" + text[(i + length)..];
+		}
+		return text;
+	}
+
+	/// Whether the cursor is in a password box right now.
+	public static bool Focused()
+	{
+		try { return AutomationElement.FocusedElement is { } e && Is(e, e.Current.IsPassword); } catch (Exception error) when (error is InvalidOperationException or COMException) { return false; }
 	}
 }
 
 static class Launcher
 {
 	[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
-	static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase) { "SearchHost", "SearchApp", "SearchUI", "StartMenuExperienceHost", "ShellExperienceHost", "WindowsTerminal", "OpenConsole", "conhost", "cmd", "wt", "mintty", "PowerToys.PowerLauncher", "PowerToys.Run", "Microsoft.CmdPal.UI" };
+	static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase) { "SearchHost", "SearchApp", "SearchUI", "StartMenuExperienceHost", "ShellExperienceHost", "WindowsTerminal", "WindowsTerminalPreview", "alacritty", "wezterm-gui", "kitty", "Hyper", "Tabby", "putty", "kitty_portable", "ConEmu", "ConEmu64", "mobaxterm", "rio", "ghostty", "OpenConsole", "conhost", "cmd", "wt", "mintty", "PowerToys.PowerLauncher", "PowerToys.Run", "Microsoft.CmdPal.UI" };
 
 	/// Whether typed text plus Enter in this window could start a program.
 	public static bool Is(IntPtr hwnd)
@@ -62,8 +74,24 @@ static class Launcher
 			|| kind == "#32770" && process.Equals("explorer", StringComparison.OrdinalIgnoreCase); // the Run box
 	}
 
+	/// For Enter and text with a line break: also Explorer's address bar and the terminal inside a code editor.
+	public static void RefuseEnter(IntPtr hwnd)
+	{
+		Refuse(hwnd);
+		try
+		{
+			if (AutomationElement.FocusedElement is not { } e) return;
+			var explorer = Native.Owner(hwnd).process.Equals("explorer", StringComparison.OrdinalIgnoreCase) && e.Current.ControlType == ControlType.Edit;
+			var terminal = e.Current.ClassName.Contains("xterm", StringComparison.OrdinalIgnoreCase) || e.Current.Name.StartsWith("Terminal", StringComparison.OrdinalIgnoreCase);
+			if (explorer || terminal) throw new UserFacing(Why);
+		}
+		catch (Exception error) when (error is InvalidOperationException or COMException) { }
+	}
+
+	const string Why = "That could start a program from typed text, so I leave that step to you. Say open and the app's name, and I'll open it.";
+
 	public static void Refuse(IntPtr hwnd)
 	{
-		if (Is(hwnd)) throw new UserFacing("That could start a program from typed text, so I leave that step to you. Say open and the app's name, and I'll open it.");
+		if (Is(hwnd)) throw new UserFacing(Why);
 	}
 }

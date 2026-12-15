@@ -147,7 +147,7 @@ static class Credentials
 		var host = Site(site);
 		// The outermost document is always real: a web page can fake one inside itself, never around itself. Some browsers
 		// (Vivaldi) are drawn by a page of their own, with unnamed containers between it and the website.
-		var browserUi = pages.Count > 0 && Regex.IsMatch(pages[^1], "^(chrome|chrome-extension|moz-extension|vivaldi|edge|brave|opera):", RegexOptions.IgnoreCase);
+		var browserUi = pages.Count > 0 && pages[^1].StartsWith("chrome-extension://mpognobbkildjkofajifpdfhcoklimli/", StringComparison.Ordinal) && Native.Owner(window).process.Equals("vivaldi", StringComparison.OrdinalIgnoreCase);
 		if (browserUi) pages.RemoveAt(pages.Count - 1);
 		while (browserUi && pages.Count > 0 && pages[^1].Length == 0) pages.RemoveAt(pages.Count - 1);
 		if (pages.Count > 0 ? pages[^1].Length == 0 : browserUi) throw new UserFacing("I can't tell which website that password box is on, so I didn't fill it.");

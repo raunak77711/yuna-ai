@@ -846,7 +846,7 @@ static class Typist
 		if (password) throw new UserFacing("That's a password box, so I won't type there.");
 		if (known && !editable) throw new UserFacing("The cursor isn't in a text box. Tell me which box to type in, or click in it first.");
 		var normalised = text.Replace("\r\n", "\n").Replace('\r', '\n');
-		if (normalised.Contains('\n')) Launcher.Refuse(target); // a line break there runs what was typed
+		if (normalised.Contains('\n')) Launcher.RefuseEnter(target); // a line break there runs what was typed
 		// Complex scripts (Devanagari's combining signs) and long text go in as one paste: some modern text engines
 		// (Windows 11 Notepad) garble fast injected Unicode keys. A paste is also a single Ctrl+Z for the user.
 		if ((normalised.Any(c => c > 0x2FF) || normalised.Length > 300) && Clipboard.CanRestore())
@@ -961,7 +961,7 @@ static class Typist
 		/// The clipboard's text, for "read my clipboard" (the agent asks the owner first). Text only, at most 20,000 characters.
 		public static JsonNode Peek()
 		{
-			var text = ReadText() ?? "";
+			var text = Secret.Hide(ReadText()) ?? "";
 			return new JsonObject { ["text"] = text.Length > 20_000 ? text[..20_000] : text, ["length"] = text.Length };
 		}
 		static readonly uint[] Precious = [2, 8, 15, 17]; // bitmap, DIB, file drop, DIBV5
@@ -1059,7 +1059,7 @@ static class Typist
 			}
 			WriteText(saved);
 			if (string.IsNullOrWhiteSpace(copied)) throw new UserFacing("Nothing is selected.");
-			return new JsonObject { ["text"] = copied, ["method"] = "copy" };
+			return new JsonObject { ["text"] = Secret.Hide(copied), ["method"] = "copy" };
 		}
 	}
 }
@@ -1082,7 +1082,7 @@ static class Keys
 		if (!Allowed.TryGetValue(key, out var vk)) throw new UserFacing("That key isn't allowed.");
 		if (hwnd != 0 && Native.GetForegroundWindow() != new IntPtr(hwnd) && !Windows.ForceForeground(new IntPtr(hwnd)))
 			throw new UserFacing("I couldn't bring that window forward.");
-		if (key == "enter") Launcher.Refuse(Native.GetForegroundWindow());
+		if (key == "enter") Launcher.RefuseEnter(Native.GetForegroundWindow());
 		var extended = vk is 0x25 or 0x26 or 0x27 or 0x28;
 		Native.Send([Native.Key(vk, false, extended), Native.Key(vk, true, extended)]);
 		return new JsonObject { ["pressed"] = key, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
@@ -1106,7 +1106,8 @@ static class Keys
 	{
 		if (!Chords.TryGetValue(name, out var keys)) throw new UserFacing("I don't have a shortcut for that.");
 		if (hwnd != 0 && !Windows.ForceForeground(new IntPtr(hwnd))) throw new UserFacing("I couldn't bring that window forward, so I didn't press anything.");
-		if (name is "enter" or "space" or "paste") Launcher.Refuse(Native.GetForegroundWindow());
+		if (name is "enter" or "space" or "paste") Launcher.RefuseEnter(Native.GetForegroundWindow());
+		if (name is "copy" or "cut" && Secret.Focused()) throw new UserFacing("That's a password box, so I don't copy from it.");
 		static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2E or 0x5B;
 		Native.Send([.. keys.Select(k => Native.Key(k, false, Extended(k))), .. keys.Reverse().Select(k => Native.Key(k, true, Extended(k)))]);
 		return new JsonObject { ["pressed"] = name, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
@@ -1215,17 +1216,18 @@ static class Ui
 			try
 			{
 				var c = element.Current;
-				array.Add(new JsonObject { ["name"] = Windows.Clip(c.Name, 160), ["control_type"] = c.ControlType.ProgrammaticName.Replace("ControlType.", ""), ["enabled"] = c.IsEnabled });
+				array.Add(new JsonObject { ["name"] = Windows.Clip(Secret.Hide(c.Name) ?? "", 160), ["control_type"] = c.ControlType.ProgrammaticName.Replace("ControlType.", ""), ["enabled"] = c.IsEnabled });
 			}
 			catch { }
 		}
 		var response = new JsonObject { ["matches"] = array, ["count"] = results.Count };
 		var setValue = a["set_value"]?.GetValueKind() == JsonValueKind.String ? a.Str("set_value") : null;
+		if (setValue != null || invoke) foreach (var window in windows) Launcher.Refuse(window.hwnd);
 		if (setValue != null)
 		{
 			if (index >= results.Count) throw new UserFacing("I couldn't find that field.");
 			var element = results[index];
-			if (element.Current.IsPassword) throw new UserFacing("That's a password field; I don't type into those.");
+			if (Secret.Is(element, element.Current.IsPassword)) throw new UserFacing("That's a password field; I don't type into those.");
 			element.SetFocus();
 			if (element.TryGetCurrentPattern(ValuePattern.Pattern, out var vp) && !((ValuePattern)vp).Current.IsReadOnly) ((ValuePattern)vp).SetValue(setValue);
 			else throw new UserFacing("That field can't be filled through accessibility.");

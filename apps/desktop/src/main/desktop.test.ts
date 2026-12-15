@@ -85,6 +85,8 @@ test('controls are worked by reference only, and reading a window is screen acce
 	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'ui.act', args: { ref: 's1.1', action: 'run' } }).ok, false);
 	const off = { allowDesktop: true, allowFiles: true, allowScreen: false };
 	assert.match(String(permissionRefusal('ui.snapshot', off)), /Screen access is off/);
+	assert.match(String(permissionRefusal('ui.act', off, { ref: 's1.1', action: 'read' })), /Screen access is off/);
+	assert.equal(permissionRefusal('ui.act', off, { ref: 's1.1', action: 'click' }), null);
 	assert.match(String(permissionRefusal('windows.close', { ...off, allowDesktop: false })), /Windows actions are off/);
 });
 
