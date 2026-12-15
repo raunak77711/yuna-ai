@@ -403,14 +403,19 @@ async def local_voice_status(warm: bool = False):
 @app.post("/v1/voice/speak")
 async def local_voice_speak(request: Request):
 	"""One sentence in Yuna's local voice -> WAV. 503 while it loads, so the shell speaks with the Windows voice meanwhile."""
-	body = await request.json()
-	text = str(body.get("text", ""))[:600]
+	try:
+		body = await request.json()
+		text, voice, speed = body.get("text", ""), body.get("voice", ""), float(body.get("speed", 1.0))
+	except (ValueError, TypeError, AttributeError) as error:  # not JSON, not an object, or a speed that is not a number
+		raise HTTPException(400, "send {text, voice?, speed?} as JSON") from error
+	if not isinstance(text, str) or not isinstance(voice, str):
+		raise HTTPException(400, "text and voice must be strings")
+	text = text[:600]
 	if not text.strip():
 		raise HTTPException(400, "nothing to say")
 	try:
-		speed = max(0.7, min(1.4, float(body.get("speed", 1.0))))
-		reply = await stt_client.post("/tts/speak", json={"text": text, "voice": str(body.get("voice", ""))[:40] or "af_heart", "speed": speed}, timeout=60)
-	except (httpx.HTTPError, ValueError) as error:
+		reply = await stt_client.post("/tts/speak", json={"text": text, "voice": voice[:40] or "af_heart", "speed": max(0.7, min(1.4, speed))}, timeout=60)
+	except httpx.HTTPError as error:
 		raise HTTPException(503, "The local voice isn't running.") from error
 	if reply.status_code != 200:
 		raise HTTPException(503, "The local voice isn't ready.")

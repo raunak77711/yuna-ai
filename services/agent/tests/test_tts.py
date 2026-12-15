@@ -165,3 +165,12 @@ def test_asking_for_the_voice_with_warm_starts_loading_it(monkeypatch):
 	assert client.get("/v1/voice/local?warm=true", headers=AUTH).json()["loading"] is True and seen["path"] == "/tts/warm"
 	client.get("/v1/voice/local", headers=AUTH)
 	assert seen["path"] == "/tts/status"  # looking never loads it
+
+
+def test_speak_refuses_a_malformed_request_with_400_not_a_crash_or_a_false_outage(monkeypatch):
+	import httpx
+	client, seen = _client(monkeypatch, lambda r: httpx.Response(200, content=b"x"))
+	for bad in ({"content": b"not json"}, {"json": ["a list"]}, {"json": {"text": "Hi", "speed": "fast"}}, {"json": {"text": "Hi", "voice": ["x"]}}):
+		reply = client.post("/v1/voice/speak", headers=AUTH, **bad)
+		assert reply.status_code == 400, (bad, reply.status_code)
+	assert "path" not in seen  # none of them reached the speech service
