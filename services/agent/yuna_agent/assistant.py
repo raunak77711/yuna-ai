@@ -604,8 +604,13 @@ class Assistant:
 		if folder:
 			return await self.open_folder(folder)
 		app = await self.find_app(name)
+		bare = " ".join(w for w in wanted.split() if w not in ("my", "the", "that", "this"))
+		if app is None and bare and bare != wanted:
+			app = await self.find_app(bare)  # "my calculator" is the Calculator app
 		if app is None and re.match(r"^[\w-]+(\.[\w-]+)+$", wanted):
 			return await self.open_website(wanted)
+		if app is None and looks_like_a_file_request(wanted):
+			return await self.find_files(**file_request(wanted))  # "open my resume": no such app, so look for the file
 		if app is None:
 			return {"ok": False, "say": f"I couldn't find an app called {name} on this computer."}
 		async with self.busy(f"Opening {app['name']}"):

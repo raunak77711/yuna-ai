@@ -31,9 +31,12 @@ class Launcher:
 	"""Answers apps.launch the way yuna-winhost does, and records what it was asked."""
 
 	def __init__(self, result=None):
-		self.launches, self.result = [], result or {"launched": True, "window": {"title": "Spotify Free"}}
+		self.launches, self.searches, self.result = [], [], result or {"launched": True, "window": {"title": "Spotify Free"}}
 
 	async def call(self, cmd, timeout=12, **args):
+		if cmd == "files.find":
+			self.searches.append(args)
+			return {"files": [{"name": "Resume 2026.pdf", "path": "C:\\Users\\me\\Documents\\Resume 2026.pdf", "modified": "2026-11-02T10:00:00"}]}
 		if cmd == "apps.launch":
 			self.launches.append(args)
 			if isinstance(self.result, Exception):
@@ -124,3 +127,25 @@ async def test_a_folder_name_opens_the_folder_not_an_app(rig):  # noqa: F811
 	assistant.open_folder = folder
 	await assistant.open_app("downloads")
 	assert opened == ["downloads"] and assistant.desktop.launches == []
+
+
+@pytest.mark.parametrize("said, searched", [
+	("my resume", {"query": "resume", "extensions": [], "folders": False}),
+	("the latest pdf", {"query": "", "extensions": ["pdf"], "folders": False}),
+	("that spreadsheet", {"query": "", "extensions": ["xlsx", "xls", "csv", "ods"], "folders": False}),
+	("last download", {"query": "download", "extensions": [], "folders": False}),
+	("my project folder", {"query": "project", "extensions": [], "folders": True}),
+])
+async def test_opening_something_that_is_no_app_but_sounds_like_a_file_looks_for_the_file(rig, said, searched):  # noqa: F811
+	"""Not 'I couldn't find an app called my resume'. Apps are looked for first, so 'my Photos' style names still open."""
+	assistant = ready(rig)
+	result = await assistant.open_app(said)
+	assert result["ok"] and "Say open it" in result["say"]
+	assert assistant.desktop.launches == []
+	assert {k: assistant.desktop.searches[0][k] for k in searched} == searched
+
+
+async def test_a_real_app_said_with_my_in_front_is_still_opened_as_an_app(rig):  # noqa: F811
+	assistant = ready(rig)
+	result = await assistant.open_app("my calculator")
+	assert result["ok"] and assistant.desktop.launches == [{"app_id": "a13", "name": "Calculator"}] and assistant.desktop.searches == []
