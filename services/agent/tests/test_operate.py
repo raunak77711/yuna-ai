@@ -268,6 +268,127 @@ async def test_a_window_that_refuses_the_scroll_is_left_alone():
 	assert not outcome.ok and not desktop.clicks()
 
 
+# ---------------------------------------------------------------------------------------------- the rails
+
+
+class NoOcr(FakeDesktop):
+	async def call(self, cmd, timeout=0, **args):
+		if cmd == "ocr.read":
+			self.calls.append((cmd, args))
+			raise DesktopError("Windows OCR isn't available")
+		return await super().call(cmd, timeout, **args)
+
+
+class CoveredUntilFocusedTwice(FakeDesktop):
+	"""Another window stays on top through the first focus (the one made before looking at all) and goes at the second."""
+
+	focused = 0
+
+	async def call(self, cmd, timeout=0, **args):
+		result = await super().call(cmd, timeout, **args)
+		if cmd == "windows.focus":
+			self.focused += 1
+		if cmd == "screen.grab":
+			result["covered"] = self.focused < 2
+		return result
+
+
+class ClosesWhenClicked(FakeDesktop):
+	async def call(self, cmd, timeout=0, **args):
+		if cmd == "screen.grab" and any(name == "mouse" for name, _ in self.calls):
+			raise DesktopError("That window is gone.")
+		return await super().call(cmd, timeout, **args)
+
+
+class FocusFails(FakeDesktop):
+	async def call(self, cmd, timeout=0, **args):
+		if cmd == "windows.focus":
+			raise DesktopError("Windows wouldn't allow that")
+		return await super().call(cmd, timeout, **args)
+
+
+SIGHTED = {"found": True, "label": "Play", "box_2d": [400, 200, 440, 240], "confidence": 0.9}
+
+
+@pytest.mark.asyncio
+async def test_when_ocr_is_unavailable_the_picture_is_used_instead_of_giving_up():
+	desktop = NoOcr()
+	outcome = await operator(desktop, brain=FakeBrain(SIGHTED)).operate(77, "play", confirm="never")
+	assert outcome.ok and outcome.how == "sight" and "text: not found" in outcome.attempts
+	assert len(desktop.clicks()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_box_that_covers_most_of_the_window_is_not_a_target_and_nothing_is_clicked():
+	desktop = FakeDesktop()
+	brain = FakeBrain({"found": True, "label": "the whole window", "box_2d": [0, 0, 1000, 1000], "confidence": 0.99})
+	outcome = await operator(desktop, brain=brain).operate(77, "the page", confirm="never")
+	assert not outcome.ok and desktop.clicks() == []
+
+
+@pytest.mark.asyncio
+async def test_a_box_outside_the_picture_is_not_a_target_and_nothing_is_clicked():
+	desktop = FakeDesktop()
+	brain = FakeBrain({"found": True, "label": "Play", "box_2d": [1200, 1200, 1300, 1300], "confidence": 0.99})
+	outcome = await operator(desktop, brain=brain).operate(77, "play", confirm="never")
+	assert not outcome.ok and desktop.clicks() == []
+
+
+@pytest.mark.asyncio
+async def test_without_a_vision_model_nothing_is_guessed():
+	class NoVision(FakeBrain):
+		def ready(self, role):
+			return (False, "no Gemini key")
+
+	desktop, brain = FakeDesktop(), NoVision(SIGHTED)
+	outcome = await operator(desktop, brain=brain).operate(77, "play", confirm="never")
+	assert not outcome.ok and brain.asked == [] and desktop.clicks() == []
+	assert "didn't click anything" in outcome.say
+
+
+@pytest.mark.asyncio
+async def test_a_picture_of_a_covered_window_is_not_trusted_it_is_taken_again_once_the_window_is_in_front():
+	desktop = CoveredUntilFocusedTwice()
+	outcome = await operator(desktop, brain=FakeBrain(SIGHTED)).operate(77, "play", confirm="never")
+	assert outcome.ok and outcome.how == "sight"
+	pictures = [args for name, args in desktop.calls if name == "screen.grab" and args.get("picture", True)]
+	assert len(pictures) == 2 and desktop.focused == 2  # the covered one was thrown away, not shown to the model
+
+
+@pytest.mark.asyncio
+async def test_text_that_ocr_places_outside_the_window_is_not_clicked():
+	desktop = FakeDesktop()
+	desktop.lines = [{"text": "Save", "x": 5000, "y": 5000, "w": 80, "h": 20}]  # nowhere near the window at (100, 50) 1600x900
+	outcome = await operator(desktop).operate(77, "save", sight=False)
+	assert not outcome.ok and desktop.clicks() == []
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_closes_after_the_click_counts_as_something_happening():
+	desktop = ClosesWhenClicked()
+	desktop.lines = [{"text": "Close", "x": 300, "y": 200, "w": 80, "h": 20}]
+	outcome = await operator(desktop).operate(77, "close")
+	assert outcome.ok and outcome.changed and len(desktop.clicks()) == 1  # and it was not clicked again
+
+
+@pytest.mark.asyncio
+async def test_failing_to_bring_the_window_forward_does_not_stop_the_attempt():
+	desktop = FocusFails()
+	desktop.lines = [{"text": "Next", "x": 1000, "y": 700, "w": 60, "h": 30}]
+	assert (await operator(desktop).operate(77, "next")).ok
+
+
+@pytest.mark.asyncio
+async def test_hovering_does_not_claim_a_change_and_an_unknown_action_does_nothing():
+	desktop = FakeDesktop()
+	desktop.lines = [{"text": "Track", "x": 300, "y": 200, "w": 100, "h": 20}]
+	hover = await operator(desktop).operate(77, "track", "hover")
+	assert hover.ok and hover.acted and not hover.changed
+	desktop.calls.clear()
+	outcome = await operator(desktop).operate(77, "track", "format_disk")
+	assert not outcome.ok and desktop.calls == []  # not even a look at the window
+
+
 # ---------------------------------------------------------------------------------------------- privacy
 
 
