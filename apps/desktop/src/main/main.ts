@@ -23,6 +23,7 @@ import {
 } from 'electron';
 import { type AgentEvent, type AppInfo, type AssistantState, defaultSettings, type HighlightMessage, idleAssistant, RendererCommand, type Settings, type Status } from '../shared/contracts';
 import { orbLook } from '../shared/orb';
+import { validSettings } from '../shared/settings-check';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
@@ -128,7 +129,7 @@ const settingsFile = () => join(app.getPath('userData'), 'settings.json');
 let settings: Settings = { ...defaultSettings };
 function loadSettings(): void {
 	try {
-		settings = { ...defaultSettings, ...JSON.parse(readFileSync(settingsFile(), 'utf8')) };
+		settings = { ...defaultSettings, ...validSettings(JSON.parse(readFileSync(settingsFile(), 'utf8'))) }; // a hand-edited or damaged file can't put a bad value in
 		if (settings.hotkey === 'Control+Y') settings.hotkey = defaultSettings.hotkey; // Ctrl+Y is retired: it is Redo everywhere
 	} catch {
 		settings = { ...defaultSettings };
@@ -1395,7 +1396,7 @@ function registerIpc(): void {
 	ipcMain.handle('yuna:settings:set', (event, patch: unknown) => {
 		if (!fromOurWindow(event.sender) || typeof patch !== 'object' || patch === null) return settings;
 		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings && (!key.startsWith('allow') || fromHome(event.sender)))); // permissions change only in the home window
-		return updateSettings(allowed as Partial<Settings>);
+		return updateSettings(validSettings(allowed));
 	});
 	ipcMain.handle('yuna:status', () => status);
 	ipcMain.on('yuna:capsule:interactive', (event, interactive: unknown) => {
