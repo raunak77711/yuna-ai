@@ -406,6 +406,8 @@ class WebSkill:
 		return ""
 
 	async def _click_by_sight(self, target: dict, page: dict, name: str) -> dict:
+		if is_window(target["targetId"]):
+			return await self._click_in_window(target, page, name)
 		brain = self.a.brain
 		nothing = {"ok": False, "say": f"I couldn't find “{name}” on this page. Ask me what buttons or links are there."}
 		if not (brain and getattr(brain, "ready", None) and brain.ready("vision")[0]):
@@ -429,6 +431,21 @@ class WebSkill:
 		if not result.ok:
 			return self._refused(result)
 		return _private(True, f"Clicked where I saw {label}. {await self._what_changed(target['targetId'], page)}".strip())
+
+	async def _click_in_window(self, target: dict, page: dict, name: str, action: str = "click") -> dict:
+		"""The window doesn't describe that control (a game, a custom-drawn app, a canvas): read it with OCR, then look at
+		it, and act on what is really there now. Same per-app permission as any click; verified afterwards."""
+		operator = getattr(self.a, "operator", None)
+		hwnd = int(target["targetId"].split(":", 1)[1])
+		if operator is None:
+			return {"ok": False, "say": f"I couldn't find “{name}” in this window."}
+		if not await self.controller.allow_site(page["url"], "click"):
+			return {"ok": False, "say": "Okay, I won't click there.", "refused": True}
+		async with self.a.busy(f"Looking for {name[:40]}"):
+			outcome = await operator.operate(hwnd, name, action)
+		if getattr(self.a, "surfaces", None) is not None:
+			self.a.surfaces.windows._changed(target["targetId"])  # what Yuna knew about the window is stale now
+		return outcome.result()
 
 	async def _click_with_approval(self, target: dict, page: dict, element: dict, risk: str) -> dict:
 		target_id, label, site = target["targetId"], element.get("name") or "that button", host(page["url"])

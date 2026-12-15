@@ -192,7 +192,8 @@ class WindowSkill:
 			return {"ok": False, "private": True, "say": f"There's more than one: {', '.join(c['name'] for c in choices[:4])}. Which one?"}
 		element = element or (choices[0] if choices else None)
 		if element is None:
-			return {"ok": False, "say": f"I don't see {name} in this window."}
+			# Not among the window's own controls: read it, then look at it, and act only on what is really there.
+			return await self.a.web._click_in_window(target, page, name, action)
 		if action == "double_click":
 			if risk_of(element, page["elements"]):
 				return await self.a.web.click_element(element["name"])  # it would send, buy or delete: that needs approval

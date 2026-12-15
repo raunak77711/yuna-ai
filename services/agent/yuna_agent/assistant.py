@@ -30,6 +30,7 @@ from urllib.parse import quote_plus
 from . import intents, local_plan, routes
 from .contracts import EventType
 from .feed import FeedSkill
+from .operate import Operator
 from .screen import ScreenSkill
 from .web import SITE_NAMES, SITE_URLS, Refused, WebSkill, site_url
 from .browse import BrowseSkill
@@ -134,6 +135,7 @@ class Assistant:
 		self._apps: list[dict] = []
 		self._apps_at = 0.0
 		self.windows = WindowSkill(self)
+		self.operator = Operator(self)  # grounded visual actions in any window: OCR, then sight; verified (operate.py)
 		self.accounts = AccountSkill(self)
 		self.timers = TimerSkill(self)
 		self.options = OptionSkill(self)
