@@ -108,3 +108,15 @@ def test_local_voice_status_is_reported_even_when_the_speech_service_is_down(mon
 	client, _ = _client(monkeypatch, lambda r: (_ for _ in ()).throw(httpx.ConnectError("down")))
 	status = client.get("/v1/voice/local", headers=AUTH).json()
 	assert status["ready"] is False and "isn't running" in status["error"]
+
+
+def test_written_forms_are_said_the_way_a_person_says_them():
+	said = tts.clean("I opened VS Code, e.g. your project (100%), see report.docx & main.py — the PDF and the GPU etc.")
+	assert "V S Code" in said and "for example" in said and "100 percent" in said
+	assert "report dot docx" in said and "main dot py" in said and " and " in said
+	assert "P D F" in said and "G P U" in said and "and so on" in said
+
+
+def test_emoji_and_symbols_are_not_read_out_but_words_next_to_them_are_kept():
+	assert tts.clean("Done 🎉 Playing it ✅ now") == "Done Playing it now"
+	assert tts.clean("Pause. It's a vs. b") == "Pause. It's a versus b"

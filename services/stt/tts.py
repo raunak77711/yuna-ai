@@ -59,11 +59,30 @@ def plan(text: str, voice: str) -> tuple[str, str]:
 	return voice, VOICES[voice][2]
 
 
+# Written forms a voice reads badly, and how a person would say them. Whole words only; case-insensitive for the spelled-out ones.
+SAY = (
+	(re.compile(r"\bVS ?Code\b", re.I), "V S Code"),
+	(re.compile(r"\bi\.e\.", re.I), "that is"),
+	(re.compile(r"\be\.g\.", re.I), "for example"),
+	(re.compile(r"\betc\.", re.I), "and so on"),
+	(re.compile(r"\bvs\.?(?=\s)", re.I), "versus"),
+	(re.compile(r"\b(UI|PDF|USB|CPU|GPU|RAM|API|URL|NPR|SMS|OTP|PIN|AI|PC)\b"), lambda m: " ".join(m.group(1))),
+	(re.compile(r"(\d)\s*%"), r"\1 percent"),
+	(re.compile(r"\s&\s"), " and "),
+	(re.compile(r"\b(\w+)\.(py|js|ts|tsx|json|txt|md|docx?|xlsx?|pptx?|pdf|png|jpe?g|mp3|mp4|exe)\b", re.I), r"\1 dot \2"),
+)
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]")
+
+
 def clean(text: str) -> str:
-	"""What is safe and sensible to say: no markup, links or code fences read out, bounded length."""
+	"""What is safe and sensible to say: no markup, links, code fences or emoji read out, and written forms said the way a
+	person says them ("VS Code" -> "V S Code", "report.docx" -> "report dot docx"). Bounded length."""
 	text = re.sub(r"```.*?```", " ", text, flags=re.S)
 	text = re.sub(r"https?://\S+", " link ", text)
+	text = EMOJI.sub("", text)
 	text = re.sub(r"[*_`#>~|]+", "", text)
+	for pattern, spoken in SAY:
+		text = pattern.sub(spoken, text)
 	text = re.sub(r"\s+", " ", text).strip()
 	return text[:MAX_CHARS]
 
