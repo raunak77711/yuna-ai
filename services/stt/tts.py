@@ -19,6 +19,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 import urllib.request
 import wave
 from pathlib import Path
@@ -34,6 +35,8 @@ FILES = {
 }
 SAMPLE_RATE = 24000
 MAX_CHARS = 600
+CACHE_ENTRIES = 40  # short, repeated replies ("Done.", "Okay, opening it.") are made once
+CACHE_CHARS = 90
 IDLE_S = float(os.environ.get("YUNA_TTS_IDLE_MINUTES", "10")) * 60
 THREADS = int(os.environ.get("YUNA_TTS_THREADS") or min(8, os.cpu_count() or 4))
 
@@ -121,6 +124,8 @@ class LocalVoice:
 		self.load_ms = 0
 		self.error = ""
 		self.busy = False
+		self.cache: OrderedDict[tuple[str, str, float], bytes] = OrderedDict()
+		self.hits = 0
 
 	def _fetch(self) -> None:
 		self.dir.mkdir(parents=True, exist_ok=True)
@@ -173,6 +178,7 @@ class LocalVoice:
 		if self.engine is not None and time.monotonic() - self.used > IDLE_S and self.lock.acquire(blocking=False):
 			try:
 				self.engine = None
+				self.cache.clear()
 				log.info("kokoro unloaded while idle")
 			finally:
 				self.lock.release()
@@ -183,11 +189,22 @@ class LocalVoice:
 			return b""
 		engine = self.get()
 		voice, lang = plan(text, voice)
+		speed = round(max(0.7, min(1.4, float(speed))), 2)
+		key = (text, voice, speed)
+		if key in self.cache:
+			self.cache.move_to_end(key)
+			self.hits += 1
+			return self.cache[key]
 		self.used = time.monotonic()
 		with self.lock:
-			samples, rate = engine.create(text, voice=voice, speed=max(0.7, min(1.4, float(speed))), lang=lang)
+			samples, rate = engine.create(text, voice=voice, speed=speed, lang=lang)
 		self.used = time.monotonic()
-		return to_wav(samples, rate)
+		wav = to_wav(samples, rate)
+		if len(text) <= CACHE_CHARS:
+			self.cache[key] = wav
+			while len(self.cache) > CACHE_ENTRIES:
+				self.cache.popitem(last=False)
+		return wav
 
 	def status(self) -> dict:
 		return {"ready": self.ready(), "loading": self.busy, "error": self.error, "load_ms": self.load_ms, "voices": [{"id": k, "name": v[0], "tone": v[1]} for k, v in VOICES.items()]}

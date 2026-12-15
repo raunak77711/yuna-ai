@@ -120,3 +120,40 @@ def test_written_forms_are_said_the_way_a_person_says_them():
 def test_emoji_and_symbols_are_not_read_out_but_words_next_to_them_are_kept():
 	assert tts.clean("Done 🎉 Playing it ✅ now") == "Done Playing it now"
 	assert tts.clean("Pause. It's a vs. b") == "Pause. It's a versus b"
+
+
+class CountingEngine:
+	def __init__(self):
+		self.made = []
+
+	def create(self, text, voice, speed, lang):
+		self.made.append((text, voice, speed, lang))
+		return np.ones(2400, dtype=np.float32) * 0.1, 24000
+
+
+def voice_with(engine, tmp_path):
+	v = tts.LocalVoice(str(tmp_path))
+	v.engine = engine
+	return v
+
+
+def test_a_short_reply_said_twice_is_made_once(tmp_path):
+	engine = CountingEngine()
+	v = voice_with(engine, tmp_path)
+	first = v.speak("Done.", "af_heart", 1.0)
+	assert v.speak("Done.", "af_heart", 1.0) == first and len(engine.made) == 1 and v.hits == 1
+	v.speak("Done.", "af_nicole", 1.0)  # another voice, another recording
+	v.speak("Done.", "af_heart", 1.2)  # another speed too
+	assert len(engine.made) == 3
+
+
+def test_long_text_is_not_cached_and_the_cache_is_bounded(tmp_path):
+	engine = CountingEngine()
+	v = voice_with(engine, tmp_path)
+	long = "word " * 40
+	v.speak(long, "af_heart", 1.0)
+	v.speak(long, "af_heart", 1.0)
+	assert len(engine.made) == 2 and not v.cache
+	for i in range(tts.CACHE_ENTRIES + 10):
+		v.speak(f"Reply number {i}.", "af_heart", 1.0)
+	assert len(v.cache) == tts.CACHE_ENTRIES
