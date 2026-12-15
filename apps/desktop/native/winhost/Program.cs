@@ -665,9 +665,11 @@ static class Opener
 		".ps1xml", ".psd1", ".sct", ".ws", ".inf", ".chm", ".gadget", ".xll", ".msix", ".msixbundle", ".appx", ".appxbundle", ".appinstaller", ".iso", ".img", ".vhd", ".vhdx", ".library-ms", ".search-ms", ".theme", ".diagcab",
 	};
 
-	static async Task<JsonNode?> Open(ProcessStartInfo what, string hint, JsonObject result)
+	/// `seconds`: how long to look for the window this opened. A link that names nothing to look for (spotify:, vscode:, mailto:)
+	/// usually lands in a program that is already running and shows no new window, so waiting the full time only slows the caller.
+	static async Task<JsonNode?> Open(ProcessStartInfo what, string hint, JsonObject result, double seconds = 10)
 	{
-		foreach (var (key, value) in await Shown.After(() => Process.Start(what)?.Dispose(), hint)) result[key] = value?.DeepClone();
+		foreach (var (key, value) in await Shown.After(() => Process.Start(what)?.Dispose(), hint, seconds: seconds)) result[key] = value?.DeepClone();
 		return result;
 	}
 
@@ -675,7 +677,8 @@ static class Opener
 	{
 		if (!System.Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !Schemes.Contains(parsed.Scheme.ToLowerInvariant()))
 			throw new UserFacing("I only open web, Spotify, VS Code, mail, chat and Settings links.");
-		return Open(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }, parsed.Scheme == "ms-settings" ? "Settings" : "", new JsonObject { ["opened"] = parsed.Scheme + ":" });
+		var named = parsed.Scheme == "ms-settings";
+		return Open(new ProcessStartInfo(parsed.AbsoluteUri) { UseShellExecute = true }, named ? "Settings" : "", new JsonObject { ["opened"] = parsed.Scheme + ":" }, named ? 10 : 3);
 	}
 
 	public static IEnumerable<string> UserRoots()
