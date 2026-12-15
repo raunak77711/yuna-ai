@@ -36,6 +36,7 @@ function useNow(running: boolean): number {
 	return now;
 }
 
+const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
 const Tick = () => <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.8 8.4l2.8 2.8 5.6-6.4" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 const Cross = () => <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>;
 
@@ -60,9 +61,9 @@ export function TodayView({ today, act, limit = 6 }: { today: Today; act: TodayA
 		<div className="td">
 			{(today.focus || today.timers.length > 0) && (
 				<ul className="td-counts" aria-label="Running now">
-					{today.focus && <Countdown name={today.focus.on || 'Focus'} ends={today.focus.ends} total={today.focus.total} now={now} stop={() => act('end_focus')} label="End focus" />}
+					{today.focus && <Countdown name={capital(today.focus.on || 'focus')} ends={today.focus.ends} total={today.focus.total} now={now} stop={() => act('end_focus')} label="End focus" />}
 					{today.timers.map((t) => (
-						<Countdown key={t.id} name={t.name ? t.name[0].toUpperCase() + t.name.slice(1) : 'Timer'} ends={t.ends} total={t.total} now={now} stop={() => act('cancel_timer', t.id)} label={`Cancel ${t.name || 'the'} timer`} />
+						<Countdown key={t.id} name={capital(t.name || 'timer')} ends={t.ends} total={t.total} now={now} stop={() => act('cancel_timer', t.id)} label={`Cancel ${t.name || 'the'} timer`} />
 					))}
 				</ul>
 			)}

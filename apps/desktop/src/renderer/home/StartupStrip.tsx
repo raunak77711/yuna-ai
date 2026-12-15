@@ -1,4 +1,4 @@
-// Startup progress for the whole stack: Docker -> Yuna's services -> Ollama -> agent -> local model, and the Yuna browser. Shown at the top of
+// Startup progress for the whole stack: Yuna's services -> Ollama -> agent -> local model, and the Yuna browser. Shown at the top of
 // the home window until everything is ready; a stage that needs the owner says why and offers the one useful action.
 import { AlertTriangle, Check, Loader2 } from 'lucide-react';
 import { useEffect, useState } from 'react';

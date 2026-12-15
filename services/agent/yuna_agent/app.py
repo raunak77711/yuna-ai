@@ -24,7 +24,7 @@ from .browser.session import BrowserSession
 from .config import settings
 from .contracts import ClientCommand, EventType
 from .controller import Controller
-from .desktop import DesktopBridge
+from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .surfaces import Surfaces
 from .events import EventBus
 from .gemini import Gemini, LiveBridge
@@ -340,6 +340,30 @@ async def put_options(request: Request):
 			else:
 				store.set_setting(key, body[key])
 	return await get_options()
+
+
+@app.get("/v1/accounts")
+async def get_accounts():
+	"""Saved sign-ins: website and account name. Windows Credential Manager has the passwords; nothing here can read them."""
+	try:
+		return {"accounts": await assistant.accounts.saved()}
+	except (DesktopError, DesktopUnavailable):
+		return {"accounts": []}
+
+
+@app.post("/v1/accounts")
+async def post_account(request: Request):
+	"""Windows itself asks for the name and password; this answers at once."""
+	site = str((await request.json()).get("site", ""))[:120]
+	spawn(assistant.run_tool("save_account", {"site": site}, announce=True))
+	return {"ok": True}
+
+
+@app.post("/v1/accounts/forget")
+async def forget_account(request: Request):
+	body = await request.json()
+	await desktop.call("accounts.forget", site=str(body.get("site", "")), account=str(body.get("account", "")))
+	return {"ok": True}
 
 
 @app.post("/v1/assistant/run")

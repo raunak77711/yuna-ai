@@ -14,6 +14,7 @@ import { relative } from '../sections/LiveControl';
 import { type ActivityItem, type AiStatus, api, type AuditEntry, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type SiteGrant, type Workflow, yuna } from '../service';
 import { useYuna } from '../store';
 import { Confirm, Group, Pill, Row, Segmented, Select, Slider, Toggle } from './controls';
+import { AskingMode, SignIns } from './today';
 
 type Update = (patch: Partial<Settings>) => void;
 
@@ -261,15 +262,13 @@ export function Voice() {
 
 // ------------------------------------------------------------------ AI & providers
 
-// Model choices offered for download. Sizes are Ollama's download sizes (registry, 2026-12-05); the graphics card needs a
-// little more while a model runs. None is downloaded until the owner presses Download, and none is marked as tested.
+// Model choices offered for download, measured on this project's own test set (docs/validation.md, December 2026): right
+// first actions out of 20 new requests, and right places pointed at out of 36 screenshots. Sizes are what a model takes on
+// the graphics card while it runs. Nothing is downloaded until the owner presses Download.
 const MODEL_CHOICES: Array<{ name: string; role: Role; size: string; note: string }> = [
-	{ name: 'qwen3:8b', role: 'main', size: '5.2 GB', note: 'Stronger planning and answers. Uses most of an 8 GB card.' },
-	{ name: 'qwen3:4b', role: 'main', size: '2.5 GB', note: 'Faster, lighter; leaves room on the card.' },
-	{ name: 'qwen3:1.7b', role: 'fast', size: '1.4 GB', note: 'Quick decisions such as form corrections. Optional: reasoning model is used if unset.' },
-	{ name: 'qwen3-vl:4b', role: 'vision', size: '3.3 GB', note: 'Finds things on screen when OCR can’t. Swaps with the reasoning model.' },
-	{ name: 'qwen3-vl:8b', role: 'vision', size: '6.2 GB', note: 'More accurate on busy screens; slower to swap in on 8 GB.' },
-	{ name: 'nomic-embed-text', role: 'embedding', size: '0.27 GB', note: 'For memory search (used from a later update).' },
+	{ name: 'qwen3.5:2b', role: 'main', size: '2.4 GB', note: 'Recommended. Does the thinking and the seeing with one model: 16 of 20 requests right in half a second, 36 of 36 places found on screen.' },
+	{ name: 'qwen3.5:0.8b', role: 'main', size: '0.5 GB', note: 'For 2 GB cards, or to leave the card free for games. 13 of 20 requests, 26 of 36 places.' },
+	{ name: 'qwen3:8b', role: 'main', size: '5.6 GB', note: 'Writes better long answers and code. 16 of 20 requests, one second each. Can’t see pictures.' },
 ];
 const ROLE_LABEL: Record<Role, string> = { main: 'Reasoning', fast: 'Quick decisions', vision: 'Screen understanding', embedding: 'Memory search' };
 const CLOUD_LABEL: Record<CloudRole, string> = { main: 'Reasoning and answers', fast: 'Quick decisions', vision: 'Screen understanding (asks before each screenshot)', voice: 'Voice conversation (Gemini Live; your microphone audio)' };
@@ -336,6 +335,9 @@ export function Ai() {
 				<Row id="gpu" label="Graphics card" hint={gpu ? `${(gpu.usedMb / 1024).toFixed(1)} of ${(gpu.totalMb / 1024).toFixed(1)} GB in use right now.` : 'No NVIDIA card was found; models would run on the processor, much more slowly.'}>
 					{gpu && <Pill tone="neutral">{gpu.name}</Pill>}
 				</Row>
+				<Row id="performance" label="Performance" hint={ai.light ? 'Light: the model leaves the graphics card two minutes after you last needed it, and comes back in a few seconds.' : 'Full: the model stays loaded for half an hour, so answers start at once.'}>
+					<Segmented id="performance" label="Performance" value={ai.performance} onChange={(performance) => void save({ performance })} options={[['auto', 'Automatic'], ['light', 'Light'], ['full', 'Full']]} />
+				</Row>
 				{ai.ollama.loaded.map((model) => (
 					<Row key={model.name} id={`loaded-${model.name}`} label={model.name} hint={`Loaded · ${gb(model.size_vram)} on the graphics card`}>
 						<button className="h-btn is-small is-ghost" onClick={() => void api.unloadModel(model.name).then(load)}>
@@ -357,7 +359,7 @@ export function Ai() {
 					);
 				})}
 			</Group>
-			<Group title="Download a model" note="Downloads come from Ollama’s library and stay on this PC. Nothing downloads unless you press Download. These are suggestions for an 8 GB card and haven’t been tested on this PC yet.">
+			<Group title="Download a model" note="Downloads come from Ollama’s library and stay on this PC. Nothing downloads unless you press Download.">
 				{problem && <p className="s-row-why">{problem}</p>}
 				<div className="ai-choices">
 					{MODEL_CHOICES.map((choice) => (
@@ -435,6 +437,7 @@ export function Permissions() {
 	useEffect(() => void api.diagnostics().then(setData), []);
 	return (
 		<>
+			<AskingMode />
 			<Group title="On this computer" note="These switches are enforced by the desktop shell. When one is off, the request is refused whatever the agent asks, and Yuna tells you why.">
 				<Row id="perm-desktop" label="Desktop automation" hint="Open and switch apps, volume, media keys, typing into the app you’re in." status={<Pill tone={status.windows === 'ready' ? 'ok' : 'warn'}>{status.windows === 'ready' ? 'helper ready' : status.windows === 'starting' ? 'helper starting' : 'helper missing'}</Pill>}>
 					<Toggle label="Desktop automation" checked={settings.allowDesktop} onChange={(v) => void update({ allowDesktop: v })} />
@@ -457,21 +460,13 @@ export function Permissions() {
 				<Row id="perm-apps" label="Per-app permissions" disabledReason="Not available yet: permissions apply to all apps." />
 			</Group>
 			<Group title="Browser">
-				<Row id="perm-browser" label="The Yuna browser" hint="A separate Chrome profile (“Yuna Managed Browser”), never your personal one. Its control port listens on this computer only." status={<Pill tone={data?.browser.connected ? 'ok' : 'off'}>{data?.browser.connected ? 'running' : 'not running'}</Pill>}>
+				<Row id="perm-browser" label="The Yuna browser" hint="Yuna works in your own browser, with your own sign-ins. This separate Chrome profile is only a spare, for when she can’t; it opens when it’s needed." status={<Pill tone={data?.browser.connected ? 'ok' : 'off'}>{data?.browser.connected ? 'running' : 'not running'}</Pill>}>
 					<button className="h-btn is-small is-ghost" onClick={() => yuna.openBrowser()} disabled={!yuna.connected}>
 						Open
 					</button>
 				</Row>
-				<div className="s-row" id="set-perm-domains">
-					<div className="s-row-text">
-						<div className="s-row-label">Sites Yuna may fill and submit on</div>
-						<div className="s-row-hint">
-							Set by <code>YUNA_ALLOWED_DOMAINS</code> in <code>.env</code>, then redeploy. YouTube playback and opening websites don’t type your details anywhere.
-						</div>
-						<ul className="s-chips">{(data?.allowed_domains ?? []).map((d) => <li key={d}>{d}</li>)}</ul>
-					</div>
-				</div>
 			</Group>
+			<SignIns />
 			<SiteGrants />
 			<Group title="Always asks first" note="These can’t be turned off. Yuna also never solves CAPTCHAs or sign-in challenges; she pauses and hands them to you.">
 				<div className="s-locked" id="set-perm-approval">
@@ -975,6 +970,11 @@ export function Appearance() {
 					<Segmented id="size" label="Floating assistant size" value={settings.capsuleSize} onChange={(v) => void update({ capsuleSize: v })} options={[['compact', 'Compact'], ['regular', 'Regular'], ['large', 'Large']]} />
 				</Row>
 				<Row id="position" label="Position">
+					{settings.capsuleX !== null && (
+						<button className="h-btn is-small is-ghost" onClick={() => void update({ capsuleX: null, capsuleY: null, capsuleAlign: 'center', edge: 'bottom' })}>
+							Put it back
+						</button>
+					)}
 					<Select label="Assistant position" value={settings.edge} onChange={(v) => void update({ edge: v })} options={[['bottom', 'Bottom of the screen'], ['top', 'Top'], ['left', 'Left'], ['right', 'Right']]} />
 				</Row>
 				<Row id="captions" label="Captions and transcripts" hint="Show what Yuna says, and what she heard you say.">

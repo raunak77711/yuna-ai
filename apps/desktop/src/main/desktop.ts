@@ -5,7 +5,8 @@ import { z } from 'zod';
 const hwnd = z.number().int().nonnegative();
 const short = (max = 200) => z.string().max(max);
 const ref = z.string().regex(/^[sc]\d{1,9}\.\d{1,4}$/);
-// Source files only: nothing Windows runs when it is double-clicked.
+// Source files only. Some of these run when opened (.py, .js), so they are opened only in an editor: winhost's open.path
+// refuses every script type, and no command here runs one.
 const CODE_NAME = /^[\w-]{1,50}\.(py|js|jsx|ts|tsx|html|css|java|c|cpp|h|cs|go|rs|php|rb|kt|swift|sql|ps1|sh|json|md|txt)$/i;
 const pixel = z.number().int().min(-32_768).max(32_767);
 

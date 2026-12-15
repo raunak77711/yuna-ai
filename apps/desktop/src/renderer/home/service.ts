@@ -2,7 +2,7 @@ import type { Reminder } from '../../shared/reminders';
 // Typed access to Yuna for the home window. Everything goes through the preload bridge (window.yuna), which the main
 // process validates; this file adds types and a safe "not connected" fallback so the page still renders (honestly
 // offline) when opened outside the desktop shell, e.g. in the ui-preview container.
-import type { AgentEvent, AppInfo, AssistantState, RendererCommand, Settings, Status, Task } from '../../shared/contracts';
+import type { AgentEvent, AppInfo, AssistantState, RendererCommand, Settings, Status, Task, Today } from '../../shared/contracts';
 import { defaultSettings, idleAssistant } from '../../shared/contracts';
 
 type Off = () => void;
@@ -29,7 +29,8 @@ interface Bridge {
 	install(what: 'ollama' | 'docker' | 'services' | 'browser'): Promise<{ ok: boolean; detail?: string }>;
 	gpu(): Promise<Gpu | null>;
 	pullModel(model: string): Promise<{ ok: boolean; error?: string }>;
-	on: Record<'event' | 'status' | 'settings' | 'activated' | 'settingsTab' | 'assistant' | 'levels' | 'startup' | 'pullProgress', (listener: Listener<any>) => Off>;
+	today(): Promise<Today | null>;
+	on: Record<'today' | 'event' | 'status' | 'settings' | 'activated' | 'settingsTab' | 'assistant' | 'levels' | 'startup' | 'pullProgress', (listener: Listener<any>) => Off>;
 }
 
 const bridge: Bridge | undefined = (window as unknown as { yuna?: Bridge }).yuna;
@@ -76,6 +77,7 @@ export const yuna = {
 	startup: () => bridge?.startup() ?? Promise.resolve([] as StartupStage[]),
 	retryStartup: () => bridge?.retryStartup() ?? Promise.resolve(false),
 	install: (what: 'ollama' | 'docker' | 'services' | 'browser') => bridge?.install(what) ?? Promise.resolve({ ok: false }),
+	today: () => bridge?.today() ?? Promise.resolve(null),
 	gpu: () => bridge?.gpu() ?? Promise.resolve(null),
 	pullModel: (model: string) => bridge?.pullModel(model) ?? Promise.resolve({ ok: false, error: 'not connected' }),
 	wakeTest: (wav: ArrayBuffer) => bridge?.voice('wake-test', wav) ?? Promise.resolve(null),
@@ -86,6 +88,7 @@ export const yuna = {
 	confirm: (confirmId: string, approve: boolean) => bridge?.command({ type: 'confirm', confirm_id: confirmId, approve }),
 	continueTask: () => bridge?.command({ type: 'control', control: 'continue' }),
 	on: {
+		today: (l: Listener<Today>) => (bridge?.on.today ?? noop)(l),
 		event: (l: Listener<AgentEvent>) => (bridge?.on.event ?? noop)(l),
 		status: (l: Listener<Status>) => (bridge?.on.status ?? noop)(l),
 		settings: (l: Listener<Settings>) => (bridge?.on.settings ?? noop)(l),
@@ -99,7 +102,7 @@ export const yuna = {
 };
 
 export interface StartupStage {
-	id: 'docker' | 'services' | 'ollama' | 'agent' | 'model';
+	id: 'docker' | 'services' | 'browser' | 'ollama' | 'agent' | 'model';
 	label: string;
 	state: 'waiting' | 'starting' | 'ready' | 'error' | 'action';
 	message: string;
@@ -123,6 +126,8 @@ export interface AiStatus {
 	mode: 'local' | 'hybrid';
 	gemini_roles: CloudRole[];
 	models: Record<Role, string>;
+	performance: 'auto' | 'light' | 'full';
+	light: boolean;
 	roles: Record<Role | 'voice', { provider: 'local' | 'gemini'; model: string; ready: boolean; detail: string }>;
 	ollama: { ok: boolean; version: string; installed: string[]; sizes?: Record<string, number>; loaded: Array<{ name: string; size_vram: number }>; detail: string };
 }
@@ -178,6 +183,16 @@ export interface Diagnostics {
 	live_voice: string;
 }
 
+export interface Options {
+	permission_profile: 'standard' | 'trusted' | 'hands-free';
+	profiles: Record<string, string>;
+	music_app: 'spotify' | 'youtube';
+}
+export interface SavedAccount {
+	site: string;
+	account: string;
+}
+
 export interface SiteGrant {
 	host: string;
 	capabilities: string[];
@@ -215,6 +230,12 @@ export const api = {
 	sites: async () => ok<{ sites: SiteGrant[] }>(await yuna_agent('GET', '/v1/sites'), { sites: [] }).sites,
 	forgetSite: (host: string) => yuna_agent('DELETE', `/v1/sites/${host}`),
 	blockSite: (host: string) => yuna_agent('PUT', `/v1/sites/${host}/block`),
+	organizer: (op: string, id: string, text: string) => yuna_agent('POST', '/v1/organizer', { op, id, text }),
+	options: async () => ok<Options | null>(await yuna_agent('GET', '/v1/options'), null),
+	setOptions: async (patch: Partial<Pick<Options, 'permission_profile' | 'music_app'>>) => ok<Options | null>(await yuna_agent('PUT', '/v1/options', patch), null),
+	accounts: async () => ok<{ accounts: SavedAccount[] }>(await yuna_agent('GET', '/v1/accounts'), { accounts: [] }).accounts ?? [],
+	addAccount: (site: string) => yuna_agent('POST', '/v1/accounts', { site }),
+	forgetAccount: ({ site, account }: SavedAccount) => yuna_agent('POST', '/v1/accounts/forget', { site, account }),
 	diagnostics: async () => {
 		const data = await yuna_agent('GET', '/v1/diagnostics');
 		return data && !data.error ? (data as Diagnostics) : null;
@@ -224,7 +245,7 @@ export const api = {
 		const data = await yuna_agent('GET', '/v1/ai/status');
 		return data && !data.error ? (data as AiStatus) : null;
 	},
-	setAiConfig: (patch: Partial<{ mode: 'local' | 'hybrid'; gemini_roles: CloudRole[]; models: Partial<Record<Role, string>> }>) => yuna_agent('PUT', '/v1/ai/config', patch),
+	setAiConfig: (patch: Partial<{ mode: 'local' | 'hybrid'; performance: 'auto' | 'light' | 'full'; gemini_roles: CloudRole[]; models: Partial<Record<Role, string>> }>) => yuna_agent('PUT', '/v1/ai/config', patch),
 	unloadModel: (model: string) => yuna_agent('POST', '/v1/ai/models/unload', { model }),
 	deleteModel: (model: string) => yuna_agent('DELETE', `/v1/ai/models/${model}`),
 	nexus: () => yuna_agent('GET', '/v1/nexus'),

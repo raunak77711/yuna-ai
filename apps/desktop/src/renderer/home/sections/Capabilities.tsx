@@ -36,15 +36,15 @@ function Card({ className, title, tag, note, children, text, delay = 0 }: { clas
 export function Capabilities() {
 	return (
 		<section id="capabilities" className="h-section" aria-labelledby="cap-title">
-			<SectionHead label="Capabilities" title={<span id="cap-title">More than a conversation.</span>} lede="Yuna doesn’t just answer. She acts on Windows, in a browser of her own and through verified services, and she tells you when something isn’t possible." />
+			<SectionHead label="Capabilities" title={<span id="cap-title">More than a conversation.</span>} lede="Yuna doesn’t just answer. She acts on Windows, in your browser and through verified services, and she tells you when something isn’t possible." />
 			<div className="h-bento">
-				<Card className="span-7 is-tall" title="Computer control" tag="available" text="Open and switch apps, find and open files and folders, change the volume, control media and type or tidy text in the app you’re in. Every action goes through a typed allowlist; there is no “run a command” tool.">
+				<Card className="span-7 is-tall" title="Computer control" tag="available" text="Open, switch and close apps, click and type in any window, play a song in Spotify, send a WhatsApp message after your yes, write code into a file, magnify the screen. Every action goes through a typed allowlist; there is no “run a command” tool.">
 					<ComputerVisual />
 				</Card>
-				<Card className="span-5" title="Screen intelligence" tag="gemini" delay={0.06} text="Ask where something is and Yuna points at it on screen. Select text and she can read, explain or rewrite it." note="Explaining a whole screen at once isn’t supported yet.">
+				<Card className="span-5" title="Screen intelligence" tag="available" delay={0.06} text="Ask what’s on screen and Yuna describes it, or where something is and she points at it. Select text and she can read, explain or rewrite it.">
 					<ScreenVisual />
 				</Card>
-				<Card className="span-5" title="Browser automation" tag="available" text="Fills forms in the Yuna browser on sites you allow, asks for what’s missing, and submits only after you approve. Plays music on YouTube and opens websites." note="Multi-step research workflows: not yet.">
+				<Card className="span-5" title="Browser automation" tag="available" text="Works in your own browser, where you’re already signed in. Fills forms, asks for what’s missing, and submits only after you approve.">
 					<FormVisual />
 				</Card>
 				<Card className="span-7" title="Natural voice" tag="available" delay={0.06} text="Talk the way you talk: English, नेपाली or both in one sentence. Correct yourself mid-request, or say “stop” or “रोक” at any time." note="Interrupting Yuna while she speaks is experimental: not yet re-tested with a real microphone.">
@@ -58,7 +58,7 @@ export function Capabilities() {
 				<Card className="span-4" title="Memory and workflows" tag="available" delay={0.06} text="Yuna remembers only what you ask her to, encrypted on this computer. Say “remember how you did that” to save a form workflow, minus your personal values.">
 					<MemoryVisual />
 				</Card>
-				<Card className="span-4" title="Intelligent execution" tag="available" delay={0.12} text="Each request takes the most direct reliable route: a native Windows action, the Yuna browser, a look at the screen, or a verified API.">
+				<Card className="span-4" title="Intelligent execution" tag="available" delay={0.12} text="Each request takes the most direct reliable route: a native Windows action, your browser, a look at the screen, or a verified API.">
 					<RouteVisual />
 				</Card>
 			</div>
@@ -217,8 +217,8 @@ function MemoryVisual() {
 
 const ROUTES = [
 	{ icon: Monitor, name: 'Windows action', detail: 'yuna-winhost' },
-	{ icon: Globe, name: 'Yuna browser', detail: 'its own profile' },
-	{ icon: AppWindow, name: 'Screen look', detail: 'Gemini vision' },
+	{ icon: Globe, name: 'Your browser', detail: 'your own sign-ins' },
+	{ icon: AppWindow, name: 'Screen look', detail: 'on this PC' },
 	{ icon: Check, name: 'Verified API', detail: 'Open-Meteo · Frankfurter · Wikipedia' },
 ];
 

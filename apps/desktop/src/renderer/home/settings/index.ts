@@ -1,5 +1,5 @@
 // The searchable map of every setting: section, row id (the element is #set-<id>), label and extra words to match.
-import { Activity, Bell, Bot, Brain, Cpu, Info, Palette, Settings2, ShieldCheck, SlidersHorizontal, User, Workflow } from 'lucide-react';
+import { Activity, Bell, CalendarCheck, Bot, Brain, Cpu, Info, Palette, Settings2, ShieldCheck, SlidersHorizontal, User, Workflow } from 'lucide-react';
 
 export const TABS = [
 	{ id: 'general', label: 'General', icon: Settings2 },
@@ -8,6 +8,7 @@ export const TABS = [
 	{ id: 'permissions', label: 'Permissions', icon: ShieldCheck },
 	{ id: 'profile', label: 'Profile', icon: User },
 	{ id: 'memory', label: 'Memory', icon: Brain },
+	{ id: 'today', label: 'Today', icon: CalendarCheck },
 	{ id: 'reminders', label: 'Reminders', icon: Bell },
 	{ id: 'workflows', label: 'Workflows', icon: Workflow },
 	{ id: 'activity', label: 'Activity', icon: Activity },
@@ -22,6 +23,14 @@ export const TAB_ALIASES: Record<string, TabId> = { browser: 'permissions', welc
 
 export const SETTINGS_INDEX: Array<{ tab: TabId; id: string; label: string; words?: string }> = [
 	{ tab: 'reminders', id: 'reminder-list', label: 'Reminders', words: 'remind alarm notification schedule repeat' },
+	{ tab: 'today', id: 'task-add', label: 'Tasks', words: 'todo list due date priority repeat recurring add' },
+	{ tab: 'today', id: 'habit-add', label: 'Habits', words: 'streak routine daily track' },
+	{ tab: 'today', id: 'focus-start', label: 'Focus mode', words: 'pomodoro concentrate study timer' },
+	{ tab: 'today', id: 'widget', label: 'Today widget', words: 'desktop card timers pin' },
+	{ tab: 'today', id: 'music-app', label: 'Play songs in Spotify or YouTube', words: 'music default player' },
+	{ tab: 'ai', id: 'performance', label: 'Performance', words: 'light full vram memory slow graphics' },
+	{ tab: 'permissions', id: 'perm-mode', label: 'How much Yuna asks', words: 'standard trusted hands-free confirm permission mode' },
+	{ tab: 'permissions', id: 'sign-ins', label: 'Saved sign-ins', words: 'password login account credential' },
 	{ tab: 'general', id: 'login', label: 'Launch on startup', words: 'login boot windows start automatically' },
 	{ tab: 'general', id: 'minimized', label: 'Start minimized', words: 'tray hidden quiet' },
 	{ tab: 'general', id: 'tray', label: 'System tray behaviour', words: 'close window quit background' },

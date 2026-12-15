@@ -285,10 +285,11 @@ function placeWidget(): void {
 	widget.setBounds({ ...cornerAt(saved ? widgetX : area.x + area.width - WIDGET_WIDTH - 16, saved ? widgetY : area.y + 16, size, area), ...size });
 }
 
+const showWidget = (show: boolean) => void updateSettings({ widgetShown: show });
+
 /** Shown without taking the keyboard. Hiding closes the window, so a hidden widget costs nothing. */
-function showWidget(show: boolean): void {
-	if (settings.widgetShown !== show) updateSettings({ widgetShown: show });
-	if (!show) {
+function syncWidget(): void {
+	if (!settings.widgetShown) {
 		widget?.destroy();
 		widget = null;
 		return;
@@ -323,7 +324,6 @@ function showWidget(show: boolean): void {
 }
 
 function registerWidgetIpc(): void {
-	const fromWidget = (sender: Electron.WebContents) => !!widget && !widget.isDestroyed() && widget.webContents.id === sender.id;
 	ipcMain.on('yuna:widget:size', (event, height: unknown) => {
 		if (!fromWidget(event.sender) || typeof height !== 'number' || !Number.isFinite(height)) return;
 		widgetHeight = Math.round(Math.min(Math.max(height, 80), 620));
@@ -333,7 +333,7 @@ function registerWidgetIpc(): void {
 	ipcMain.on('yuna:widget:close', (event) => fromWidget(event.sender) && showWidget(false));
 	ipcMain.on('yuna:widget:pin', (event, on: unknown) => fromWidget(event.sender) && updateSettings({ widgetOnTop: on === true }));
 	ipcMain.handle('yuna:today', async (event) => {
-		if (!fromOurWindow(event.sender)) return null;
+		if (!fromOurWindow(event.sender) && !fromWidget(event.sender)) return null;
 		return (today = (await agent?.request('/v1/today', 'GET').catch(() => null)) ?? today);
 	});
 }
@@ -1269,10 +1269,11 @@ function updateSettings(patch: Partial<Settings>): Settings {
 	settings = { ...settings, ...patch };
 	if (hotkeyChanged) registerHotkey();
 	if (patch.edge && patch.capsuleX === undefined) settings = { ...settings, capsuleX: null, capsuleY: null, capsuleAlign: 'center' }; // an edge chosen by name replaces a dragged spot
-	if (patch.edge || patch.capsuleSize) {
+	if (patch.edge || patch.capsuleSize || patch.capsuleX !== undefined) {
 		capsule?.webContents.setZoomFactor(capsuleZoom());
 		positionCapsule();
 	}
+	if (patch.widgetShown !== undefined) syncWidget();
 	if (widget && !widget.isDestroyed()) {
 		if (patch.widgetOnTop !== undefined) widget.setAlwaysOnTop(settings.widgetOnTop);
 		if (patch.hideFromCapture !== undefined) widget.setContentProtection(settings.hideFromCapture);
@@ -1320,13 +1321,20 @@ const AGENT_ROUTES: Array<[string, RegExp]> = [
 	['GET', /^\/v1\/(options|today)$/],
 	['PUT', /^\/v1\/options$/],
 	['POST', /^\/v1\/organizer$/],
+	['GET', /^\/v1\/accounts$/],
+	['POST', /^\/v1\/accounts(\/forget)?$/],
 	['GET', /^\/v1\/sites$/],
 	['DELETE', /^\/v1\/sites\/[a-z0-9.-]{1,200}$/],
 	['PUT', /^\/v1\/sites\/[a-z0-9.-]{1,200}\/block$/],
 ];
 
 function fromOurWindow(sender: Electron.WebContents): boolean {
-	return [capsule, homeWindow, widget, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
+	return [capsule, homeWindow, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
+}
+
+// The widget is not one of the above: it can read the day and tick things off, and nothing else.
+function fromWidget(sender: Electron.WebContents): boolean {
+	return !!widget && !widget.isDestroyed() && widget.webContents.id === sender.id;
 }
 
 function fromHome(sender: Electron.WebContents): boolean {
@@ -1368,7 +1376,7 @@ function registerIpc(): void {
 	ipcMain.handle('yuna:settings:get', () => settings);
 	ipcMain.handle('yuna:settings:set', (event, patch: unknown) => {
 		if (!fromOurWindow(event.sender) || typeof patch !== 'object' || patch === null) return settings;
-		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings));
+		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings && (!key.startsWith('allow') || fromHome(event.sender)))); // permissions change only in the home window
 		return updateSettings(allowed as Partial<Settings>);
 	});
 	ipcMain.handle('yuna:status', () => status);
@@ -1451,10 +1459,10 @@ function registerIpc(): void {
 		if (capsule && event.sender.id === capsule.webContents.id && typeof message === 'string') log(`capsule: ${message.replace(/[^\w .:=()/-]/g, '').slice(0, 120)}`);
 	});
 	ipcMain.handle('yuna:agent', async (event, method: unknown, path: unknown, body: unknown) => {
-		if (!fromOurWindow(event.sender) || typeof method !== 'string' || typeof path !== 'string') return { error: 'refused' };
-		const small = !!widget && !widget.isDestroyed() && widget.webContents.id === event.sender.id;
-		if (small && path !== '/v1/organizer') return { error: 'refused' }; // the widget ticks things off; that is all it may do
-		if (path === '/v1/options' && method === 'PUT' && !fromHome(event.sender)) return { error: 'refused' }; // how much to ask is chosen in the home window
+		if (typeof method !== 'string' || typeof path !== 'string') return { error: 'refused' };
+		if (!fromOurWindow(event.sender) && !(fromWidget(event.sender) && method === 'POST' && path === '/v1/organizer')) return { error: 'refused' };
+		// How much to ask and the saved sign-ins belong to the home window only.
+		if (((path === '/v1/options' && method === 'PUT') || path.startsWith('/v1/accounts')) && !fromHome(event.sender)) return { error: 'refused' };
 		if (!AGENT_ROUTES.some(([m, pattern]) => m === method && pattern.test(path))) return { error: 'refused' };
 		try {
 			return await agent?.request(path, method, body);
@@ -1725,7 +1733,7 @@ app.whenReady().then(async () => {
 	createOrb();
 	registerOrbIpc();
 	registerWidgetIpc();
-	if (settings.widgetShown) showWidget(true);
+	syncWidget();
 	capsule?.on('show', updateTray);
 	capsule?.on('hide', updateTray);
 	startWinHost();

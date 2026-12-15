@@ -659,6 +659,9 @@ static class Opener
 	{
 		".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".scr",
 		".hta", ".jar", ".reg", ".lnk", ".url", ".cpl", ".msc", ".pif", ".application", ".appref-ms", ".settingcontent-ms", ".sys", ".dll",
+		// Run by an interpreter when one is installed: opening the file is running it.
+		".py", ".pyw", ".pyc", ".pyz", ".pyzw", ".rb", ".rbw", ".php", ".phar", ".sh", ".bash", ".zsh", ".pl", ".lua", ".tcl", ".ahk", ".au3", ".jnlp", ".mjs", ".cjs",
+		".ps1xml", ".psd1", ".sct", ".ws", ".inf", ".chm", ".gadget", ".xll", ".msix", ".msixbundle", ".appx", ".appxbundle", ".appinstaller", ".iso", ".img", ".vhd", ".vhdx", ".library-ms", ".search-ms", ".theme", ".diagcab",
 	};
 
 	static async Task<JsonNode?> Open(ProcessStartInfo what, string hint, JsonObject result)
@@ -710,7 +713,7 @@ static class Opener
 		var isDirectory = Directory.Exists(full);
 		if (!isDirectory && !File.Exists(full)) throw new UserFacing("That file doesn't exist any more.");
 		if (!isDirectory && Executable.Contains(System.IO.Path.GetExtension(full)))
-			throw new UserFacing("That's a program or script. I don't run those from a file path; ask me to open the app instead.");
+			throw new UserFacing("That's a program or script, and opening it would run it. I can show it in VS Code instead.");
 		var hint = isDirectory ? System.IO.Path.GetFileName(full) : System.IO.Path.GetFileNameWithoutExtension(full);
 		return Open(new ProcessStartInfo(full) { UseShellExecute = true }, hint, new JsonObject { ["opened"] = full, ["kind"] = isDirectory ? "folder" : "file" });
 	}
