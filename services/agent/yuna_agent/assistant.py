@@ -524,7 +524,7 @@ class Assistant:
 		wanted = intents.clean(name)
 		wanted = APP_ALIASES.get(wanted, wanted)
 		apps = await self._catalogue()
-		risky = re.compile(r"\b(uninstall|remove|restore|reset|backup|repair|private browsing|recovery)\b", re.I)
+		risky = re.compile(r"\b(uninstall\w*|remov\w+|restor\w+|reset\w*|backup\w*|repair\w*|private browsing|recover\w*)\b", re.I)  # whole word families: "Uninstaller", "Removal Tool", "Recovery Drive"
 		scored = []
 		for app in apps:
 			label = intents.clean(app["name"])
