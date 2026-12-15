@@ -54,9 +54,14 @@ from .matcher import CONSENT, best_option, express_value, normalize, option_for_
 from .screen_find import ocr_match
 from .permissions import PermissionGate, origin_of, params_hash
 from .sites import site_host
+from .surfaces import is_window
 from .store import Store
 
 log = logging.getLogger("yuna.controller")
+# "Leave that blank" while a form question is open, and the answer that stands for it.
+SKIP = re.compile(r"^(?:skip|skip (?:it|that|this|this one|that one)|leave (?:it|that|this)(?: one)? (?:blank|empty|out)|leave (?:it|that)|blank|nothing|none of (?:them|these)|not applicable|n/?a|next(?: one)?|i don'?t (?:know|have (?:one|it))|छोड|छोडिदेऊ|khali)$", re.I)
+BLANK = "\0blank"
+DONE_TEXT = re.compile(r"\b(thank you|thanks for|success(?:ful(?:ly)?)?|received|submitted|saved|completed?|confirmed|all set|we'?ll be in touch)\b", re.I)
 MATERIAL_LABEL = re.compile(r"\b(name|email|program|major|intake|term|course|amount|total|price|quantity|date of birth)\b", re.I)
 
 
@@ -93,6 +98,7 @@ class Controller:
 		self._written: dict[str, str] = {}  # element id -> value Yuna last wrote (to recognise user edits)
 		self._workflow_hints: dict[str, str] = {}
 		self._back_moves = 0
+		self._stuck = 0  # times in a row that Next led to the same questions
 		self._final_answer_heard = ""  # last finalized user words, used to ground model-relayed approvals
 		self._submitted_tasks: set[str] = set()  # tasks whose submit click was sent (receipt = completion)
 
@@ -200,6 +206,9 @@ class Controller:
 			self.confirmations.resolve_latest(answer == "approve")
 			if answer in ("approve", "deny"):
 				return
+		windows = getattr(self.assistant, "windows", None)
+		if windows is not None and windows.question is not None and await windows.answer(text):
+			return  # an app asked "save changes?" while closing, and this was the answer
 		self._final_answer_heard = text
 		# "Post this: Do not miss it. See you!" is one request: not split at sentences, not mistaken for filling a form.
 		if self.assistant is not None and not self._awaiting_reply() and carries_own_words(text):
@@ -401,8 +410,14 @@ class Controller:
 			self.task.execution_generation += 1
 			self.task.status = TaskStatus.cancelled
 			self._cancel_waiter("replaced")
-		target = self._selected_target
-		if target is not None:
+		target, here = self._selected_target, getattr(self.browser, "window_target", None)
+		window = None
+		if here is not None:
+			with contextlib.suppress(CDPError, asyncio.TimeoutError, OSError):
+				window = await asyncio.wait_for(here(), 8)
+		if window is not None:
+			target = self._selected_target = window  # the form in the window the owner is in: any app, or their own browser
+		elif target is not None:
 			# The tab captured at activation may have closed since; fall back to the focused one.
 			try:
 				live = {t["targetId"]: t for t in await asyncio.wait_for(self.browser.page_targets(), 3)}
@@ -432,6 +447,7 @@ class Controller:
 		self._written.clear()
 		self._acks.clear()
 		self._back_moves = 0
+		self._stuck = 0
 		self._workflow_hints = {}
 		if workflow:
 			self.task.workflow_id = workflow["workflow_id"]
@@ -512,6 +528,8 @@ class Controller:
 	def _plan(self, field: ObservedField, task_field: TaskField, profile: dict[str, str]) -> tuple[str, str | None, str]:
 		"""('fill', entry, source) | ('ask', None, reason) | ('consent', None, '') | ('skip', None, reason)"""
 		decision = self._decision_for(field)
+		if decision == BLANK:
+			return "skip", None, "left blank, as you asked"
 		if decision is not None:
 			entry, problem = express_value(field, decision)
 			if entry is None:
@@ -535,7 +553,7 @@ class Controller:
 	def _same_value(field: ObservedField, entry: str) -> bool:
 		if field.kind in (FieldKind.select, FieldKind.radio):
 			return normalize(field.value) == normalize(entry)
-		return field.value.strip() == entry.strip()
+		return _same_text(field.kind, field.value, entry)
 
 	async def _form_flow(self, generation: int) -> None:
 		task = self.task
@@ -573,7 +591,7 @@ class Controller:
 					task_field.status = FieldStatus.pending
 					continue
 				if plan == "skip":
-					if task_field.status == FieldStatus.pending:
+					if task_field.status in (FieldStatus.pending, FieldStatus.missing):
 						task_field.status = FieldStatus.skipped
 					continue
 				if plan == "ask":
@@ -679,12 +697,14 @@ class Controller:
 		self.publish()
 		self.say(prompt, "question")
 		answer = str(await self._wait("answer", generation))
+		if SKIP.match(answer.strip(" .,!?")):
+			answer = BLANK
 		# The user's answer stands even if they corrected something else in the same breath.
 		self._record_decision(field, answer, "answer")
 		self._check(generation)
 		task.question = None
 		task.status = TaskStatus.running
-		task.status_detail = f"Got it: {answer}."
+		task.status_detail = "Left blank." if answer == BLANK else f"Got it: {answer}."
 		self.publish()
 		return answer
 
@@ -757,7 +777,7 @@ class Controller:
 			observed = entry if observed == "checked" else ""
 		task_field.observed_value = observed
 		task_field.proposed_value = entry
-		matches = normalize(observed) == normalize(entry) if field.kind in (FieldKind.select, FieldKind.radio) else observed.strip() == entry.strip()
+		matches = normalize(observed) == normalize(entry) if field.kind in (FieldKind.select, FieldKind.radio) else _same_text(field.kind, observed, entry)
 		task_field.status = FieldStatus.verified if matches else FieldStatus.error
 		self._written[field.field_id] = observed
 		self._ack_if_corrected(task_field)
@@ -845,6 +865,11 @@ class Controller:
 			return
 		try:
 			rect = await self.browser.bounds(task.target_id, element_id)
+			if is_window(task.target_id):
+				if rect is not None:
+					place = {"x": int(rect.x), "y": int(rect.y), "w": int(rect.width), "h": int(rect.height)}
+					self._emit(EventType.highlight, {"screen_rect": place, "label": label, "style": style, "element_id": element_id})
+				return
 			metrics = await self.browser.metrics(task.target_id)
 		except (CDPError, asyncio.TimeoutError):
 			return
@@ -874,7 +899,22 @@ class Controller:
 				raise Superseded(result.detail)
 			raise CDPError(result.detail)
 		async with self.busy("Waiting for the next page"):
-			await self.browser.wait_for_change(task.target_id, observation.url, observation.heading, timeout=8)
+			after = await self.browser.wait_for_change(task.target_id, observation.url, observation.heading, timeout=8)
+			if after is None:
+				after = await self.browser.observe(task.target_id)  # no change was seen in time: look, don't assume
+		# The same questions again means the page refused to go on. Pressing Next over and over would never help.
+		same = [f.label for f in after.fields] == [f.label for f in observation.fields] and after.heading == observation.heading
+		self._stuck = self._stuck + 1 if same and observation.fields else 0
+		if self._stuck >= 2:
+			says = "; ".join([*after.errors, *(f"{f.label}: {f.validation_message}" for f in after.fields if f.validation_message)][:3])
+			blank = [label for label, value in task.decisions.items() if value == BLANK]
+			task.status = TaskStatus.blocked
+			task.blocker = "the page won't go on"
+			task.status_detail = "The page won't go to the next step."
+			why = f" It says: {says}." if says else f" You left {blank[0]} blank, and it may be needed." if blank else ""
+			self.say(f"The page won't go to the next step.{why} Tell me what to change, or fix it there and say continue.", "error", private=bool(says))
+			self.publish()
+			raise Superseded("stuck")
 
 	async def _go_back_for_off_page_decisions(self, generation: int, observation: PageObservation) -> bool:
 		"""A correction for a field on an earlier step: go back to it (bounded), rather than restarting the form."""
@@ -886,6 +926,7 @@ class Controller:
 			for task_field in task.fields.values()
 			if normalize(task_field.label) in task.decisions
 			and normalize(task_field.label) not in visible_labels
+			and task.decisions[normalize(task_field.label)] != BLANK
 			and normalize(task_field.observed_value) != normalize(task.decisions[normalize(task_field.label)])
 			and task_field.status != FieldStatus.verified
 		]
@@ -1003,6 +1044,9 @@ class Controller:
 		if after and after.receipt_reference:
 			await self._finish_with_receipt(after)
 			return
+		if after and not after.errors and self._went_through(current, after):
+			self._finish_submitted(after)
+			return
 		if after and (after.errors or any(field.validation_message for field in after.fields)):
 			task.approval = None
 			task.status = TaskStatus.running
@@ -1017,6 +1061,27 @@ class Controller:
 		task.status_detail = "I clicked submit but couldn't confirm it went through. I won't resend it."
 		self.say("I couldn't confirm the submission. I won't send it again; say continue and I'll check the page.", "error")
 		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
+		self.publish()
+
+	@staticmethod
+	def _went_through(before: PageObservation, after: PageObservation) -> bool:
+		"""No reference number, but the form itself is gone and the page says it worked (or the window closed on OK)."""
+		if any(f.validation_message for f in after.fields) or {f.field_id for f in before.fields} & {f.field_id for f in after.fields}:
+			return False
+		return after.heading == "(closed)" or bool(DONE_TEXT.search(f"{after.heading} {after.review_text} {after.title}"))
+
+	def _finish_submitted(self, observation: PageObservation) -> None:
+		task = self.task
+		assert task is not None
+		closed = observation.heading == "(closed)"
+		task.outcome = "Done. The window closed after I pressed the button." if closed else f"Submitted. The page says: {(observation.heading or observation.title)[:120]}."
+		task.status, task.status_detail = TaskStatus.completed, task.outcome
+		task.evidence = [f"url:{observation.url}", observation.heading[:200]]
+		task.approval = None
+		self._emit(EventType.clear_highlight, {})
+		self.say(task.outcome, "result", private=True)
+		self.store.record_activity(task.task_id, task.kind, task.status.value, task.goal, task.evidence)
+		self.last_completed = task
 		self.publish()
 
 	def _approval_params(self, observation: PageObservation, button: ObservedButton, consents: list[ObservedField]) -> dict[str, str]:
@@ -1385,6 +1450,11 @@ class Controller:
 				metrics = await self.browser.metrics(target["targetId"])
 			except (BrowserUnavailable, CDPError, asyncio.TimeoutError):
 				found, metrics = None, None
+			if found and is_window(target["targetId"]):
+				r = found["bounds"]
+				self._emit(EventType.highlight, {"screen_rect": {"x": r["x"], "y": r["y"], "w": r["width"], "h": r["height"]}, "label": found["text"], "style": "point"})
+				self.say(f"It's here: “{found['text']}”.", "result", private=True)
+				return
 			if found and metrics and found.get("confidence", 0) >= 0.5:
 				self._emit(
 					EventType.highlight,
@@ -1454,6 +1524,21 @@ VOICE_UI = {
 	"ui_shadow": {"action": "hide", "to": "tiny"},
 	"ui_arise": {"action": "show"},
 }
+
+
+def _same_text(kind: FieldKind, shown: str, wanted: str) -> bool:
+	"""Whether a box holds what was entered. Phone and number boxes may add their own spaces, dashes and commas."""
+	if shown.strip() == wanted.strip():
+		return True
+	if kind == FieldKind.number:
+		try:
+			return float(shown.replace(",", "").replace(" ", "")) == float(wanted.replace(",", "").replace(" ", ""))
+		except ValueError:
+			return False
+	if kind == FieldKind.tel:
+		has, want = (re.sub(r"\D", "", v) for v in (shown, wanted))
+		return bool(want) and (has == want or (len(want) >= 7 and len(has) - len(want) <= 3 and has.endswith(want)))  # the box may add a country code
+	return normalize(shown) == normalize(wanted) and len(shown.strip()) == len(wanted.strip())
 
 
 def spell_reference(reference: str) -> str:

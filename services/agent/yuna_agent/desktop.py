@@ -51,12 +51,22 @@ COMMANDS = {
 	"files.recycle",  # to the Recycle Bin only; there is no permanent delete anywhere
 	"clipboard.read",  # only after the owner said yes to that one read
 	"windows.state",  # minimise / maximise / restore one window
-	"notify",  # a Windows notification (reminders)
 	"files.check_upload",  # may this file be handed to a website? (shell: File access, protected places; reads nothing)
 	"image.save",  # save a picture of a web page to Pictures\\Screenshots
 	"screen.capture",  # one window or the screen as an image, to look at; nothing is saved
 	"screen.share",  # show / update / remove the "Yuna is watching your screen" indicator
 	"camera",  # the webcam window: open, capture, retake, save, close
+	"windows.close",  # ask one window to close, as its X does; reports a "save changes?" question, never discards
+	"ui.snapshot",  # the controls and text of one window (UI Automation), each with a short reference
+	"ui.act",  # one action on one reference: click, set, check, select, focus, read; verified
+	"keys.chord",  # a named shortcut from a fixed list (copy, undo, new tab, snap left…)
+	"mouse",
+	"browsers.info",  # the owner's default browser and the installed ones
+	"browsers.open",  # a web address in the owner's own browser and profile
+	"accounts.list",  # saved sign-ins by site and account name; a password is never returned by any command
+	"accounts.save",
+	"accounts.forget",
+	"accounts.fill",  # Windows writes the saved password into the page itself
 }
 
 
@@ -74,19 +84,54 @@ class DesktopBridge:
 		self._pending: dict[str, asyncio.Future] = {}
 		self.version = ""
 		self.ready_at = 0.0
-		self.context: dict = {}  # foreground window when Yuna was opened: {hwnd, title, process}
+		self.commands: set[str] | None = None  # what the connected shell can do; None = an older shell that didn't say
+		# Desktop awareness, kept current by events from Windows: open windows front to back, and the order they were used.
+		self.windows: list[dict] = []
+		self._recent: list[int] = []
 
 	@property
 	def available(self) -> bool:
 		return bool(self.version)
 
-	def hello(self, version: str) -> None:
+	def hello(self, version: str, commands: list[str] | None = None) -> None:
 		self.version = version or "unknown"
 		self.ready_at = time.time()
+		self.commands = set(commands) if commands else None
+		if missing := sorted(COMMANDS - self.commands) if self.commands else ["(the app didn't say what it can do)"]:
+			log.warning("the desktop app is older than this agent; missing: %s", ", ".join(missing))
 		log.info("windows layer ready (winhost %s)", self.version)
+
+	@property
+	def outdated(self) -> bool:
+		"""The desktop app was built before this agent, so some actions can't work until it is rebuilt or updated."""
+		return self.available and (self.commands is None or bool(COMMANDS - self.commands))
+
+	# ------------------------------------------------------------------ what's open
+
+	def update_windows(self, windows: list[dict], foreground: int) -> None:
+		self.windows = [w for w in windows if w.get("hwnd")]
+		open_now = {w["hwnd"] for w in self.windows}
+		if foreground in open_now:
+			self._recent = [foreground, *(h for h in self._recent if h != foreground)]
+		self._recent = [h for h in self._recent if h in open_now]
+
+	def window(self, hwnd: int) -> dict | None:
+		return next((w for w in self.windows if w["hwnd"] == hwnd), None)
+
+	def recent_windows(self) -> list[dict]:
+		"""Most recently used first. Yuna's own windows are never in it, so the first is where the owner is working."""
+		by_hwnd = {w["hwnd"]: w for w in self.windows}
+		used = [by_hwnd[h] for h in self._recent if h in by_hwnd]
+		return used + [w for w in self.windows if w["hwnd"] not in self._recent and not w.get("minimized")]
+
+	def current_window(self) -> dict | None:
+		return next(iter(w for w in self.recent_windows() if not w.get("minimized")), None)
+
+	# ------------------------------------------------------------------ requests
 
 	def gone(self) -> None:
 		self.version = ""
+		self.windows, self._recent = [], []
 		for future in self._pending.values():
 			if not future.done():
 				future.set_exception(DesktopUnavailable("The desktop app disconnected."))
@@ -97,6 +142,8 @@ class DesktopBridge:
 			raise DesktopError(f"not allowed: {cmd}")
 		if not self.available:
 			raise DesktopUnavailable("The Yuna desktop app isn't connected, so I can't control Windows right now.")
+		if self.commands is not None and cmd not in self.commands:
+			raise DesktopError("The Yuna app on this PC is an older version that can't do that. Update or rebuild Yuna, then try again.")
 		request_id = new_id("dsk")
 		future: asyncio.Future = asyncio.get_running_loop().create_future()
 		self._pending[request_id] = future

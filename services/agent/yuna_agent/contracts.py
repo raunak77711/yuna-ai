@@ -290,7 +290,8 @@ class ClientCommand(BaseModel):
 		"live_audio",
 		"subscribe",
 		"desktop_result",  # shell -> agent: outcome of a desktop_request
-		"desktop_hello",  # shell -> agent: the Windows layer is available
+		"desktop_hello",  # shell -> agent: the Windows layer is available, and which commands this shell knows
+		"desktop_windows",  # shell -> agent: the open windows changed (never logged)
 		"cloud_consent",  # shell -> agent: the owner answered a cloud-transfer question
 		"confirm",  # shell -> agent: the owner answered a confirmation card
 		"reading_progress",  # shell -> agent: a paragraph was read to the end, or reading was interrupted

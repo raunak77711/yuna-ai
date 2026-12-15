@@ -94,6 +94,10 @@ class BrowserPages:
 		targets = await self.browser.page_targets()
 		return [{"number": i + 1, "id": t["targetId"], "title": t.get("title", "")[:120], "url": t.get("url", "")} for i, t in enumerate(targets)]
 
+	def _window(self, target_id: str):
+		"""The window side of surfaces.py when the target is a window rather than a tab, else None."""
+		return self.browser.windows if str(target_id).startswith("win:") else None
+
 	async def current(self, preferred: str | None = None) -> dict | None:
 		targets = await self.browser.page_targets()
 		if preferred and any(t["targetId"] == preferred for t in targets):
@@ -118,6 +122,15 @@ class BrowserPages:
 	async def wait_loaded(self, target_id: str, timeout: float = 20) -> bool:
 		deadline = time.monotonic() + timeout
 		await asyncio.sleep(0.3)
+		if windows := self._window(target_id):
+			last = None
+			while time.monotonic() < deadline:  # a window is ready when two looks agree
+				look = (await windows.look(target_id)).signature
+				if look == last:
+					return True
+				last = look
+				await asyncio.sleep(0.25)
+			return False
 		while time.monotonic() < deadline:
 			try:
 				if await self.browser.evaluate(target_id, "document.readyState", timeout=3) == "complete":
@@ -128,9 +141,20 @@ class BrowserPages:
 		return False
 
 	async def activate(self, target_id: str) -> None:
+		if windows := self._window(target_id):
+			await windows.desktop.call("windows.focus", hwnd=int(target_id[4:]))
+			return
 		await self.browser.cdp.send("Target.activateTarget", {"targetId": target_id})
 
 	async def close(self, target_id: str) -> bool:
+		if windows := self._window(target_id):
+			before = await windows.look(target_id)
+			await windows.press_key(target_id, "close_tab")
+			await asyncio.sleep(0.4)
+			try:
+				return (await windows.look(target_id)).signature != before.signature
+			except CDPError:
+				return True  # it was the last tab, so the window closed with it
 		await self.browser.ensure_connected()
 		result = await self.browser.cdp.send("Target.closeTarget", {"targetId": target_id})
 		await asyncio.sleep(0.2)
@@ -138,10 +162,16 @@ class BrowserPages:
 		return bool(result.get("success", True)) and not still_open
 
 	async def scroll(self, target_id: str, direction: str) -> dict:
+		if windows := self._window(target_id):
+			await windows.press_key(target_id, {"down": "page_down", "up": "page_up", "top": "document_start", "bottom": "document_end"}[direction])
+			return {}
 		amount = {"down": "innerHeight*0.85", "up": "-innerHeight*0.85", "top": "-document.body.scrollHeight", "bottom": "document.body.scrollHeight"}[direction]
 		return await self.browser.evaluate(target_id, f"(() => {{ const before = scrollY; scrollBy({{top: {amount}, behavior: 'instant'}}); return {{before, after: scrollY, height: document.body.scrollHeight}}; }})()")
 
 	async def find(self, target_id: str, text: str) -> dict:
+		if windows := self._window(target_id):
+			body = " ".join((await windows.look(target_id)).texts).lower()
+			return {"count": body.count(text.lower()), "highlighted": False}
 		needle = json.dumps(text[:200])
 		return await self.browser.evaluate(
 			target_id,
@@ -151,12 +181,20 @@ class BrowserPages:
 		)
 
 	async def structure(self, target_id: str) -> dict:
+		if windows := self._window(target_id):
+			page = await windows.page_map(target_id)
+			return {"title": page["title"], "url": page["url"], "headings": page["headings"], "buttons": [e["name"] for e in page["elements"] if e["role"] == "button"], "inputs": [{"label": e["name"], "type": e.get("type", "")} for e in page["elements"] if e["role"] in ("textbox", "combobox")], "forms": 0}
 		return await self.browser.evaluate(target_id, STRUCTURE_JS, timeout=8)
 
 	async def article(self, target_id: str) -> dict:
+		if windows := self._window(target_id):
+			return await windows.text_blocks(target_id)
 		return await self.browser.evaluate(target_id, ARTICLE_JS, timeout=10)
 
 	async def visible_text(self, target_id: str) -> str:
+		if windows := self._window(target_id):
+			look = await windows.look(target_id)
+			return "\n".join(dict.fromkeys(e["name"] for e in look.elements if e["role"] in ("text", "link", "button") and e["name"] and not e.get("offscreen")))[:8000]
 		return str(await self.browser.evaluate(target_id, VISIBLE_TEXT_JS, timeout=6) or "")
 
 

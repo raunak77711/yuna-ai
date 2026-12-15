@@ -18,6 +18,7 @@ from .browser.cdp import CDPError
 from .browser.pages import host
 from .contracts import Action, ActionKind, ApprovalRequest, now_ms
 from .permissions import origin_of, params_hash
+from .surfaces import is_window
 from .semantics import ORDINAL, RISK_WORDS, RISKY_URL, ordinal, plain, resolve, risk_of
 
 log = logging.getLogger("yuna.web")
@@ -96,7 +97,7 @@ class WebSkill:
 	async def _page(self) -> tuple[dict, dict]:
 		target = await self.a.browse._target()
 		url = target.get("url", "")
-		if not url.startswith(("http://", "https://")):
+		if not url.startswith(("http://", "https://", "app://")):
 			raise Refused("There's no web page open. Ask me to open a website first.")
 		if self.controller and self.controller.gate.capability_missing(url, "read"):
 			raise Refused(f"You've blocked {host(url)}, so I won't read or use it.")
@@ -196,7 +197,9 @@ class WebSkill:
 
 	async def where_am_i(self) -> dict:
 		target, page = await self._page()
-		parts = [f"You're in the Yuna browser, on {host(page['url'])}: {page['title'] or 'an untitled page'}."]
+		where = "the Yuna browser" if not is_window(target["targetId"]) else (target.get("window") or {}).get("process", "").capitalize() or "a window"
+		on = f", on {host(page['url'])}" if page["url"].startswith("http") else ""
+		parts = [f"You're in {where}{on}: {page['title'] or 'an untitled page'}."]
 		if page["headings"]:
 			parts.append(f"The main heading is {page['headings'][0]}.")
 		if page["focused"]:
@@ -606,7 +609,7 @@ class WebSkill:
 			timeout=self.sign_in_timeout, poll=self.sign_in_poll,
 		)
 
-	async def sign_in(self, site: str = "") -> dict:
+	async def sign_in(self, site: str = "", account: str = "") -> dict:
 		if site and (url := SIGN_IN_PAGES.get(site.strip().lower()) or site_url(site)):
 			await self.a.browse.browse(url)
 		target, page = await self._page()
@@ -629,6 +632,9 @@ class WebSkill:
 			if not page["login"]["wall"]:
 				return _private(True, "I opened the sign-in, but I don't see a sign-in form. Carry on yourself if it's there.")
 		name = host(page["url"])
+		accounts = getattr(self.a, "accounts", None)
+		if accounts is not None and (known := await accounts.sign_in(target, page, account)) is not None:
+			return known
 		outcome = await self._wait_for_user(target, page, name, "sign in")
 		said = {"signed_in": "You're signed in.", "timeout": "I stopped waiting. Say help me sign in when you're ready.", "cancelled": ""}[outcome]
 		return _private(outcome == "signed_in", said)

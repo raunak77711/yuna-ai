@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 
 from .semantics import ORDINAL, ordinal
+from .web import site_url
 
 NOUN = r"(?: (?:one|video|result|post|article|link|story|item|short|भिडियो|भिडिओ))?"
 NE_ORDINAL = r"(?P<n>पहिलो|दोस्रो|तेस्रो|चौथो|पाँचौं|पाँचौ|अन्तिम|pahilo|dosro|doshro|tesro|chautho|panchau)"
@@ -33,7 +34,57 @@ def _screenshot(m: re.Match) -> tuple[str, dict]:
 	return "take_screenshot", {}
 
 
+IT = r"(?: (?:it|this|that|here))?"
+BROWSER = r"(?:my |the )?(?P<b>firefox|google chrome|chrome|microsoft edge|edge|vivaldi|opera|brave|yuna browser|(?:default |own |normal |usual )?browser)"
+
+
+def _named_browser(m: re.Match) -> tuple[str, dict] | None:
+	site = m.group("s").strip()
+	if site_url(site) is None:
+		return None  # an app or a file, not a website
+	browser = (m.groupdict().get("b") or "").strip()
+	return "open_website", {"site": site, **({"browser": browser} if browser else {}), **({"background": True} if "background" in m.string else {})}
+
+
+# not windows: closing these means something else, and "shut down the computer" must never reach a close
+NOT_A_WINDOW = re.compile(r"^(?:down\b.*|up|computer|pc|laptop|system|windows 11|yuna|yourself|card|eyes|mouth|door|tabs?|full ?screen|camera|webcam|file|menu|.*\b(?:account|deal|case|order|ticket|issue|card) ?)$")
+
+
+def close_target(words: str) -> tuple[str, dict] | None:
+	bare = re.sub(r"^(?:(?:the|my|this|that) )+", "", words.strip())
+	return None if NOT_A_WINDOW.match(bare) else ("close_window", {"target": bare})
+
+
+def _keys(name: str):
+	return lambda m: ("shortcut", {"name": name})
+
+
 PATTERNS: list[tuple[re.Pattern, object]] = [
+	# the user's own words, typed where the cursor is ("Type: close the window." types it)
+	(re.compile(r"^(?:type|dictate)(?: this| the following)?(?::|,| -)? (?P<text>(?!.+ (?:in|into|in to) (?:the |my )?[\w ]+(?: box| field| bar)?$).+)$|^(?:type|dictate)(?: this)?: ?(?P<text2>.+)$"), lambda m: ("type_text", {"text": m.group("text") or m.group("text2")})),
+	# everyday keys
+	(re.compile(rf"^undo{IT}$"), _keys("undo")), (re.compile(rf"^redo{IT}$"), _keys("redo")), (re.compile(rf"^copy{IT}$"), _keys("copy")), (re.compile(r"^cut(?: it| this| that)?$"), _keys("cut")), (re.compile(rf"^paste{IT}$"), _keys("paste")),
+	(re.compile(r"^select (?:all|everything)(?: of it| the text)?$"), _keys("select_all")), (re.compile(r"^(?:press save|save (?:this|the|my) (?:file|document|work|page))$"), _keys("save")),
+	(re.compile(r"^(?:open )?(?:a )?new tab$"), _keys("new_tab")), (re.compile(r"^(?:go to )?(?:the )?next tab$"), _keys("next_tab")), (re.compile(r"^(?:go to )?(?:the )?previous tab$"), _keys("previous_tab")),
+	(re.compile(r"^(?:reopen|bring back) (?:the |that )?(?:last |closed )?tab$"), _keys("reopen_tab")), (re.compile(r"^(?:refresh|reload)(?: (?:it|this|the|this page|the page))?$"), _keys("refresh")),
+	(re.compile(r"^zoom in$|^make (?:it|this|the text) bigger$"), _keys("zoom_in")), (re.compile(r"^zoom out$|^make (?:it|this|the text) smaller$"), _keys("zoom_out")), (re.compile(r"^(?:reset|normal) zoom$"), _keys("zoom_reset")),
+	(re.compile(r"^(?:go |enter |exit |leave |toggle )?full ?screen$"), _keys("full_screen")), (re.compile(r"^show (?:me )?(?:the|my) desktop$"), _keys("show_desktop")), (re.compile(r"^(?:open |show )?task view$"), _keys("task_view")),
+	(re.compile(r"^open (?:the )?start(?: menu)?$"), _keys("start_menu")), (re.compile(r"^(?:delete|remove) (?:the )?(?:last|previous) word$"), _keys("delete_word")),
+	(re.compile(r"^(?:snap|put|move) (?:it|this|this window|the window)(?: (?:to|on) the)? left(?: half| side)?$"), _keys("snap_left")), (re.compile(r"^(?:snap|put|move) (?:it|this|this window|the window)(?: (?:to|on) the)? right(?: half| side)?$"), _keys("snap_right")),
+	# the mouse
+	(re.compile(r"^(?P<a>right|double)[- ]click(?: on)?(?: the)? (?P<name>.+)$"), lambda m: ("mouse", {"action": f"{m.group('a')}_click", "name": m.group("name")})),
+	(re.compile(r"^(?:move|put|point) the (?:mouse|cursor|pointer) (?:to|on|over|at)(?: the)? (?P<name>.+)$"), lambda m: ("mouse", {"action": "move", "name": m.group("name")})),
+	# windows and browsers
+	(re.compile(r"^(?:what|which)(?: windows| apps| programs)?(?:'s| is| are| do i have) open$|^what(?:'s| is) open(?: right now)?$|^(?:list|read)(?: me)? (?:my |the )?(?:open )?windows$|^(?:what|which) (?:window|app) (?:is this|am i in)$"), lambda m: ("list_windows", {})),
+	(re.compile(rf"^(?:open|go to) (?P<s>.+?) (?:in|with|using) {BROWSER}(?: in the background)?$"), _named_browser),
+	(re.compile(r"^open (?P<s>.+?) in the background$"), _named_browser),
+	(re.compile(rf"^(?:always )?(?:open (?:websites|links|web pages|everything) in|use) {BROWSER}(?: for (?:websites|browsing|the web|everything))?$"), lambda m: ("set_browser", {"which": m.group("b")})),
+	# saved sign-ins (the password is typed into Windows, never said)
+	(re.compile(r"^(?:save|remember|store|add) (?:my |a |this )?(?:sign ?-?in|log ?-?in|password|account)(?: details)?(?: (?:for|to|on) (?P<site>.+?))?(?: as (?:my )?(?P<nickname>[\w ]+?)(?: account)?)?$"), lambda m: ("save_account", {k: v for k, v in (("site", m.group("site")), ("nickname", m.group("nickname"))) if v})),
+	(re.compile(r"^(?:what|which|list)(?: my)? (?:saved )?(?:sign ?-?ins|log ?-?ins|accounts|passwords)(?: (?:do (?:you|i) have|are)(?: saved)?)?$"), lambda m: ("list_accounts", {})),
+	(re.compile(r"^(?:forget|delete|remove) my (?:saved )?(?:sign ?-?in|log ?-?in|password|account)(?: (?:for|on) (?P<site>.+))?$"), lambda m: ("forget_account", {"site": m.group("site")} if m.group("site") else {})),
+	(re.compile(r"^(?:this is|call this) (?:my )?(?P<nickname>[\w ]+?) account$"), lambda m: ("name_account", {"nickname": m.group("nickname")})),
+	(re.compile(r"^(?:sign|log) ?(?:me )?in(?: (?:to|on) (?P<s>[\w .-]+?))? (?:as|with|using)(?: my)? (?P<acc>[\w .@+-]+?)(?: account)?$"), lambda m: ("sign_in", {"site": m.group("s") or "", "account": m.group("acc")})),
 	# screenshots
 	(re.compile(r"^(?:take|grab|capture)(?: me)?(?: a| an)?(?: full[- ]page| whole[- ]page| entire[- ]page)? ?screen ?shot\b.*|^screenshot\b.*|screenshot (?:लेऊ|लिनु|खिच|leu|khich).*"), _screenshot),
 	# camera

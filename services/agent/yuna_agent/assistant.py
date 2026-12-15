@@ -37,6 +37,9 @@ from .files import FileSkill
 from .reminders import ReminderSkill
 from .shopping import ShoppingSkill, shopping_followup
 from .writing import WritingSkill
+from .accounts import AccountSkill
+from .windows import SHORTCUTS, WindowSkill
+from .surfaces import Surfaces
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
 from .media import YouTube
@@ -114,6 +117,7 @@ class Assistant:
 		self.desktop = desktop
 		self.brain = brain  # local model by default; Gemini only for jobs the owner switched on (brain.py)
 		self.store = store
+		self.surfaces = browser if isinstance(browser, Surfaces) else None  # every window, not only the Yuna browser
 		self.youtube = YouTube(browser)
 		self.nexus = Nexus()
 		self.context = Context()
@@ -122,6 +126,8 @@ class Assistant:
 		self._lanes: dict[str, asyncio.Task] = {}
 		self._apps: list[dict] = []
 		self._apps_at = 0.0
+		self.windows = WindowSkill(self)
+		self.accounts = AccountSkill(self)
 		self.browse = BrowseSkill(self)
 		self.web = WebSkill(self)
 		self.feed = FeedSkill(self)
@@ -194,6 +200,13 @@ class Assistant:
 			"at": time.time(),
 		}
 		return self.context.foreground
+
+	def follow(self, window: dict | None) -> None:
+		"""The owner moved to another window (a live event): "here" moves with them, also when Yuna wasn't opened by key."""
+		if window and window.get("hwnd") != self.context.foreground.get("hwnd"):
+			self.context.foreground = {"hwnd": window["hwnd"], "title": window.get("title", ""), "process": window.get("process", ""), "editable": False, "password": False, "at": time.time()}
+		elif window:
+			self.context.foreground["title"] = window.get("title", "")
 
 	def capture_foreground_soon(self) -> None:
 		self._start_in_lane("foreground", self.capture_foreground())
@@ -301,6 +314,7 @@ class Assistant:
 
 	def planning_context(self) -> str:
 		ctx = self.context
+		open_windows = getattr(self.desktop, "recent_windows", list)()[:8]
 		prefs = {}
 		with contextlib.suppress(Exception):
 			prefs = {k: v["value"] for k, v in self.store.preferences().items()}
@@ -308,6 +322,7 @@ class Assistant:
 			f"Now: {datetime.now().strftime('%A %d %B %Y, %H:%M')} (Nepal time if the host is in Nepal).",
 			f"Foreground window: {ctx.foreground.get('process', '?')} — {ctx.foreground.get('title', '')[:80]}"
 			+ (" (a text field is focused)" if ctx.foreground.get("editable") else ""),
+			f"Other open windows: {[w['process'] for w in open_windows[1:]]}",
 			f"Last music: {ctx.last_music.get('title', 'none')}",
 			f"Last files found: {[f['name'] for f in ctx.last_files[:5]]}",
 			f"Remembered preferences (user-approved): {prefs or 'none'}",
@@ -337,14 +352,23 @@ class Assistant:
 		return [
 			Tool("open_app", "Open or bring forward an installed Windows app by name (Spotify, VS Code, Word, WhatsApp, Notepad…).", {"name": Param(S, "App name as the user said it")}, self.open_app, slow=True, lane="app"),
 			Tool("switch_window", "Switch to another open window: 'previous' for the last app, or part of an app/window name.", {"target": Param(S, "'previous' or an app/window name")}, self.switch_window),
-			Tool("play_music", "Find a song, artist or video on YouTube in the Yuna browser and play it (verified).", {"query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
+			Tool("close_window", "Close a window, as its X button does: 'this', 'the other one', an app or title, or 'all'. The app still asks about unsaved work.", {"target": Param(S, "'this', 'other', 'all', or an app/window name", required=False)}, self.windows.close_window, lane="window", permission="change"),
+			Tool("list_windows", "Say which windows are open and which one the user is in.", {}, self.windows.list_windows),
+			Tool("shortcut", "Do an everyday keyboard action in the current window.", {"name": Param(S, "which", enum=sorted(SHORTCUTS))}, self.windows.shortcut, permission="change", audit_values=("name",)),
+			Tool("mouse", "Move the mouse to something, double-click or right-click it, or scroll.", {"action": Param(S, "action", enum=["move", "click", "double_click", "right_click", "scroll_up", "scroll_down"]), "name": Param(S, "what to point at, by name", required=False)}, self.windows.mouse, permission="change", audit_values=("action",)),
+			Tool("set_browser", "Choose where websites open: 'default' (the user's own default browser), a browser's name, or 'yuna' for the separate Yuna browser.", {"which": Param(S, "default, firefox, chrome, edge, vivaldi…, or yuna")}, self.windows.set_browser, permission="change", audit_values=("which",)),
+			Tool("list_accounts", "Say which websites have a saved sign-in (names only, never passwords).", {}, self.accounts.list_accounts),
+			Tool("save_account", "Save a sign-in for a website: Windows itself asks for the name and password. Never ask the user to say a password.", {"site": Param(S, "website, if not the current one", required=False), "nickname": Param(S, "what the user calls it, e.g. work", required=False)}, self.accounts.save_account, slow=True, permission="change", audit_values=("site",)),
+			Tool("forget_account", "Forget a saved sign-in, after a yes.", {"site": Param(S, "website", required=False), "account": Param(S, "which account", required=False)}, self.accounts.forget_account, permission="destructive", audit_values=("site",)),
+			Tool("name_account", "Give a saved sign-in a nickname, e.g. 'work' or 'personal'.", {"nickname": Param(S, "the nickname"), "account": Param(S, "which account", required=False), "site": Param(S, "website", required=False)}, self.accounts.name_account, permission="change"),
+			Tool("play_music", "Find a song, artist or video on YouTube and play it (verified).", {"query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
 			Tool("next_song", "Play a different song: alternative=true picks another result for the last request ('not that one'), false skips to YouTube's next.", {"alternative": Param(B, "true for another result of the same search", required=False)}, self.next_song, slow=True, lane="music"),
 			Tool("media_control", "Pause, resume, skip or go back in whatever is playing.", {"action": Param(S, "media action", enum=["pause", "resume", "next", "previous"])}, self.media_control, lane="music"),
 			Tool("set_volume", "Change the system volume: an exact level, or a relative change.", {"level": Param(N, "0-100 exact level", required=False), "change": Param(S, "relative change", required=False, enum=["up", "down", "up_a_lot", "down_a_lot", "mute", "unmute"])}, self.set_volume),
 			Tool("open_folder", "Open a standard folder in File Explorer.", {"folder": Param(S, "folder", enum=["downloads", "documents", "desktop", "pictures", "music", "videos", "home"])}, self.open_folder),
 			Tool("find_files", "Find the user's files by name words and/or kind, newest first.", {"query": Param(S, "words in the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=list(FILE_KINDS)), "folders": Param(B, "look for folders (projects) instead of files", required=False)}, self.find_files, lane="files"),
 			Tool("open_found", "Open one of the files or folders from the last find_files result (1 = first).", {"number": Param(N, "1-based position in the last results"), "with_app": Param(S, "'vscode' to open a folder/project in VS Code", required=False)}, self.open_found),
-			Tool("open_website", "Open a website in the Yuna browser: a URL, or a known site (news, youtube, gmail, github, linkedin…).", {"site": Param(S, "URL or site name")}, self.open_website, lane="browser"),
+			Tool("open_website", "Open a website in the user's own browser: a URL, or a known site (news, youtube, gmail, github, linkedin…).", {"site": Param(S, "URL or site name"), "browser": Param(S, "a browser the user named, e.g. firefox; 'yuna' for the Yuna browser", required=False), "background": Param(B, "true to open it without bringing it to the front", required=False)}, self.open_website, lane="browser"),
 			Tool("take_screenshot", "Save a picture to Pictures\\Screenshots: the screen, one window, the web page, the whole web page, or a region to crop.", {"target": Param(S, "what to capture", required=False, enum=["screen", "window", "page", "full_page", "region"])}, self.screen.screenshot),
 			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing", permission="change"),
 			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing", permission="change"),
@@ -356,7 +380,7 @@ class Assistant:
 			Tool("forget", "Forget a remembered preference.", {"key": Param(S, "what kind", enum=sorted(self.store.PREFERENCE_KEYS))}, self.forget, permission="change"),
 			Tool("hide_yuna", "Hide Yuna's on-screen capsule (Yuna keeps running and listening if wake is on).", {}, self.hide_yuna),
 			# ---- the Yuna browser and reading (browse.py)
-			Tool("browse", "Open a web page in the Yuna browser (its own profile): a URL or a site name (wikipedia, daraz, x, linkedin, gmail).", {"site": Param(S, "URL or site name")}, b.browse, lane="browser"),
+			Tool("browse", "Open a web page: a URL or a site name (wikipedia, daraz, x, linkedin, gmail).", {"site": Param(S, "URL or site name")}, b.browse, lane="browser"),
 			Tool("list_tabs", "List the tabs open in the Yuna browser.", {}, b.list_tabs),
 			Tool("switch_tab", "Bring a Yuna-browser tab to the front: its number or words from its title.", {"which": Param(S, "tab number or title words")}, b.switch_tab),
 			Tool("close_tab", "Close a Yuna-browser tab: 'this' for the current one, a number, or title words.", {"which": Param(S, "'this', a number, or title words", required=False)}, b.close_tab),
@@ -378,7 +402,7 @@ class Assistant:
 			Tool("where_am_i", "Say which page is open and what has the focus.", {}, web.where_am_i),
 			Tool("keep_scrolling", "Keep moving through a short-video feed (Shorts, TikTok) or a long page until told to stop. Never likes, follows or comments.", {}, self.feed.start),
 			Tool("feed_control", "Steer the scrolling: pause, resume, faster, slower, next, previous or stop.", {"action": Param(S, "action", enum=["start", "pause", "resume", "faster", "slower", "next", "previous", "stop"])}, self.feed.control),
-			Tool("sign_in", "Help the user sign in: open the sign-in page and wait while they type their own password.", {"site": Param(S, "website, if not the current one", required=False)}, web.sign_in, slow=True, permission="change"),
+			Tool("sign_in", "Sign in to a website with a saved sign-in, or wait while the user types their own password. Never ask for a password.", {"site": Param(S, "website, if not the current one", required=False), "account": Param(S, "which account, e.g. 'work' or an email, if the user said", required=False)}, web.sign_in, slow=True, permission="change"),
 			Tool("publish_post", "Publish a post on LinkedIn, X or the open page. Shows the exact text and waits for a yes before pressing Post.", {"text": Param(S, "the exact post text; empty publishes the last draft", required=False), "platform": Param(S, "where", required=False, enum=["linkedin", "x"])}, web.publish_post, slow=True, permission="destructive"),
 			Tool("upload_file", "Attach one of the user's files to the upload control on the current page, after a yes that names the file and website. Does not submit.", {"query": Param(S, "words from the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=["photo", "pdf", "document", "presentation", "spreadsheet", "video", "screenshot", "invoice", "image"]), "number": Param(N, "1-based position in the last found files", required=False), "field": Param(S, "which upload box", required=False)}, web.upload_file, slow=True, permission="destructive"),
 			Tool("forget_site", "Remove Yuna's saved permission to act on a website.", {"site": Param(S, "website")}, web.forget_site, permission="change", audit_values=("site",)),
@@ -452,7 +476,7 @@ class Assistant:
 			await self.desktop.call("browser.open", timeout=20)
 			return {"ok": True, "say": "The Yuna browser is open."}
 		if SITE_NAMES.get(wanted, wanted) in SITE_URLS:
-			return await self.open_website(wanted)  # websites open in Yuna's browser, never the default one
+			return await self.open_website(wanted)
 		folder = KNOWN_FOLDERS.get(intents.clean(name))
 		if folder:
 			return await self.open_folder(folder)
@@ -522,10 +546,15 @@ class Assistant:
 			spoken_nepali = self.context.language in ("ne", "mixed") or DEVANAGARI.search(query) or ROMAN_NEPALI.search(query)
 			if spoken_nepali and self.brain and self.brain.available:
 				search = await self.brain.music_search(query) or query  # -> "Sade Pearls"
-			result = await self._with_browser(lambda: self.youtube.play(search))
+			result = await self._play(search)
 			query = search
 		self.context.last_music = {"query": query, "title": result.get("title", ""), "choice": result.get("choice") or {}, "skipped": []}
 		return self._music_outcome(result)
+
+	async def _play(self, query: str, exclude: set[str] | None = None) -> dict:
+		if self.windows.uses_own_browser():
+			return await self.windows.play_on_youtube(query, exclude)
+		return await self._with_browser(lambda: self.youtube.play(query, exclude=exclude) if exclude else self.youtube.play(query))
 
 	def _music_outcome(self, result: dict) -> dict:
 		if result.get("ok"):
@@ -540,7 +569,7 @@ class Assistant:
 		if alternative and last.get("query"):
 			skip = {last.get("choice", {}).get("url"), *last.get("skipped", [])} - {None}
 			async with self.busy("Finding another one"):
-				result = await self._with_browser(lambda: self.youtube.play(last["query"], exclude=skip))
+				result = await self._play(last["query"], skip)
 			if result.get("choice"):
 				last.setdefault("skipped", []).append(last.get("choice", {}).get("url"))
 				last["choice"] = result["choice"]
@@ -632,10 +661,11 @@ class Assistant:
 		result = await self.desktop.call("open.path", path=item["path"])
 		return {"ok": True, "say": f"Opened {item['name']}.", "kind": result.get("kind")}
 
-	async def open_website(self, site: str) -> dict:
-		"""Always the Yuna browser: its own profile, started by Yuna, so it can be read and operated afterwards."""
+	async def open_website(self, site: str, browser: str = "", background: bool = False) -> dict:
+		"""The owner's own browser and profile, unless they chose the Yuna browser (windows.py)."""
 		url = site_url(site) or f"https://www.google.com/search?q={quote_plus(site.strip())}"
-		return await self.browse.browse(url)
+		named = intents.clean(browser).removesuffix(" browser")
+		return await self.browse.browse(url, which="" if named in ("yuna", "default", "my", "own") else named, background=bool(background), yuna=named == "yuna")
 
 	async def search_youtube(self, query: str) -> dict:
 		opened = await self.browse.browse(f"https://www.youtube.com/results?search_query={quote_plus(query)}")
@@ -656,6 +686,8 @@ class Assistant:
 			return {"ok": False, "say": "That's a password field, so I won't type there."}
 		result = await self.desktop.call("text.type", timeout=30, text=text, hwnd=hwnd)
 		window = result.get("window", {})
+		if result.get("verified") is False:
+			return {"ok": False, "say": f"I typed it, but {short_title(window)} doesn't show it. Click where it should go, then ask me again."}
 		return {"ok": True, "say": f"Typed it into {short_title(window)}. I haven't sent anything.", "typed_chars": result.get("typed")}
 
 	async def read_selection(self) -> dict:
@@ -816,14 +848,17 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(?:move|put) (?:it|this|that|that file|this file|the file|the (?P<n>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th) one) (?:in)?to (?:my |the )?(?P<f>desktop|documents|downloads|pictures|music|videos)(?: folder)?$"), lambda m: ("move_file", {"number": ORDINAL_WORDS.get(m.group("n") or "first", 1), "to_folder": m.group("f")})),
 	(re.compile(r"^(?:create|make)(?: me)? (?:a )?(?:new )?folder (?:called|named) (?P<name>.+?) (?:on|in) (?:my |the )?(?P<f>desktop|documents|downloads|pictures|music|videos)(?: folder)?$"), lambda m: ("create_folder", {"name": m.group("name"), "in_folder": m.group("f")})),
 	(re.compile(r"^(?:read|show|tell me)(?: me)? (?:what'?s on )?(?:my |the )?clipboard$|^what'?s (?:on|in) (?:my |the )?clipboard$"), lambda m: ("read_clipboard", {})),
-	(re.compile(r"^(?P<s>minimi[sz]e|maximi[sz]e|restore) (?:it|this|this window|the window|that window)$"), lambda m: ("window_state", {"state": {"minimise": "minimize", "maximise": "maximize"}.get(m.group("s"), m.group("s"))})),
+	(re.compile(r"^(?P<s>minimi[sz]e|maximi[sz]e|restore) (?:it|this|that|this one|that one|this window|the window|that window)$"), lambda m: ("window_state", {"state": {"minimise": "minimize", "maximise": "maximize"}.get(m.group("s"), m.group("s"))})),
 	# writing into apps (drafts only; nothing is sent or posted)
 	(re.compile(r"^(?:open )?(?:the )?(?P<proj>[\w .-]+?) (?:project|folder)? ?in (?:vs ?code|visual studio code) and (?:ask|tell) claude(?: code)? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p"), "project": m.group("proj").strip()})),
 	(re.compile(r"^(?:open (?:vs ?code|visual studio code) and )?(?:ask|tell) claude(?: code)?(?: in (?:vs ?code|visual studio code))? (?:to )?(?P<p>.+)$"), lambda m: ("ask_claude_code", {"prompt": m.group("p")})),
 	(re.compile(r"^(write|draft|compose|make)( me)? (a |an )?(tweet|post (on|for) (x|twitter)|x post)\b"), lambda m: ("write_post", {"platform": "x", "request": m.string})),
 	(re.compile(r"^(write|draft|compose|make)( me)? (a |an )?(linkedin post|post (on|for) linkedin)\b"), lambda m: ("write_post", {"platform": "linkedin", "request": m.string})),
 	(re.compile(r"^(write|draft|compose|prepare|send)( me)? (an? )?(e-?mail|mail)\b|^e-?mail \S+@\S+"), lambda m: ("write_email", {"request": m.string, **({"via": "mail_app"} if re.search(r"\b(outlook|mail app|default mail)\b", m.string) else {})})),
-	# windows and apps
+	# windows and apps ("close" on its own hides Yuna; a tab, the camera and a file have their own lines above)
+	(re.compile(r"^(?:close|quit|exit|shut) (?P<w>.+)$"), lambda m: routes.close_target(m.group("w"))),
+	(re.compile(r"^(?:यो|त्यो|yo|tyo)(?: window| app)? ?(?:बन्द गर|बन्द गरिदेऊ|banda gara|banda gardeu)$"), lambda m: ("close_window", {"target": "this"})),
+	(re.compile(r"^(?P<w>[\w .+'-]{2,30}) (?:बन्द गर|बन्द गरिदेऊ|banda gara|banda gardeu)$"), lambda m: ("close_window", {"target": m.group("w")})),
 	(re.compile(r"\b(switch|go) (back )?to (the )?(previous|last) (app|application|window|one)\b|अघिल्लो (app|window|एप)"), lambda m: ("switch_window", {"target": "previous"})),
 	(re.compile(r"^(take|grab) a screenshot\b|^screenshot\b|screenshot (लेऊ|लिनु|खिच)"), lambda m: ("take_screenshot", {})),
 	(re.compile(r"^(hide|dismiss)( yourself| yuna)?$|^go away$|^(yuna )?(लुक|लुकाऊ)"), lambda m: ("hide_yuna", {})),
@@ -840,7 +875,7 @@ COMPOUND = re.compile(r"\b(and then|then)\b| अनि | ani | kholera |खो�
 
 
 # Commands that carry the user's own words (to post, type or search for). Those words are never read as commands.
-OWN_WORDS = ("publish_post", "type_into", "search_youtube", "search_here")
+OWN_WORDS = ("type_text", "publish_post", "type_into", "search_youtube", "search_here")
 
 
 def carries_own_words(text: str) -> bool:
@@ -854,7 +889,7 @@ def route_locally(text: str) -> tuple[str, dict] | None:
 	original = intents.strip_wake(text).strip()
 	cleaned = intents.clean(original)
 	# Words to be typed or posted are one piece, however many "and then"s they contain, and are never trimmed.
-	verbatim = bool(re.match(r"^(please\s+)?(post|publish|type)\b", cleaned))
+	verbatim = bool(re.match(r"^(please\s+)?(post|publish|type|dictate)\b", cleaned))
 	if not verbatim and COMPOUND.search(f" {cleaned} "):
 		return None
 	cleaned = re.sub(r"^(please|can you|could you|yuna|ok|okay|hey)\s+", "", cleaned)
@@ -863,8 +898,9 @@ def route_locally(text: str) -> tuple[str, dict] | None:
 	cleaned = re.sub(r"^(अलि|ali|a bit|a little)\s+", "", cleaned)
 	for pattern, build in routes.PATTERNS:
 		match = pattern.search(cleaned)
-		if match:
-			name, args = build(match)
+		built = build(match) if match else None
+		if built is not None:
+			name, args = built
 			return name, routes.restore_case(args, original, match)
 	for pattern, build in PATTERNS:
 		match = pattern.search(cleaned)

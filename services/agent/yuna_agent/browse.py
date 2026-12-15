@@ -33,11 +33,29 @@ class BrowseSkill:
 		self.pages = BrowserPages(assistant.youtube.browser)
 		self.reader = Reader(assistant.bus, assistant.store)
 		self.last_document: Document | None = None  # for follow-up questions after reading stopped
-		self.tab: str | None = None  # the tab Yuna last opened or used
+		self._tab: str | None = None  # the tab Yuna last opened or used
+		self._tab_over = 0  # the window the owner was in then: once they move to another, "this page" is there
 
 	# ---------------------------------------------------------------- which tab is "this page"
 
+	@property
+	def tab(self) -> str | None:
+		return self._tab
+
+	@tab.setter
+	def tab(self, target_id: str | None) -> None:
+		self._tab, self._tab_over = target_id, self._window_now()
+
+	def _window_now(self) -> int:
+		now = getattr(self.a.desktop, "current_window", None)
+		return int(((now() if now else None) or {}).get("hwnd") or 0)
+
 	async def _target(self) -> dict:
+		surfaces = getattr(self.a, "surfaces", None)
+		if surfaces is not None and (self._tab is None or self._tab.startswith("win:") or self._tab_over != self._window_now()):
+			window = await surfaces.window_target()
+			if window is not None:
+				return window  # the owner's own browser or an app: whatever is in front of them
 		selected = getattr(self.a.controller, "_selected_target", None) if self.a.controller else None
 		preferred = self.tab or (selected or {}).get("targetId")
 		target = await self.a._with_browser(lambda: self.pages.current(preferred))
@@ -47,11 +65,18 @@ class BrowseSkill:
 
 	# ---------------------------------------------------------------- tabs and pages
 
-	async def browse(self, site: str) -> dict:
+	async def browse(self, site: str, which: str = "", background: bool = False, yuna: bool = False) -> dict:
 		url = site_url(site) or f"https://www.google.com/search?q={quote_plus(site.strip())}"
 		gate = getattr(self.a.controller, "gate", None)
 		if gate is not None and gate.capability_missing(url, "navigate"):
 			return {"ok": False, "say": f"You've blocked {host(url)}, so I won't open it."}
+		windows = getattr(self.a, "windows", None)
+		if windows is not None and not yuna and windows.uses_own_browser():
+			async with self.a.busy("Opening the page"):
+				opened = await windows.open_in_browser(url, which, background)
+				if opened["ok"] and not background and (opened.get("window") or {}).get("hwnd"):
+					await self.pages.wait_loaded(f"win:{opened['window']['hwnd']}", 12)
+			return opened
 		async with self.a.busy("Opening the page"):
 			self.tab = await self.a._with_browser(lambda: self._show(url))
 		landed = next((t for t in await self.pages.tabs() if t["id"] == self.tab), {})
@@ -69,7 +94,29 @@ class BrowseSkill:
 		blank = next((t for t in tabs if t["url"] in BLANK_TABS), None)
 		return await self.pages.open(url, reuse=blank["id"] if blank else None)
 
+	async def _own_browser(self) -> str | None:
+		"""The owner's own browser window, when that is where they are."""
+		surfaces = getattr(self.a, "surfaces", None)
+		if surfaces is None or (self._tab is not None and not self._tab.startswith("win:") and self._tab_over == self._window_now()):
+			return None
+		window = await surfaces.window_target()
+		return window["targetId"] if window is not None and window["url"].startswith("http") else None
+
+	@staticmethod
+	def _pick_tab(tabs: list[dict], which: str) -> dict | None:
+		which = which.strip().lower()
+		if which in ("this", "this one", "current", "that", "this tab", "that tab", ""):
+			return next((t for t in tabs if t["current"]), None)
+		if which.isdigit():
+			return next((t for t in tabs if t["number"] == int(which)), None)
+		words = set(re.findall(r"\w+", which)) - {"the", "tab", "page"}
+		return next((t for t in tabs if words and words <= set(re.findall(r"\w+", t["title"].lower()))), None)
+
 	async def list_tabs(self) -> dict:
+		if own := await self._own_browser():
+			tabs = await self.a.surfaces.windows.tabs(own)
+			names = "; ".join(f"{t['number']}, {t['title']}" for t in tabs[:8])
+			return {"ok": True, "private": True, "say": f"{len(tabs)} open: {names}." if tabs else "I can't see this browser's tabs.", "tabs": [{"number": t["number"], "title": t["title"]} for t in tabs]}
 		tabs = await self.a._with_browser(self.pages.tabs)
 		if not tabs:
 			return {"ok": True, "say": "No tabs are open in the Yuna browser.", "tabs": []}
@@ -88,6 +135,12 @@ class BrowseSkill:
 		return next((t for t in tabs if words and words <= set(re.findall(r"\w+", (t["title"] + " " + host(t["url"])).lower()))), None)
 
 	async def switch_tab(self, which: str) -> dict:
+		if own := await self._own_browser():
+			tab = self._pick_tab(await self.a.surfaces.windows.tabs(own), which)
+			if tab is None:
+				return {"ok": False, "say": f"I don't see a tab for {which}."}
+			shown = await self.a.surfaces.windows.show_tab(own, tab)
+			return {"ok": shown, "private": True, "say": f"Switched to {tab['title']}." if shown else f"The browser didn't switch to {tab['title']}."}
 		tab = await self._find_tab(which)
 		if tab is None:
 			return {"ok": False, "say": f"I don't see a tab for {which}."}
@@ -96,6 +149,16 @@ class BrowseSkill:
 		return {"ok": True, "say": f"Switched to {tab['title'] or host(tab['url'])}."}
 
 	async def close_tab(self, which: str = "this") -> dict:
+		if own := await self._own_browser():
+			windows = self.a.surfaces.windows
+			tab = self._pick_tab(await windows.tabs(own), which)
+			if tab is None and which not in ("this", ""):
+				return {"ok": False, "say": f"I don't see a tab for {which}."}
+			if tab is not None and not await windows.show_tab(own, tab):
+				return {"ok": False, "say": f"I couldn't get to {tab['title']}, so I left your tabs alone."}
+			title = tab["title"] if tab else (await windows.look(own)).title
+			closed = await self.pages.close(own)
+			return {"ok": closed, "private": True, "say": f"Closed {title}." if closed else "That tab didn't close. The page may be asking you something."}
 		tab = await self._find_tab(which)
 		if tab is None:
 			return {"ok": False, "say": f"I don't see a tab for {which}."}

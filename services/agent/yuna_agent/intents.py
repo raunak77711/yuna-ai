@@ -109,7 +109,7 @@ def classify(segment: str, *, question_pending: bool, approval_pending: bool) ->
 	if match:
 		return Intent("run_workflow", text, {"name": match.group("name")})
 	if CORRECTION.search(text):
-		return Intent("correction", text, parse_correction(text))
+		return Intent("correction", text, own_words(parse_correction(text), segment))
 	if question_pending:
 		return Intent("answer", text, {"answer": clean_answer(segment)})
 	if FILL.search(text):
@@ -126,6 +126,13 @@ def clean_answer(segment: str) -> str:
 	answer = strip_wake(segment).strip(" .,!?")
 	answer = re.sub(r"^(it'?s|it is|my \w+( \w+)? is|i'?m|i am|i want|i'd like|the answer is|um+|uh+)\s+", "", answer, flags=re.IGNORECASE)
 	return answer.strip(" .,!?")
+
+
+def own_words(slots: dict[str, str], said: str) -> dict[str, str]:
+	"""The value goes into a form, so it keeps the owner's capitals ("change my last name to Rai")."""
+	said = re.sub(r"\s+", " ", said.replace("’", "'"))
+	at = said.lower().rfind(slots["value"]) if slots.get("value") and len(said.lower()) == len(said) else -1
+	return {**slots, "value": said[at : at + len(slots["value"])]} if at >= 0 else slots
 
 
 def parse_correction(text: str) -> dict[str, str]:

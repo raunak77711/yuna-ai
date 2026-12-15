@@ -186,6 +186,19 @@ class Store:
 
 	# ---- app settings (Yuna's own configuration, e.g. which AI provider handles which job; not personal memory) ----
 
+	def setting(self, key: str, private: bool = False):
+		"""One of Yuna's own settings. `private` ones (account names) are encrypted like the profile."""
+		with self._lock:
+			row = self._db.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+		if not row:
+			return None
+		return json.loads(self._open(base64.b64decode(row[0])) if private else row[0])
+
+	def set_setting(self, key: str, value, private: bool = False) -> None:
+		text = json.dumps(value)
+		with self._lock, self._db:
+			self._db.execute("INSERT OR REPLACE INTO app_settings VALUES (?,?,?)", (key, base64.b64encode(self._seal(text)).decode() if private else text, now_ms()))
+
 	def ai_config(self) -> dict:
 		with self._lock:
 			row = self._db.execute("SELECT value FROM app_settings WHERE key='ai_config'").fetchone()

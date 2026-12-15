@@ -24,6 +24,7 @@ from .config import settings
 from .contracts import ClientCommand, EventType
 from .controller import Controller
 from .desktop import DesktopBridge
+from .surfaces import Surfaces
 from .events import EventBus
 from .gemini import Gemini, LiveBridge
 from .nexus import registry as nexus_registry
@@ -49,12 +50,13 @@ gate = PermissionGate(settings.allowed_domains, sites)
 gemini = Gemini(settings)
 consents = CloudConsent(bus)
 brain = Brain(settings, store, OllamaProvider(settings.ollama_url, settings.ollama_timeout_s), gemini, consent=consents.ask)
-controller = Controller(bus, browser, gate, store, settings, brain)
+desktop = DesktopBridge(bus)
+surfaces = Surfaces(browser, desktop)  # the Yuna browser, the owner's own browser and every app window, worked the same way
+controller = Controller(bus, surfaces, gate, store, settings, brain)
 controller.consents = consents
 confirmations = Confirmations(bus)
 controller.confirmations = confirmations
-desktop = DesktopBridge(bus)
-assistant = Assistant(bus, controller, desktop, brain, store, browser)
+assistant = Assistant(bus, controller, desktop, brain, store, surfaces)
 assistant.confirmations = confirmations
 controller.assistant = assistant
 reminder_scheduler = ReminderScheduler(store, bus, desktop, settings.timezone)
@@ -125,7 +127,7 @@ async def diagnostics():
 		"data_encryption": bool(store._aes),
 		"mode": brain.config()["mode"],
 		"ai": brain.status,
-		"desktop": {"connected": desktop.available, "winhost": desktop.version or None, "tools": len(assistant.tools)},
+		"desktop": {"connected": desktop.available, "winhost": desktop.version or None, "outdated": desktop.outdated, "windows": len(desktop.windows), "tools": len(assistant.tools)},
 		"live_voice": settings.gemini_live_voice,
 	}
 
@@ -585,7 +587,10 @@ async def websocket(socket: WebSocket):
 				desktop.resolve(command.request_id or "", bool(command.ok), command.result, command.error)
 			elif command.type == "desktop_hello":
 				said_hello = True
-				desktop.hello(command.text or "unknown")
+				desktop.hello(command.text or "unknown", (command.result or {}).get("commands"))
+			elif command.type == "desktop_windows":
+				desktop.update_windows((command.result or {}).get("windows") or [], int((command.result or {}).get("foreground") or 0))
+				assistant.follow(desktop.current_window())
 			elif command.type == "cloud_consent":
 				consents.resolve(command.consent_id or "", bool(command.approve))
 			elif command.type == "confirm":

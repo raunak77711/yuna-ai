@@ -81,6 +81,12 @@ class WritingSkill:
 
 	async def _open_composer(self, url: str, where: str, extra: str = "") -> dict:
 		self.last_draft = (url, where)
+		windows = getattr(self.a, "windows", None)
+		if windows is not None and windows.uses_own_browser():  # where the owner is already signed in
+			opened = await windows.open_in_browser(url)
+			if not opened["ok"]:
+				return opened
+			return {"ok": True, "say": f"Your draft is open in {where}.{extra} Read it over and {'press Send' if where == 'Gmail' else 'post it'} yourself; I never send or post anything."}
 		async with self.a.busy(f"Opening {where}"):
 			tab = await self.a._with_browser(lambda: self.pages.open(url))
 		landed = next((t["url"] for t in await self.pages.tabs() if t["id"] == tab), "")

@@ -30,6 +30,7 @@ CAPABILITY = {
 	ActionKind.upload: "upload",
 	ActionKind.submit: "submit",
 }
+APP = "app://"  # an app window (surfaces.py); anything else that isn't http(s) stays refused
 SCROLL_KEYS = {"arrow_down", "arrow_up", "page_down", "page_up"}
 
 
@@ -58,6 +59,8 @@ class PermissionGate:
 
 	def domain_blocked(self, url: str) -> str | None:
 		"""Why Yuna may not act on this page at all: not a web page, or a site that was never allowed."""
+		if url.startswith(APP):
+			return None  # an app on this PC, worked because the owner asked; Settings → Permissions switches it off
 		if not url.startswith(("http://", "https://")):
 			return f"Yuna only acts on web pages, not {url[:40]!r}"
 		if self.sites is not None and self.sites.blocked(url):
@@ -69,6 +72,8 @@ class PermissionGate:
 
 	def capability_missing(self, url: str, capability: str) -> str | None:
 		"""Why this kind of action isn't permitted on this page, or None."""
+		if url.startswith(APP):
+			return None  # what it does is still checked: consequential buttons need their own approval below
 		if not url.startswith(("http://", "https://")):
 			return f"Yuna only acts on web pages, not {url[:40]!r}"
 		if self.sites is not None and self.sites.blocked(url):
