@@ -103,6 +103,30 @@ def test_a_single_command_that_contains_and_stays_one_route(said, tool):
 	assert route_locally(said)[0] == tool
 
 
+@pytest.mark.parametrize(
+	"said, tool, args",
+	[
+		("put on starboy", "play_music", {"query": "starboy"}),
+		("put on blinding lights by the weeknd", "play_music", {"query": "blinding lights by the weeknd"}),
+		("throw on some coldplay", "play_music", {"query": "some coldplay"}),
+		("i want to listen to shape of you", "play_music", {"query": "shape of you"}),
+		("i wanna hear despacito", "play_music", {"query": "despacito"}),
+		("let's listen to believer", "play_music", {"query": "believer"}),
+		("skip this", "media_control", {"action": "next"}),
+		("skip this song", "media_control", {"action": "next"}),
+		("skip it", "media_control", {"action": "next"}),
+	],
+)
+def test_everyday_ways_to_ask_for_a_song_or_a_skip_route_without_a_model(said, tool, args):
+	assert route_locally(said) == (tool, args)
+
+
+@pytest.mark.parametrize("said", ["put on my jacket", "put on a timer for ten minutes", "put on the lights", "listen to me", "i want to listen to this", "skip this paragraph", "i want to hear a joke", "i wanna hear the weather", "hear me out", "listen to the news"])
+def test_put_on_and_listen_to_are_not_always_music(said):
+	routed = route_locally(said)
+	assert routed is None or routed[0] != "play_music", routed
+
+
 def test_language_detection():
 	assert detect_language("Open Spotify") == "en"
 	assert detect_language("स्पोटिफाई खोल") == "ne"

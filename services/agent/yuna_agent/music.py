@@ -248,6 +248,8 @@ class SpotifySkill:
 
 ROUTES = [
 	(re.compile(r"^(?:play|put on) (?P<q>.+?) (?:on|in|from|with|using) (?:my )?spotify$|^(?:open )?spotify(?: and)? play (?P<q2>.+)$|^open spotify and play (?P<q3>.+)$|^spotify (?:मा|ma) (?P<q4>.+?) (?:बजाऊ|बजाउ|bajau|play गर)$"), lambda m: ("play_music", {"query": m.group("q") or m.group("q2") or m.group("q3") or m.group("q4"), "app": "spotify"})),
+	# Other everyday ways to ask for a song. What follows must plausibly be music: "put on a timer" and "listen to me" are not.
+	(re.compile(r"^(?:put on|throw on|listen to|(?:i (?:want to|wanna|would like to) |let'?s )(?:hear|listen to)) (?P<q>(?!(?:me|us|this|that|it|my|your)\b)(?!(?:an? |the |something\b|everything\b|anything\b).{0,12}(?:timer|alarm|reminder|lights?|volume|sound|news|radio|jacket|glasses|joke|story|weather|forecast))[\w'’ .,&-]{2,80})$"), lambda m: ("play_music", {"query": m.group("q")})),
 	(re.compile(r"^(?:always )?(?:play (?:my )?(?:music|songs|everything)|use) (?:on |in |with )?(?P<a>spotify|youtube)(?: for (?:my )?(?:music|songs))?(?: (?:by default|from now on|always))?$"), lambda m: ("set_music_app", {"which": m.group("a")})),
 	(re.compile(r"^play (?P<q>my .+? playlist)$"), lambda m: ("play_music", {"query": m.group("q"), "app": "spotify"})),
 ]

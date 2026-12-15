@@ -914,7 +914,7 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"(volume|sound|आवाज|भोल्युम|it).*(up|louder|higher|increase|raise|बढाऊ|बढाउ|बढा|ठूलो ?गर|badhau|badhaideu|thulo gara)|(turn|crank) (it |the volume |the sound )?up|(बढाऊ|ठूलो गर).*(volume|आवाज)"), lambda m: ("set_volume", {"change": "up_a_lot" if re.search(r"a lot|धेरै|much", m.string) else "up"})),
 	# media
 	(re.compile(r"^(that'?s not it|not that( one)?|wrong song|another one|play (a )?different (one|song))\b|(त्यो|tyo) (होइन|हैन|hoina|haina).*(अर्को|अर्कै|arko|arkai)"), lambda m: ("_alternative_song", {})),
-	(re.compile(r"^(next|skip)( song| track| one| video)?$|^(play )?(the )?next (song|track|video)\b|(अर्को|arko) (गीत|गाना|song|gana|geet)|skip गर"), lambda m: ("media_control", {"action": "next"})),
+	(re.compile(r"^(next|skip)( this| it| that)?( song| track| one| video)?$|^(play )?(the )?next (song|track|video)\b|(अर्को|arko) (गीत|गाना|song|gana|geet)|skip गर"), lambda m: ("media_control", {"action": "next"})),
 	(re.compile(r"^previous( song| track)?$|^go back (a )?(song|track)$|^(play )?(the )?previous (song|track)\b|अघिल्लो (गीत|गाना)"), lambda m: ("media_control", {"action": "previous"})),
 	(re.compile(r"^(pause|stop)( the| this)? (music|song|video|playback)\b|^pause( it)?$|(गीत|गाना|music|song|भिडियो).*(रोक|pause|पज|बन्द)"), lambda m: ("media_control", {"action": "pause"})),
 	(re.compile(r"^(resume|unpause|continue)( the)? (music|song|video|playback)\b|^(play|resume) (it )?again$|^resume$|(गीत|गाना|music).*(फेरि|चलाऊ|resume)"), lambda m: ("media_control", {"action": "resume"})),
