@@ -266,3 +266,37 @@ async def test_a_window_that_refuses_the_scroll_is_left_alone():
 	desktop.call = refusing
 	outcome = await operator(desktop).operate(77, "Download", sight=False)
 	assert not outcome.ok and not desktop.clicks()
+
+
+# ---------------------------------------------------------------------------------------------- privacy
+
+
+@pytest.mark.asyncio
+async def test_a_screenshot_never_reaches_the_event_stream_or_the_log(caplog):
+	"""A window can show anything: its picture goes to the vision model that was asked, and nowhere else."""
+	import asyncio
+	import logging
+
+	from yuna_agent.desktop import DesktopBridge
+	from yuna_agent.events import EventBus
+
+	bus = EventBus()
+	bridge = DesktopBridge(bus)
+	bridge.hello("2.2.0", ["screen.grab"])
+	secret = "PRIVATE-PIXELS-" + base64.b64encode(b"bank balance 1,234.56").decode()
+	seen = []
+	bus.taps.append(lambda event: seen.append(str(event.payload)))
+
+	async def shell():  # the Windows app: reads the request, answers with a picture
+		while not seen:
+			await asyncio.sleep(0.01)
+		bridge.resolve(next(iter(bridge._pending)), True, {"hwnd": 1, "picture": secret}, None)
+
+	with caplog.at_level(logging.DEBUG):
+		answer = asyncio.create_task(shell())
+		result = await bridge.call("screen.grab", hwnd=1, picture=True)
+		await answer
+	assert result["picture"] == secret  # the caller gets it
+	assert not any("PRIVATE-PIXELS" in text for text in seen)  # no event carried it
+	assert not any("PRIVATE-PIXELS" in record.getMessage() for record in caplog.records)  # nor a log line
+	assert not any("PRIVATE-PIXELS" in str(event.payload) for event in bus._history)  # nor the replayed history
