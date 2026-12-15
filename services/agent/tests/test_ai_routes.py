@@ -119,6 +119,32 @@ async def test_assistant_plans_with_the_brain(tmp_path):
 	assert said == ["Local reply."]
 
 
+async def test_play_a_song_and_lower_the_volume_runs_both_steps_in_order(tmp_path):
+	"""'Open Spotify, play a song and reduce the volume': the fast path must not take half of it."""
+	class Sequencing(FakeBrain):
+		async def plan(self, utterance, context, catalogue, push_to_talk=False, tools=None):
+			self.calls.append("plan")
+			return {"mode": "actions", "steps": [
+				{"tool": "play_music", "args_json": '{"query": "blinding lights by the weeknd", "app": "spotify"}'},
+				{"tool": "set_volume", "args_json": '{"change": "down"}'},
+			]}
+
+	bus = EventBus()
+	brain = Sequencing()
+	assistant = Assistant(bus, controller=None, desktop=DesktopBridge(bus), brain=brain, store=Store(str(tmp_path), ""), browser=None)
+	ran = []
+
+	async def record(name, args, **more):
+		ran.append((name, args))
+		return {"ok": True}
+
+	assistant.run_tool = record
+	assert await assistant.handle("play blinding lights by the weeknd on spotify and turn the volume down") is True
+	assert brain.calls == ["plan"]  # not answered by a single fast route
+	assert [name for name, _ in ran] == ["play_music", "set_volume"]
+	assert ran[0][1]["query"] == "blinding lights by the weeknd" and ran[1][1] == {"change": "down"}
+
+
 async def test_open_request_local_mode_uses_brain(tmp_path):
 	bus = EventBus()
 	settings = Settings(local_token="t", allowed_domains=["localhost"], data_dir=str(tmp_path))
