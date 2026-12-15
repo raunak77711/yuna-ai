@@ -24,7 +24,7 @@ from typing import Any
 
 from .contracts import EventType, TaskField, new_id
 from .ollama import ProviderError
-from .prompts import Correction, Plan, ScreenBox, answer_prompt, correction_prompt, draft_prompt, locate_prompt, plan_prompt, rewrite_prompt
+from .prompts import Correction, LocalBox, Plan, answer_prompt, correction_prompt, draft_prompt, local_locate_prompt, plan_prompt, rewrite_prompt
 
 log = logging.getLogger("yuna.brain")
 
@@ -97,7 +97,19 @@ class Brain:
 		models = self.config()["models"]
 		if role == "fast":
 			return models.get("fast") or models.get("main", "")
+		if role == "vision":
+			# A text-only model picked for this job can't see at all: use an installed one that can, if there is one.
+			chosen = models.get("vision", "")
+			if not chosen or self._can(chosen, "vision") is not False:
+				return chosen
+			return next((name for name in self._ollama_status.get("installed", []) if self._can(name, "vision")), chosen)
 		return models.get(role, "")
+
+	def _can(self, model: str, what: str) -> bool | None:
+		"""Whether Ollama says this model can do something; None when it doesn't say."""
+		known = self._ollama_status.get("capabilities") or {}
+		found = known.get(model) or known.get(f"{model}:latest")
+		return None if found is None else what in found
 
 	def _installed(self, model: str) -> bool:
 		names = set(self._ollama_status.get("installed", []))
@@ -115,6 +127,8 @@ class Brain:
 			return False, "The local model server (Ollama) isn't running."
 		if not self._installed(model):
 			return False, f"The local model {model} isn't downloaded yet. Download it in Settings → AI."
+		if role == "vision" and self._can(model, "vision") is False:
+			return False, f"{model} only reads text, so it can't look at the screen. Choose a vision model in Settings → AI."
 		return True, ""
 
 	@property
@@ -285,14 +299,17 @@ class Brain:
 		if not self.ready("vision")[0]:
 			return None
 		try:
-			result = await self.ollama.structured(self.model_for("vision"), locate_prompt(query), ScreenBox, images=[image_png])
+			result = await self.ollama.structured(self.model_for("vision"), local_locate_prompt(query), LocalBox, images=[image_png])
 		except ProviderError as error:
 			log.warning("local locate failed: %s", error)
 			return None
 		self._record("vision", started)
-		if not isinstance(result, ScreenBox) or not result.found or len(result.box_2d) != 4:
+		if not isinstance(result, LocalBox) or not result.found or len(result.box) != 4:
 			return None
-		return result.model_dump()
+		left, top, right, bottom = result.box
+		if not (0 <= left < right <= 1000 and 0 <= top < bottom <= 1000):
+			return None
+		return {"found": True, "label": result.label, "box_2d": [top, left, bottom, right], "confidence": 0.7}  # as Gemini orders it
 
 	async def music_search(self, query: str) -> str | None:
 		"""Nepali song-name respelling is a Gemini-only helper; locally the query is used as heard."""

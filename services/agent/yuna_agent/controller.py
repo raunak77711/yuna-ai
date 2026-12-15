@@ -1176,6 +1176,9 @@ class Controller:
 			title, what, grants = f"May I attach files on {host}?", "Attach files you choose. I'll still ask for each file.", ["click", "fill", "upload"]
 		else:
 			title, what, grants = f"May I click and type on {host}?", "Click and type for you. I'll still ask before anything is sent, posted or bought.", ["click", "fill"]
+		if capability != "upload" and getattr(self.confirmations, "standing", lambda kind: False)("site"):
+			sites.grant_session(url, grants)
+			return True
 		if not await self.confirmations.ask("site_upload" if capability == "upload" else "site", title, [("Website", host), ("Lets Yuna", what)]):
 			return False
 		sites.grant(url, grants)

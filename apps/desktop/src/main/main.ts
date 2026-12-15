@@ -643,6 +643,11 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		case 'settings.set': {
 			const change = voiceSetting(String(request.args.key), request.args.value);
 			if (!change) {
+				if (String(request.args.key).startsWith('allow')) {
+					openHome('permissions');
+					reply = { ok: true, result: { opened: 'permissions' } };
+					break;
+				}
 				reply = { ok: false, error: "That setting can't be changed by voice." };
 				break;
 			}

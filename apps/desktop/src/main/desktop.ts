@@ -114,6 +114,8 @@ export const VOICE_SETTINGS = {
 export function voiceSetting(key: string, value: unknown): { key: keyof typeof VOICE_SETTINGS; value: string | number | boolean } | null {
 	if (!Object.hasOwn(VOICE_SETTINGS, key)) return null;
 	const checked = VOICE_SETTINGS[key as keyof typeof VOICE_SETTINGS].safeParse(value);
+	// Nothing the agent sends can widen its own permissions: these switch off here, and on only in the Settings window.
+	if (key.startsWith('allow') && checked.data !== false) return null;
 	return checked.success ? { key: key as keyof typeof VOICE_SETTINGS, value: checked.data } : null;
 }
 

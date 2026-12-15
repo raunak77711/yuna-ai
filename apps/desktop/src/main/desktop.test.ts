@@ -110,6 +110,8 @@ test('settings by voice: only listed ones, only valid values, never the shortcut
 	assert.deepEqual(voiceSetting('theme', 'light'), { key: 'theme', value: 'light' });
 	assert.equal(voiceSetting('theme', 'pink'), null);
 	assert.equal(voiceSetting('textScale', 40), null);
+	assert.equal(voiceSetting('allowCamera', true), null);
+	assert.deepEqual(voiceSetting('allowCamera', false), { key: 'allowCamera', value: false });
 	for (const key of ['hotkey', 'allowDesktop', 'micDeviceId', '__proto__', 'constructor']) assert.equal(voiceSetting(key, true), null);
 	for (const key of Object.keys(VOICE_SETTINGS)) assert.ok(key in defaultSettings, key);
 });

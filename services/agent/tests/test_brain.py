@@ -7,7 +7,7 @@ from yuna_agent.brain import Brain
 from yuna_agent.config import Settings
 from yuna_agent.contracts import FieldKind, TaskField
 from yuna_agent.ollama import ProviderError
-from yuna_agent.prompts import Correction, Plan, PlanStep, ScreenBox
+from yuna_agent.prompts import Correction, LocalBox, Plan, PlanStep
 from yuna_agent.store import Store
 
 PLAN = Plan(mode="assistant", steps=[PlanStep(tool="set_volume", args_json='{"level": 30}')], reply="")
@@ -120,7 +120,7 @@ async def test_brain_hybrid_uses_only_enabled_roles(monkeypatch, tmp_path):
 	assert (await brain.plan("tell me a joke", "", ""))["reply"] == "from gemini"
 	await brain.locate(b"png", "Save")  # vision isn't enabled for Gemini: stays local
 	assert gemini.calls == ["plan"]
-	assert ("structured", "qwen2.5vl:7b", "ScreenBox", True) in ollama.calls
+	assert ("structured", "qwen2.5vl:7b", "LocalBox", True) in ollama.calls
 
 
 async def test_brain_ollama_failure_no_cloud_fallback(monkeypatch, tmp_path):
@@ -226,7 +226,7 @@ async def test_brain_fast_role_defaults_to_main_model(monkeypatch, tmp_path):
 
 
 async def test_brain_locate_low_confidence_is_none(monkeypatch, tmp_path):
-	ollama = FakeOllama(structured_result=ScreenBox(found=False, label="", box_2d=[], confidence=0.1))
+	ollama = FakeOllama(structured_result=LocalBox(found=False, label="", box=[]))
 	brain = await make(monkeypatch, tmp_path, ollama=ollama)
 	assert await brain.locate(b"png", "Save") is None
 
@@ -258,3 +258,17 @@ async def test_brain_rewrite_on_gemini_asks_before_sending_selected_text(monkeyp
 	assert await brain.rewrite("my private draft", "formal") == ""
 	assert asked == ["selected_text"]
 	assert gemini.calls == []
+
+
+async def test_a_text_only_model_is_never_asked_to_look(monkeypatch, tmp_path):
+	class Knows(FakeOllama):
+		async def status(self):
+			return {**await super().status(), "capabilities": {"qwen3:8b": ["completion"], "qwen3-vl:4b": ["completion", "vision"]}}
+
+	brain = await make(monkeypatch, tmp_path, ollama=Knows(installed=["qwen3:8b"]))
+	await brain.set_config({"models": {"vision": "qwen3:8b"}})
+	assert not brain.ready("vision")[0] and "only reads text" in brain.ready("vision")[1]
+	brain = await make(monkeypatch, tmp_path, ollama=Knows(installed=["qwen3:8b", "qwen3-vl:4b"], structured_result=LocalBox(found=True, label="Save", box=[100, 200, 300, 400])))
+	await brain.set_config({"models": {"vision": "qwen3:8b"}})
+	assert brain.model_for("vision") == "qwen3-vl:4b"
+	assert (await brain.locate(b"png", "Save"))["box_2d"] == [200, 100, 400, 300]  # x-first from the model, y-first for callers

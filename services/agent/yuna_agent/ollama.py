@@ -80,6 +80,8 @@ class OllamaProvider:
 			"ok": True,
 			"version": version,
 			"installed": [model["name"] for model in tags],
+			# What each model can do ("vision", "tools", "embedding"…); left out when this Ollama version doesn't say.
+			"capabilities": {model["name"]: model["capabilities"] for model in tags if model.get("capabilities")},
 			"sizes": {model["name"]: model.get("size", 0) for model in tags},
 			"loaded": [{"name": model["name"], "size_vram": model.get("size_vram", 0)} for model in loaded],
 			"detail": "",

@@ -95,7 +95,7 @@ async def test_a_setting_is_reported_as_the_app_really_has_it(rig):  # noqa: F81
 	assert (await assistant.options.change_setting("speechRate", "up"))["say"] == "Faster now."
 
 
-async def test_switching_a_permission_on_needs_a_yes_and_off_does_not(rig):  # noqa: F811
+async def test_voice_cannot_widen_permissions(rig):  # noqa: F811
 	_, assistant, desktop, _ = rig
 	asked = []
 	async def no(kind, *a, **k):
@@ -104,15 +104,16 @@ async def test_switching_a_permission_on_needs_a_yes_and_off_does_not(rig):  # n
 	async def call(cmd, timeout=12, **args):
 		return {"value": args["value"]}
 	assistant.confirmations.ask, desktop.call = no, call
-	assert not (await assistant.options.change_setting("allowCamera", "on"))["ok"] and asked == ["setting"]
-	assert (await assistant.options.change_setting("allowCamera", "off"))["ok"] and len(asked) == 1
+	assert not (await assistant.options.change_setting("allowCamera", "on"))["ok"] and asked == []
+	assert (await assistant.options.change_setting("allowCamera", "off"))["ok"]
+	assert not (await assistant.options.change_setting("ambientWake", "on"))["ok"] and asked == ["setting"]
 	assert not (await assistant.options.permission_profile("hands-free"))["ok"] and assistant.options.profile() == "standard"
 
 
 def test_no_mode_ever_answers_for_sending_buying_uploading_or_settings():
 	assert set(GRANTS) == set(PROFILES)
 	for profile in PROFILES:
-		for kind in ("publish", "cart_add", "site_upload", "upload", "forget_account", "setting", "permission_profile", "folder_recycle_contents"):
+		for kind in ("publish", "cart_add", "site_upload", "upload", "forget_account", "setting", "permission_profile", "clipboard_read", "visual_click", "folder_recycle_contents"):
 			assert not standing_grant(profile, kind)
 	assert not standing_grant("standard", "site") and standing_grant("trusted", "site") and not standing_grant("trusted", "camera")
 
@@ -177,3 +178,16 @@ async def test_a_spoken_double_click_gets_the_same_approval_as_a_click(rig):  # 
 	await assistant.windows.mouse("double_click", "delete account")
 	await assistant.windows.mouse("click", "delete account")
 	assert len(clicked) == 2 and not any(cmd == "mouse" for cmd, _ in desktop.calls)
+
+
+async def test_what_a_mode_allows_by_itself_ends_with_the_mode(rig):  # noqa: F811
+	from yuna_agent.sites import SiteAccess
+
+	controller, assistant, *_ = rig
+	sites = controller.gate.sites = SiteAccess(controller.store)
+	controller.confirmations.standing = lambda kind: standing_grant(assistant.options.profile(), kind)
+	controller.store.set_setting("permission_profile", "trusted")
+	assert await controller.allow_site("https://news.example/x") and sites.allows("https://news.example/y", "click")
+	assert not sites.list() and not sites.allows("https://news.example/y", "submit")
+	await assistant.options.permission_profile("standard")
+	assert not sites.allows("https://news.example/y", "click")

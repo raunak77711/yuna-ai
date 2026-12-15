@@ -198,6 +198,11 @@ class WindowSkill:
 				return await self.a.web.click_element(element["name"])  # it would send, buy or delete: that needs approval
 			if not await self.a.controller.allow_site(page["url"], "click"):
 				return {"ok": False, "say": "Okay, I won't click there.", "refused": True}
+			# The question may have taken a while: look again, and only act on the same control on the same page.
+			now = await self.a.surfaces.page_map(target["targetId"])
+			element = next((e for e in now["elements"] if e["id"] == element["id"]), None)
+			if element is None or risk_of(element, now["elements"]) or (await self.a.surfaces.windows.look(target["targetId"])).runs_commands:
+				return {"ok": False, "say": "That changed in the meantime, so I didn't click."}
 		rect = element["rect"]
 		await self.a.desktop.call("windows.focus", hwnd=target["window"]["hwnd"])
 		await self.a.desktop.call("mouse", action=action, x=int(rect["x"] + rect["width"] / 2), y=int(rect["y"] + rect["height"] / 2))

@@ -15,7 +15,8 @@ SWITCHES = {
 	"launchAtLogin": "Starting with Windows", "startMinimized": "Starting quietly in the tray", "hideFromCapture": "Hiding Yuna from screenshots",
 	"allowFiles": "File access", "allowScreen": "Screen access", "allowCamera": "Camera access", "reducedMotion": "Less motion",
 }
-PERMISSIONS = {"allowFiles", "allowScreen", "allowCamera"}
+PERMISSIONS = {"allowFiles", "allowScreen", "allowCamera"}  # by voice these only go off; the app's own window switches them on
+LESS_PRIVATE = {("ambientWake", True): "Listen for Hey Yuna all the time?", ("hideFromCapture", False): "Let Yuna's windows show in screenshots and recordings?"}
 CHOICES = {
 	"theme": ("The theme", ["dark", "light", "system"]), "capsuleSize": ("Yuna's size", ["compact", "regular", "large"]), "edge": ("Yuna's place", ["top", "bottom", "left", "right"]),
 	"speech": ("Speech", ["voice", "screen-reader", "off"]), "restingState": ("When idle", ["tiny", "hidden"]),
@@ -26,15 +27,16 @@ STEPS = {  # key -> (name, step, lowest, highest)
 }
 PROFILES = {
 	"standard": "I ask before acting on a new website, moving files, reading the clipboard or turning on the camera.",
-	"trusted": "I stop asking about new websites, moving files, new folders and the clipboard. I still ask before anything is sent, posted, bought, uploaded or recycled, and before the camera.",
+	"trusted": "I stop asking about new websites, moving files and new folders. I still ask before anything is sent, posted, bought, uploaded or recycled, and before the clipboard and the camera.",
 	"hands-free": "I also stop asking before the camera, the Recycle Bin and closing all windows. I still ask before anything is sent, posted, bought or uploaded.",
 }
-# What each profile answers by itself. Sending, posting, buying, uploading and forgetting a sign-in are never in here.
+# What each profile answers by itself. Never in here: sending, posting, buying, uploading, forgetting a sign-in, reading
+# the clipboard (it may hold a password), or clicking something only seen in a picture (nobody can say what it does).
 GRANTS = {
 	"standard": set(),
-	"trusted": {"site", "file_move", "folder_create", "clipboard_read", "reminder_delete"},
+	"trusted": {"site", "file_move", "folder_create", "reminder_delete"},
 }
-GRANTS["hands-free"] = GRANTS["trusted"] | {"camera", "file_recycle", "close_all", "visual_click"}
+GRANTS["hands-free"] = GRANTS["trusted"] | {"camera", "file_recycle", "close_all"}
 
 
 def standing_grant(profile: str, kind: str) -> bool:
@@ -56,8 +58,11 @@ class OptionSkill:
 		if key in SWITCHES:
 			on = bool(ON.match(value))
 			name = SWITCHES[key]
-			if key in PERMISSIONS and on and not await self._yes(f"Switch on {name.lower()}?", name):
-				return {"ok": False, "say": "Okay, it stays off.", "refused": True}
+			if key in PERMISSIONS and on:
+				await self.a.desktop.call("settings.set", key=key, value=True)  # refused there; it opens the right page instead
+				return {"ok": False, "say": f"{name} is switched on in Yuna's own window, so nothing else can do it. I've opened Permissions there."}
+			if (question := LESS_PRIVATE.get((key, on))) and not await self._yes(question, name):
+				return {"ok": False, "say": "Okay, I left it as it was.", "refused": True}
 			now = await self._set(key, ("on" if on else "system") if key == "reducedMotion" else on)
 			is_on = now == "on" if key == "reducedMotion" else bool(now)
 			return {"ok": is_on == on, "say": f"{name} is {'on' if is_on else 'off'}."}
@@ -110,6 +115,9 @@ class OptionSkill:
 			if self.a.confirmations is None or not await self.a.confirmations.ask("permission_profile", f"Switch to {name} mode? {PROFILES[name]}", [("Mode", name), ("What changes", PROFILES[name])], danger=True):
 				return {"ok": False, "say": f"Okay, still in {self.profile()} mode.", "refused": True}
 		self.a.store.set_setting("permission_profile", name)
+		sites = getattr(getattr(self.a.controller, "gate", None), "sites", None)
+		if sites is not None:
+			sites.forget_session()  # what the old mode allowed by itself ends with it
 		return {"ok": self.profile() == name, "say": f"{name.capitalize()} mode. {PROFILES[name] if name == 'standard' else ''}".strip()}
 
 

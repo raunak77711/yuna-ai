@@ -26,6 +26,7 @@ def site_host(url: str) -> str:
 class SiteAccess:
 	def __init__(self, store) -> None:
 		self.store = store
+		self._session: dict[str, set[str]] = {}  # allowed by the owner's permission mode, not by a yes: never saved
 
 	def capabilities(self, url: str) -> set[str]:
 		host = site_host(url)
@@ -38,7 +39,14 @@ class SiteAccess:
 		granted = self.capabilities(url)
 		if BLOCKED in granted:
 			return False
-		return capability in LOOK or capability in granted
+		return capability in LOOK or capability in granted or capability in self._session.get(site_host(url), ())
+
+	def grant_session(self, url: str, capabilities: list[str]) -> None:
+		if host := site_host(url):
+			self._session.setdefault(host, set()).update(set(capabilities) & {"click", "fill"})
+
+	def forget_session(self) -> None:
+		self._session.clear()
 
 	def grant(self, url: str, capabilities: list[str] | tuple[str, ...]) -> None:
 		unknown = set(capabilities) - set(CAPABILITIES)
@@ -50,9 +58,11 @@ class SiteAccess:
 
 	def block(self, url: str) -> None:
 		if host := site_host(url):
+			self._session.pop(host, None)
 			self.store.set_site_capabilities(host, [BLOCKED])
 
 	def revoke(self, url: str) -> bool:
+		self._session.pop(site_host(url), None)
 		return self.store.delete_site(site_host(url))
 
 	def list(self) -> list[dict]:
