@@ -143,16 +143,22 @@ static class Credentials
 	/// Writes a saved password into the password box `reference`, only if that box is on the site the sign-in is for.
 	public static JsonNode Fill(string reference, string site, string account)
 	{
-		var (box, url, window) = Interface.PasswordBox(reference);
+		var (box, pages, window) = Interface.PasswordBox(reference);
 		var host = Site(site);
-		if (url.Length > 0)
+		// The outermost document is always real: a web page can fake one inside itself, never around itself. Some browsers
+		// (Vivaldi) are drawn by a page of their own, with unnamed containers between it and the website.
+		var browserUi = pages.Count > 0 && Regex.IsMatch(pages[^1], "^(chrome|chrome-extension|moz-extension|vivaldi|edge|brave|opera):", RegexOptions.IgnoreCase);
+		if (browserUi) pages.RemoveAt(pages.Count - 1);
+		while (browserUi && pages.Count > 0 && pages[^1].Length == 0) pages.RemoveAt(pages.Count - 1);
+		if (pages.Count > 0 ? pages[^1].Length == 0 : browserUi) throw new UserFacing("I can't tell which website that password box is on, so I didn't fill it.");
+		foreach (var url in pages.Where(p => p.Length > 0)) // the page and every page that frames it must be that site
 		{
-			if (!Uri.TryCreate(url, UriKind.Absolute, out var page)) throw new UserFacing("I can't tell which website that password box is on, so I didn't fill it.");
+			if (Regex.IsMatch(url, @"\s") || !Uri.TryCreate(url, UriKind.Absolute, out var page) || page.UserInfo.Length > 0) throw new UserFacing("I can't tell which website that password box is on, so I didn't fill it.");
 			var local = page.Host is "localhost" or "127.0.0.1";
 			if (page.Scheme != "https" && !local) throw new UserFacing("This page isn't secure (no https), so I won't put your password in it.");
 			if (!SameSite(Site(page.Host), host)) throw new UserFacing($"This page is on {page.Host}, not {host}, so I won't put your {host} password in it.");
 		}
-		else if (!Native.Owner(window).process.Equals(host, StringComparison.OrdinalIgnoreCase)) throw new UserFacing($"That sign-in is for {host}, not this app, so I didn't use it.");
+		if (pages.Count == 0 && !browserUi && !Native.Owner(window).process.Equals(host, StringComparison.OrdinalIgnoreCase)) throw new UserFacing($"That sign-in is for {host}, not this app, so I didn't use it.");
 		if (!CredRead(Target(host, account), Generic, 0, out var pointer)) throw new UserFacing("I don't have that sign-in saved.");
 		try
 		{

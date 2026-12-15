@@ -4,6 +4,8 @@ import { z } from 'zod';
 
 const hwnd = z.number().int().nonnegative();
 const short = (max = 200) => z.string().max(max);
+const ref = z.string().regex(/^s\d{1,9}\.\d{1,4}$/);
+const pixel = z.number().int().min(-32_768).max(32_767);
 
 export const DESKTOP_COMMANDS = {
 	'apps.list': z.object({ refresh: z.boolean().optional() }),
@@ -52,10 +54,31 @@ export const DESKTOP_COMMANDS = {
 	'image.save': z.object({ name: z.string().regex(/^[\w -]{1,40}$/), data_b64: z.string().min(1).max(60_000_000) }),
 	camera: z.object({ action: z.enum(['open', 'capture', 'retake', 'save', 'close']) }),
 	'files.check_upload': z.object({ path: short(600).min(3) }), // may this file be attached to a website?
+	// Any window's controls through UI Automation (native/winhost/Interface.cs). Refs come from the last snapshots only.
+	'windows.close': z.object({ hwnd, wait_ms: z.number().int().min(200).max(10_000).optional() }), // asks the app to close; never kills it
+	'ui.snapshot': z.object({ hwnd: hwnd.optional(), max: z.number().int().min(10).max(1500).optional() }),
+	'ui.act': z.object({ ref, action: z.enum(['click', 'set', 'check', 'uncheck', 'select', 'options', 'focus', 'read']), value: z.string().max(20_000).optional() }),
+	'keys.chord': z.object({ name: z.string().regex(/^[a-z_]{2,20}$/), hwnd: hwnd.optional() }), // winhost keeps the fixed list
+	mouse: z.object({
+		action: z.enum(['where', 'move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'scroll_sideways']),
+		x: pixel.optional(), y: pixel.optional(), to_x: pixel.optional(), to_y: pixel.optional(),
+		amount: z.number().min(-20).max(20).optional(), ms: z.number().int().min(0).max(1500).optional(),
+	}),
+	'browsers.info': z.object({}),
+	'browsers.open': z.object({ url: z.string().max(4000).regex(/^https?:\/\//i), which: short(60).optional(), background: z.boolean().optional() }),
+	// Saved sign-ins live in Windows Credential Manager. No command here returns a password, and none accepts one.
+	'accounts.list': z.object({ site: short(120).optional() }),
+	'accounts.save': z.object({ site: short(120).min(1), account: short(200).optional() }),
+	'accounts.forget': z.object({ site: short(120).min(1), account: short(200).min(1) }),
+	'accounts.fill': z.object({ ref, site: short(120).min(1), account: short(200).min(1) }),
 	'ui.hide': z.object({}),
 	'ui.show': z.object({}),
 	'browser.open': z.object({}),
 } as const;
+
+// The helper this shell was built for. An older one (a stale build left in place) lacks commands the agent relies on.
+export const WINHOST_MAJOR = 2;
+export const winhostOutdated = (version: string): boolean => !(Number.parseInt(version, 10) >= WINHOST_MAJOR);
 
 export type DesktopCommand = keyof typeof DESKTOP_COMMANDS;
 
@@ -90,7 +113,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
-const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read', 'screen.capture', 'screen.share', 'image.save']);
+const SCREEN_COMMANDS = new Set(['screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.share', 'image.save']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload']);
 const SHELL_COMMANDS = new Set(['ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload']);
 export function permissionRefusal(

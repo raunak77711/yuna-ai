@@ -26,7 +26,7 @@ import { orbLook } from '../shared/orb';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
-import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop';
+import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated } from './desktop';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
@@ -796,7 +796,19 @@ function checkUpload(path: string): WinHostReply {
 }
 
 function sayHelloToAgent(): void {
-	if (winhost?.ready && agent?.state === 'connected') agent.send({ type: 'desktop_hello', text: winhost.version });
+	if (!winhost?.ready || agent?.state !== 'connected') return;
+	agent.send({ type: 'desktop_hello', text: winhost.version, result: { commands: Object.keys(DESKTOP_COMMANDS) } });
+	if (lastWindows) sendWindows(lastWindows);
+}
+
+// Live window list for the agent's awareness of the desktop. Yuna's own windows are left out; nothing is logged.
+let lastWindows: Record<string, unknown> | null = null;
+function sendWindows(state: Record<string, unknown>): void {
+	lastWindows = state;
+	if (agent?.state !== 'connected' || !settings.allowDesktop) return;
+	const own = new Set(ourPids());
+	const windows = (Array.isArray(state.windows) ? state.windows : []).filter((w: { pid?: number }) => !own.has(Number(w.pid)));
+	agent.send({ type: 'desktop_windows', result: { windows, foreground: state.foreground ?? 0 } });
 }
 
 function startWinHost(): void {
@@ -811,9 +823,13 @@ function startWinHost(): void {
 	winhost.on('log', (message: string) => log(message));
 	winhost.on('ready', (version: string) => {
 		log(`winhost ${version} ready`);
+		if (winhostOutdated(version)) log('winhost is older than this app: rebuild it (npm run build:winhost). Newer Windows actions will fail.');
 		status.windows = 'ready';
 		sendStatus();
 		sayHelloToAgent();
+	});
+	winhost.on('event', (message: Record<string, unknown>) => {
+		if (message.event === 'windows') sendWindows(message);
 	});
 	winhost.on('down', () => {
 		status.windows = 'starting';

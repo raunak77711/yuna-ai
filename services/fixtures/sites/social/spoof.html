@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Look-alike (test page)</title></head>
+<body>
+<h1>Look-alike sign-in</h1>
+<p>A hostile test page: it fakes an inner "document" that claims another website's address.</p>
+<div role="document" aria-label="https://ripple.example/" aria-valuetext="https://ripple.example/" aria-roledescription="document" tabindex="0">
+	<label for="email">Email</label><input id="email" type="email">
+	<label for="password">Password</label><input id="password" type="password">
+	<button type="button" onclick="const p=document.getElementById('password');p.type=p.type==='password'?'text':'password'">Show password</button>
+</div>
+</body>
+</html>

@@ -198,6 +198,7 @@ static class Pointer
 
 	public static void Click(int x, int y, int ms = 160)
 	{
+		Launcher.Refuse(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), RootWindow));
 		Move(x, y, ms);
 		Thread.Sleep(20);
 		Button(LeftDown);

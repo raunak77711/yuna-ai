@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest } from './desktop.ts';
+import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, winhostOutdated } from './desktop.ts';
 
 const id = 'dsk_0123456789ab';
 
@@ -77,4 +77,26 @@ test('file changes are typed, file access, and name every path the shell must ch
 	const off = { allowDesktop: true, allowFiles: false, allowScreen: true };
 	for (const cmd of ['files.info', 'files.move', 'files.create_folder', 'files.recycle']) assert.match(String(permissionRefusal(cmd, off)), /File access is off/);
 	assert.match(String(permissionRefusal('clipboard.read', { ...off, allowDesktop: false })), /Windows actions are off/);
+});
+
+test('controls are worked by reference only, and reading a window is screen access', () => {
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'ui.act', args: { ref: 's12.3', action: 'set', value: 'Asha' } }).ok, true);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'ui.act', args: { ref: 'anything', action: 'click' } }).ok, false);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'ui.act', args: { ref: 's1.1', action: 'run' } }).ok, false);
+	const off = { allowDesktop: true, allowFiles: true, allowScreen: false };
+	assert.match(String(permissionRefusal('ui.snapshot', off)), /Screen access is off/);
+	assert.match(String(permissionRefusal('windows.close', { ...off, allowDesktop: false })), /Windows actions are off/);
+});
+
+test('a browser only opens web addresses, and a password can never travel through the shell', () => {
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'browsers.open', args: { url: 'file:///C:/x.html' } }).ok, false);
+	assert.equal(validateDesktopRequest({ request_id: id, cmd: 'browsers.open', args: { url: 'https://example.com', which: 'firefox', background: true } }).ok, true);
+	const save = validateDesktopRequest({ request_id: id, cmd: 'accounts.save', args: { site: 'x.com', account: 'me', password: 'hunter2' } });
+	assert.deepEqual(save.ok && save.args, { site: 'x.com', account: 'me' });
+});
+
+test('an old helper build is recognised', () => {
+	assert.equal(winhostOutdated('1.4.0'), true);
+	assert.equal(winhostOutdated('unknown'), true);
+	assert.equal(winhostOutdated('2.0.0'), false);
 });

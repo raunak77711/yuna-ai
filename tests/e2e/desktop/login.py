@@ -43,6 +43,23 @@ try:
 	time.sleep(1)
 	url = h.call("ui.snapshot", hwnd=w).get("url", "")
 	check("the page accepted it and signed in", "/social/feed" in url, url)
+	# A hostile page: a faked inner document claiming another site, and a "show password" button.
+	h.call("browsers.open", url="http://localhost:8088/social/spoof.html")
+	time.sleep(0.8)
+	items = [e for e in h.call("ui.snapshot", hwnd=w)["elements"] if e.get("page")]
+	box = next(e for e in items if e.get("password"))
+	spoofed = h.raw("accounts.fill", ref=box["ref"], site="ripple.example", account=ACCOUNT)
+	check("a faked inner page doesn't get another site's password", not spoofed["ok"], spoofed.get("error"))
+	real = h.raw("accounts.fill", ref=box["ref"], site="localhost", account=ACCOUNT)
+	print("     the page's own site, with a faked document inside:", "filled" if real["ok"] else real["error"])
+	show = next(e for e in items if e["name"] == "Show password")
+	h.call("ui.act", ref=show["ref"], action="click")
+	time.sleep(0.4)
+	shown = [e for e in h.call("ui.snapshot", hwnd=w)["elements"] if e.get("page") and e["role"] == "edit"]
+	check("a revealed password box still reads as secret", any(e.get("password") for e in shown), [e.get("value") for e in shown])
+	h.raw("ui.act", ref=next(e for e in shown if e.get("password"))["ref"], action="read")
+	h.call("keys.chord", name="close_tab", hwnd=w)
+	time.sleep(0.4)
 	check("the password never came back in any reply", SECRET not in repr(transcript) and SECRET not in repr(h.events))
 finally:
 	check("forgets the sign-in", h.raw("accounts.forget", site="localhost", account=ACCOUNT)["ok"])

@@ -44,7 +44,8 @@ export class WinHost extends EventEmitter {
 		this.child = child;
 		child.stdout.setEncoding('utf8');
 		child.stdout.on('data', (chunk: string) => this.onData(chunk));
-		child.stderr.on('data', () => undefined); // the helper writes nothing sensitive, and nothing we act on
+		child.stderr.setEncoding('utf8');
+		child.stderr.on('data', (text: string) => this.emit('log', `winhost: ${text.trim().slice(0, 500)}`)); // error types only, never content
 		child.on('error', (error) => this.emit('log', `winhost failed to start: ${error.message}`));
 		child.on('exit', (code) => {
 			this.child = null;
@@ -80,6 +81,10 @@ export class WinHost extends EventEmitter {
 				this.pid = message.pid || 0;
 				this.restarts = 0;
 				this.emit('ready', this.version);
+				continue;
+			}
+			if (message.event) {
+				this.emit('event', message); // what Windows reports on its own: windows opened, closed, renamed, in front
 				continue;
 			}
 			const waiter = message.id ? this.pending.get(message.id) : undefined;

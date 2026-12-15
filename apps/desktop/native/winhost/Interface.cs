@@ -94,7 +94,9 @@ static class Interface
 				var hasValue = Prop(child, AutomationElement.IsValuePatternAvailableProperty, false);
 				var readOnly = Prop(child, ValuePattern.IsReadOnlyProperty, true);
 				var password = Prop(child, AutomationElement.IsPasswordProperty, false);
-				var value = hasValue && !password ? Prop(child, ValuePattern.ValueProperty, "") : "";
+				if (password || hasValue && type == ControlType.Edit) password = Secret.Is(child, password); // stays secret behind a "show password" button
+				var value = hasValue && !password ? Secret.Hide(Prop(child, ValuePattern.ValueProperty, "")) ?? "" : "";
+				name = Secret.Hide(name) ?? "";
 				var inPage = page;
 				if (role == "document" && Regex.IsMatch(value, "^(https?|file):", RegexOptions.IgnoreCase))
 				{
@@ -207,9 +209,9 @@ static class Interface
 	{
 		try
 		{
-			if (e.Current.IsPassword) return null;
-			if (Has<ValuePattern>(e, ValuePattern.Pattern, out var value)) return value.Current.Value ?? "";
-			if (Has<TextPattern>(e, TextPattern.Pattern, out var text)) return text.DocumentRange.GetText(20_000);
+			if (Secret.Is(e, e.Current.IsPassword)) return null;
+			if (Has<ValuePattern>(e, ValuePattern.Pattern, out var value)) return Secret.Hide(value.Current.Value) ?? "";
+			if (Has<TextPattern>(e, TextPattern.Pattern, out var text)) return Secret.Hide(text.DocumentRange.GetText(20_000));
 		}
 		catch (InvalidOperationException) { }
 		return null;
@@ -267,6 +269,7 @@ static class Interface
 		return Bounded<JsonNode?>(() =>
 		{
 			var e = item.Element;
+			if (action is not ("read" or "options" or "focus")) Launcher.Refuse(item.Window);
 			if (action != "read" && !e.Current.IsEnabled) throw new UserFacing($"“{item.Name}” is greyed out right now.");
 			return action switch
 			{
@@ -383,7 +386,7 @@ static class Interface
 	static JsonNode Set(Item item, string value)
 	{
 		var e = item.Element;
-		if (e.Current.IsPassword) throw new UserFacing("That's a password box. I only fill those from your saved sign-ins.");
+		if (Secret.Is(e, e.Current.IsPassword)) throw new UserFacing("That's a password box. I only fill those from your saved sign-ins.");
 		var dateParts = DatePartsOf(e);
 		if (dateParts.Count > 0) return SetDate(item, dateParts, value);
 		var hasValue = Has<ValuePattern>(e, ValuePattern.Pattern, out var pattern);
@@ -487,19 +490,21 @@ static class Interface
 
 	// ---------------------------------------------------------------- for the credential broker only
 
-	/// The password box behind a ref, and the address of the page it is on ("" for a desktop app).
-	public static (AutomationElement box, string url, IntPtr window) PasswordBox(string reference)
+	/// The password box behind a ref, and the address of every page around it, innermost first (none for a desktop app).
+	/// A page can fake a document inside itself but never the real one around it, so the caller must accept all of them.
+	public static (AutomationElement box, List<string> pages, IntPtr window) PasswordBox(string reference)
 	{
 		var item = Resolve(reference);
 		if (!item.Element.Current.IsPassword) throw new UserFacing("That isn't a password box.");
-		var url = "";
-		for (var p = TreeWalker.ControlViewWalker.GetParent(item.Element); p != null && url.Length == 0; p = TreeWalker.ControlViewWalker.GetParent(p))
-			if (p.Current.ControlType == ControlType.Document && Has<ValuePattern>(p, ValuePattern.Pattern, out var value) && Regex.IsMatch(value.Current.Value ?? "", "^(https?|file):", RegexOptions.IgnoreCase)) url = value.Current.Value!;
-		return (item.Element, url, item.Window);
+		var pages = new List<string>();
+		for (var p = TreeWalker.ControlViewWalker.GetParent(item.Element); p != null; p = TreeWalker.ControlViewWalker.GetParent(p))
+			if (p.Current.ControlType == ControlType.Document) pages.Add(Has<ValuePattern>(p, ValuePattern.Pattern, out var value) ? value.Current.Value ?? "" : "");
+		return (item.Element, pages, item.Window);
 	}
 
 	public static void WritePassword(AutomationElement box, IntPtr window, string secret)
 	{
+		Secret.Filled(box, secret); // before it is written, so it is never readable
 		if (Has<ValuePattern>(box, ValuePattern.Pattern, out var pattern) && !pattern.Current.IsReadOnly) { pattern.SetValue(secret); return; }
 		if (!Windows.ForceForeground(window)) throw new UserFacing("Windows wouldn't bring that window to the front, so I didn't sign in.");
 		box.SetFocus();

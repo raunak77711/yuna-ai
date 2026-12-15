@@ -86,7 +86,7 @@ static class Program
 		"open.path" => Opener.Path(a.Str("path")),
 		"open.known_folder" => Opener.KnownFolder(a.Str("folder")),
 		"browsers.info" => Run(() => Browsers.Info()),
-		"browsers.open" => Browsers.Open(a.Str("url"), a.Str("browser"), a.Bool("background")),
+		"browsers.open" => Browsers.Open(a.Str("url"), a.Str("which"), a.Bool("background")),
 		"ui.snapshot" => Interface.Snapshot(a),
 		"ui.act" => Interface.Act(a),
 		"mouse" => Run(() => Pointer.Act(a)),
@@ -349,7 +349,7 @@ static class Windows
 	public static JsonObject Describe(IntPtr hwnd)
 	{
 		var (pid, process) = Native.Owner(hwnd);
-		return new JsonObject { ["hwnd"] = hwnd.ToInt64(), ["title"] = Native.Title(hwnd), ["process"] = process, ["pid"] = pid };
+		return new JsonObject { ["hwnd"] = hwnd.ToInt64(), ["title"] = Native.Title(hwnd), ["process"] = process, ["pid"] = pid, ["runs_commands"] = Launcher.Is(hwnd) ? true : null };
 	}
 
 	public static JsonNode List(List<int> excludePids)
@@ -467,13 +467,14 @@ static class Windows
 					var current = element.Current;
 					var editable = element.TryGetCurrentPattern(ValuePattern.Pattern, out var vp) && !((ValuePattern)vp).Current.IsReadOnly
 						|| current.ControlType == ControlType.Document || current.ControlType == ControlType.Edit;
+					var secret = Secret.Is(element, current.IsPassword);
 					info["focused_element"] = new JsonObject
 					{
 						["control_type"] = current.ControlType.ProgrammaticName.Replace("ControlType.", ""),
 						["name"] = Clip(current.Name, 80),
 						["editable"] = editable,
-						["password"] = current.IsPassword,
-						["value"] = !current.IsPassword && element.TryGetCurrentPattern(ValuePattern.Pattern, out var held) ? Clip(((ValuePattern)held).Current.Value, 200) : null,
+						["password"] = secret,
+						["value"] = !secret && element.TryGetCurrentPattern(ValuePattern.Pattern, out var held) ? Clip(Secret.Hide(((ValuePattern)held).Current.Value) ?? "", 200) : null,
 					};
 				}
 			}
@@ -845,6 +846,7 @@ static class Typist
 		if (password) throw new UserFacing("That's a password box, so I won't type there.");
 		if (known && !editable) throw new UserFacing("The cursor isn't in a text box. Tell me which box to type in, or click in it first.");
 		var normalised = text.Replace("\r\n", "\n").Replace('\r', '\n');
+		if (normalised.Contains('\n')) Launcher.Refuse(target); // a line break there runs what was typed
 		// Complex scripts (Devanagari's combining signs) and long text go in as one paste: some modern text engines
 		// (Windows 11 Notepad) garble fast injected Unicode keys. A paste is also a single Ctrl+Z for the user.
 		if ((normalised.Any(c => c > 0x2FF) || normalised.Length > 300) && Clipboard.CanRestore())
@@ -898,7 +900,7 @@ static class Typist
 				var type = e.Current.ControlType;
 				var value = e.TryGetCurrentPattern(ValuePattern.Pattern, out var v) ? (ValuePattern)v : null;
 				var text = e.TryGetCurrentPattern(TextPattern.Pattern, out var t) ? (TextPattern)t : null;
-				if (e.Current.IsPassword) return (true, true, true, null);
+				if (Secret.Is(e, e.Current.IsPassword)) return (true, true, true, null);
 				// Plainly not for typing. Anything else might be an editor Windows doesn't recognise, so it gets the benefit.
 				var refuses = value == null && text == null && (type == ControlType.Button || type == ControlType.ListItem || type == ControlType.MenuItem || type == ControlType.Hyperlink || type == ControlType.TabItem || type == ControlType.TreeItem || type == ControlType.CheckBox || type == ControlType.RadioButton || type == ControlType.Image);
 				var held = text != null ? text.DocumentRange.GetText(40_000) : value?.Current.Value;
@@ -935,6 +937,7 @@ static class Typist
 			var text = await Task.Run(() =>
 			{
 				var element = AutomationElement.FocusedElement;
+				if (element != null && Secret.Is(element, element.Current.IsPassword)) return null;
 				if (element != null && element.TryGetCurrentPattern(TextPattern.Pattern, out var pattern))
 				{
 					var ranges = ((TextPattern)pattern).GetSelection();
@@ -942,8 +945,10 @@ static class Typist
 				}
 				return "";
 			}).WaitAsync(TimeSpan.FromSeconds(2));
-			if (!string.IsNullOrWhiteSpace(text)) return new JsonObject { ["text"] = text, ["method"] = "accessibility" };
+			if (text == null) throw new UserFacing("That's a password box, so I don't read it.");
+			if (!string.IsNullOrWhiteSpace(text)) return new JsonObject { ["text"] = Secret.Hide(text), ["method"] = "accessibility" };
 		}
+		catch (UserFacing) { throw; }
 		catch (Exception) { }
 		// 2. Copy, then put the user's clipboard text back. Refused if the clipboard holds files or images we'd lose.
 		return Clipboard.CopySelection(hwnd);
@@ -1077,6 +1082,7 @@ static class Keys
 		if (!Allowed.TryGetValue(key, out var vk)) throw new UserFacing("That key isn't allowed.");
 		if (hwnd != 0 && Native.GetForegroundWindow() != new IntPtr(hwnd) && !Windows.ForceForeground(new IntPtr(hwnd)))
 			throw new UserFacing("I couldn't bring that window forward.");
+		if (key == "enter") Launcher.Refuse(Native.GetForegroundWindow());
 		var extended = vk is 0x25 or 0x26 or 0x27 or 0x28;
 		Native.Send([Native.Key(vk, false, extended), Native.Key(vk, true, extended)]);
 		return new JsonObject { ["pressed"] = key, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
@@ -1100,6 +1106,7 @@ static class Keys
 	{
 		if (!Chords.TryGetValue(name, out var keys)) throw new UserFacing("I don't have a shortcut for that.");
 		if (hwnd != 0 && !Windows.ForceForeground(new IntPtr(hwnd))) throw new UserFacing("I couldn't bring that window forward, so I didn't press anything.");
+		if (name is "enter" or "space" or "paste") Launcher.Refuse(Native.GetForegroundWindow());
 		static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2E or 0x5B;
 		Native.Send([.. keys.Select(k => Native.Key(k, false, Extended(k))), .. keys.Reverse().Select(k => Native.Key(k, true, Extended(k)))]);
 		return new JsonObject { ["pressed"] = name, ["window"] = Windows.Describe(Native.GetForegroundWindow()) };
