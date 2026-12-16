@@ -2,7 +2,7 @@ import type { Reminder } from '../../shared/reminders';
 // Typed access to Yuna for the home window. Everything goes through the preload bridge (window.yuna), which the main
 // process validates; this file adds types and a safe "not connected" fallback so the page still renders (honestly
 // offline) when opened outside the desktop shell, e.g. in the ui-preview container.
-import type { AgentEvent, AppInfo, AssistantState, RendererCommand, Settings, Status, Task, Today } from '../../shared/contracts';
+import type { AgentEvent, AppInfo, AssistantState, BlockedApp, RendererCommand, Settings, Status, Task, Today } from '../../shared/contracts';
 import { defaultSettings, idleAssistant } from '../../shared/contracts';
 
 type Off = () => void;
@@ -25,6 +25,7 @@ interface Bridge {
 	setMuted(muted: boolean): void;
 	quit(): void;
 	logTail(): Promise<string[]>;
+	apps(): Promise<BlockedApp[]>;
 	appInfo(): Promise<AppInfo | null>;
 	startup(): Promise<StartupStage[]>;
 	retryStartup(): Promise<boolean>;
@@ -75,6 +76,7 @@ export const yuna = {
 	quit: () => bridge?.quit(),
 	openBrowser: () => bridge?.openBrowser(),
 	logTail: () => bridge?.logTail() ?? Promise.resolve([] as string[]),
+	apps: () => bridge?.apps() ?? Promise.resolve([]),
 	appInfo: () => bridge?.appInfo() ?? Promise.resolve(null),
 	startup: () => bridge?.startup() ?? Promise.resolve([] as StartupStage[]),
 	retryStartup: () => bridge?.retryStartup() ?? Promise.resolve(false),
@@ -166,7 +168,8 @@ export interface Workflow {
 	name: string;
 	success_count: number;
 	last_success: number;
-	body: { required_inputs: string[]; permitted_domains: string[]; steps: unknown[] };
+	// A form ("kind" absent) has sites and questions; a task made of Yuna's own tools has parameters instead.
+	body: { kind?: string; required_inputs?: string[]; permitted_domains?: string[]; parameters?: Array<{ label: string; ask: boolean }>; steps: unknown[] };
 }
 export interface ProfileFact {
 	key: string;
@@ -177,7 +180,7 @@ export interface ProfileFact {
 export interface Diagnostics {
 	agent: { ok: boolean; session_id: string; uptime_s: number };
 	browser: { connected: boolean; browser?: string };
-	gemini: { configured: boolean; checked?: boolean; ok?: boolean; key?: string; keys_configured?: number; reasoning_model?: string; vision_model?: string; thinking?: string; live_model?: string | null; models_visible?: number; check_ms?: number; detail?: string };
+	gemini: { configured: boolean; saved_key?: boolean; checked?: boolean; ok?: boolean; key?: string; keys_configured?: number; reasoning_model?: string; vision_model?: string; thinking?: string; live_model?: string | null; models_visible?: number; check_ms?: number; detail?: string };
 	stt: { ok: boolean; model?: string; wake_model?: string; compute_type?: string; load_ms?: number };
 	allowed_domains: string[];
 	data_encryption: boolean;
@@ -225,6 +228,7 @@ export const api = {
 	addReminder: (text: string, due_at: number, recurrence: string) => yuna_agent('POST', '/v1/reminders', { text, due_at, recurrence }),
 	editReminder: (id: string, patch: Partial<Pick<Reminder, 'text' | 'due_at' | 'recurrence'>>) => yuna_agent('PUT', `/v1/reminders/${id}`, patch),
 	deleteReminder: (id: string) => yuna_agent('DELETE', `/v1/reminders/${id}`),
+	renameWorkflow: (id: string, name: string) => yuna_agent('PUT', `/v1/workflows/${id}`, { name }),
 	deleteWorkflow: (id: string) => yuna_agent('DELETE', `/v1/workflows/${id}`),
 	profile: async () => ok<Record<string, ProfileFact>>(await yuna_agent('GET', '/v1/profile'), {}),
 	setFact: (key: string, label: string, value: string) => yuna_agent('PUT', `/v1/profile/${key}`, { label, value }),
@@ -250,6 +254,8 @@ export const api = {
 		return data && !data.error ? (data as AiStatus) : null;
 	},
 	setAiConfig: (patch: Partial<{ mode: 'local' | 'hybrid'; performance: 'auto' | 'light' | 'full'; gemini_roles: CloudRole[]; models: Partial<Record<Role, string>> }>) => yuna_agent('PUT', '/v1/ai/config', patch),
+	setGeminiKey: (key: string) => yuna_agent('PUT', '/v1/ai/key', { key }),
+	deleteGeminiKey: () => yuna_agent('DELETE', '/v1/ai/key'),
 	unloadModel: (model: string) => yuna_agent('POST', '/v1/ai/models/unload', { model }),
 	deleteModel: (model: string) => yuna_agent('DELETE', `/v1/ai/models/${model}`),
 	nexus: () => yuna_agent('GET', '/v1/nexus'),

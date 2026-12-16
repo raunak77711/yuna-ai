@@ -28,7 +28,7 @@ import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
 import { agentRouteAllowed } from './agent-routes';
-import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop';
+import { acceleratorKeys, cannotBlock, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop';
 import { echoOverlap } from './voice';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
@@ -683,6 +683,11 @@ async function captureScreenFor(query: string): Promise<void> {
 		capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: 'Screen access is off. Turn it on in Settings → Permissions to let me look.' });
 		return;
 	}
+	const blocked = await pictureRefusal();
+	if (blocked) {
+		capsule?.webContents.send('yuna:local-notice', { kind: 'error', message: blocked });
+		return;
+	}
 	// Native apps: capture the display Yuna was opened on. Yuna's own windows are content-protected, so they're absent.
 	const display = activeDisplay();
 	try {
@@ -789,6 +794,11 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			break;
 		default: {
 			const args = { ...request.args };
+			const unenforced = cannotBlock(settings.blockedApps.length, winhost?.version ?? '');
+			if (unenforced) {
+				reply = { ok: false, error: unenforced };
+				break;
+			}
 			const protectedPath = shellPathRefusal(request.cmd, args);
 			if (protectedPath) {
 				reply = { ok: false, error: protectedPath };
@@ -858,13 +868,30 @@ async function withMedia(run: (windows: MediaWindows) => Promise<WinHostReply>):
 
 // Yuna's own windows are content-protected, so they are not in these pictures. A window that can't be captured (or no
 // window asked for) means the display Yuna was opened on.
+/** Why a picture can't be taken: it would show an app the owner blocked (or that can't be ruled out). hwnd 0: the whole screen. */
+async function pictureRefusal(hwnd = 0): Promise<string | null> {
+	if (!settings.blockedApps.length) return null;
+	const unenforced = cannotBlock(settings.blockedApps.length, winhost?.version ?? '');
+	if (unenforced || !winhost) return unenforced;
+	const answer = await winhost.call('blocked.picture', { hwnd }, 5000);
+	return answer.ok ? null : answer.error || "I couldn't check for the apps you blocked.";
+}
+
+class Refused extends Error {}
+
 async function capturePicture(hwnd: number): Promise<Electron.NativeImage | null> {
 	const display = activeDisplay();
 	const thumbnailSize = { width: Math.round(display.bounds.width * display.scaleFactor), height: Math.round(display.bounds.height * display.scaleFactor) };
+	const refuse = async (target: number) => {
+		const reason = await pictureRefusal(target);
+		if (reason) throw new Refused(reason);
+	};
 	if (hwnd) {
+		await refuse(hwnd);
 		const window = sourceForWindow(await desktopCapturer.getSources({ types: ['window'], thumbnailSize }), hwnd);
 		if (window && !window.thumbnail.isEmpty()) return window.thumbnail;
 	}
+	await refuse(0);
 	const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
 	return (sources.find((s) => s.display_id === String(display.id)) || sources[0])?.thumbnail ?? null;
 }
@@ -884,8 +911,8 @@ async function saveScreenshot(target: 'window' | 'region' | undefined, hwnd: num
 		const image = await capturePicture(target === 'window' ? hwnd : 0);
 		if (!image) return { ok: false, error: "I couldn't capture the screen." };
 		return await keepPicture(target === 'window' ? 'window' : 'screen', image.toPNG());
-	} catch {
-		return { ok: false, error: "I couldn't capture the screen." };
+	} catch (error) {
+		return { ok: false, error: error instanceof Refused ? error.message : "I couldn't capture the screen." };
 	}
 }
 
@@ -896,8 +923,8 @@ async function captureForVision(hwnd: number): Promise<WinHostReply> {
 		if (!image) return { ok: false, error: "I couldn't look at the screen." };
 		const { width, height } = image.getSize();
 		return { ok: true, result: { data_b64: image.resize(fitWithin(width, height)).toPNG().toString('base64') } };
-	} catch {
-		return { ok: false, error: "I couldn't look at the screen." };
+	} catch (error) {
+		return { ok: false, error: error instanceof Refused ? error.message : "I couldn't look at the screen." };
 	}
 }
 
@@ -972,7 +999,7 @@ function startWinHost(): void {
 		sendStatus();
 		return;
 	}
-	winhost = new WinHost(executable);
+	winhost = new WinHost(executable, () => settings.blockedApps);
 	winhost.on('log', (message: string) => log(message));
 	winhost.on('ready', (version: string) => {
 		log(`winhost ${version} ready`);
@@ -1298,6 +1325,10 @@ function updateSettings(patch: Partial<Settings>): Settings {
 	}
 	if (patch.allowCamera === false) media?.close('camera'); // switching it off ends it at once
 	if (patch.allowScreen === false) media?.close('share');
+	if (patch.blockedApps && winhost?.ready) {
+		lastWindows = null; // its titles may be from before
+		void winhost.call('windows.list').then((now) => now.ok && now.result && sendWindows(now.result));
+	}
 	if (patch.hideFromCapture !== undefined && orb && !orb.isDestroyed()) orb.setContentProtection(settings.hideFromCapture);
 	saveSettings();
 	broadcast('yuna:settings', settings);
@@ -1373,7 +1404,7 @@ function registerIpc(): void {
 	ipcMain.handle('yuna:settings:get', () => settings);
 	ipcMain.handle('yuna:settings:set', (event, patch: unknown) => {
 		if (!fromOurWindow(event.sender) || typeof patch !== 'object' || patch === null) return settings;
-		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings && (!key.startsWith('allow') || fromHome(event.sender)))); // permissions change only in the home window
+		const allowed = Object.fromEntries(Object.entries(patch).filter(([key]) => key in defaultSettings && (!(key.startsWith('allow') || key === 'blockedApps') || fromHome(event.sender)))); // permissions change only in the home window
 		return updateSettings(validSettings(allowed));
 	});
 	ipcMain.handle('yuna:status', () => status);
@@ -1435,6 +1466,10 @@ function registerIpc(): void {
 	});
 	ipcMain.on('yuna:quit', (event) => {
 		if (fromHome(event.sender)) app.quit();
+	});
+	ipcMain.handle('yuna:apps', async (event) => {
+		if (!fromHome(event.sender) || !winhost?.ready) return [];
+		return (await winhost.call('apps.programs', { exclude_pids: ourPids() })).result?.apps ?? [];
 	});
 	ipcMain.handle('yuna:log-tail', (event) => (fromHome(event.sender) ? logTail() : []));
 	ipcMain.handle('yuna:app-info', (event): AppInfo | null =>

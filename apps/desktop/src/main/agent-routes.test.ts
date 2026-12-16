@@ -29,6 +29,8 @@ test('ids must be the shape the service makes', () => {
 	assert.equal(home('DELETE', '/v1/reminders/rem_xyz'), false);
 	assert.equal(home('DELETE', '/v1/reminders/rem_0123456789abc'), false);
 	assert.equal(home('DELETE', '/v1/workflows/wf_../../activity'), false);
+	assert.equal(home('PUT', '/v1/workflows/wf_0123456789ab'), true);
+	assert.equal(home('PUT', '/v1/workflows/wf_0123456789ab/../x'), false);
 	assert.equal(home('PUT', '/v1/profile/Name'), false);
 	assert.equal(home('PUT', '/v1/profile/' + 'a'.repeat(41)), false);
 	assert.equal(home('DELETE', '/v1/sites/' + 'a'.repeat(201)), false);
@@ -36,11 +38,12 @@ test('ids must be the shape the service makes', () => {
 });
 
 test('how much to ask and the saved sign-ins belong to the home window only', () => {
-	for (const [method, path] of [['PUT', '/v1/options'], ['GET', '/v1/accounts'], ['POST', '/v1/accounts'], ['POST', '/v1/accounts/forget']]) {
+	for (const [method, path] of [['PUT', '/v1/options'], ['PUT', '/v1/ai/key'], ['DELETE', '/v1/ai/key'], ['GET', '/v1/accounts'], ['POST', '/v1/accounts'], ['POST', '/v1/accounts/forget']]) {
 		assert.equal(agentRouteAllowed(method, path, 'home'), true, `${method} ${path}`);
 		assert.equal(agentRouteAllowed(method, path, 'window'), false, `${method} ${path}`);
 		assert.equal(agentRouteAllowed(method, path, 'widget'), false, `${method} ${path}`);
 	}
+	assert.equal(home('GET', '/v1/ai/key'), false); // a saved key can be replaced or removed, never read
 	assert.equal(agentRouteAllowed('GET', '/v1/options', 'window'), true); // reading how much she asks is for any of her windows
 });
 

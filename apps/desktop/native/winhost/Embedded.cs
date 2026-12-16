@@ -86,6 +86,8 @@ static class Embedded
 		return new JsonObject { ["snapshot"] = id, ["window"] = Windows.Describe(hwnd), ["elements"] = rows, ["truncated"] = truncated, ["ms"] = watch.ElapsedMilliseconds, ["found_ms"] = found, ["visited"] = all.Length, ["app_title"] = title };
 	});
 
+	public static IntPtr WindowOf(string reference) => Resolve(reference).Window;
+
 	static Item Resolve(string reference)
 	{
 		var parts = reference.Split('.');

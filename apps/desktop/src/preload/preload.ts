@@ -42,6 +42,7 @@ const api = {
 	setMuted: (muted: boolean) => ipcRenderer.send('yuna:mute', muted),
 	quit: () => ipcRenderer.send('yuna:quit'),
 	logTail: () => ipcRenderer.invoke('yuna:log-tail'),
+	apps: () => ipcRenderer.invoke('yuna:apps'), // installed and open apps, to choose which to block
 	appInfo: () => ipcRenderer.invoke('yuna:app-info'),
 	// startup (Docker, Yuna's services, Ollama, model) and the AI settings tab
 	startup: () => ipcRenderer.invoke('yuna:startup:get'),

@@ -143,6 +143,14 @@ class Store:
 				"UPDATE workflows SET last_success=?, success_count=success_count+1 WHERE workflow_id=?", (now_ms(), workflow_id)
 			)
 
+	def rename_workflow(self, workflow_id: str, name: str) -> bool:
+		with self._lock, self._db:
+			row = self._db.execute("SELECT body FROM workflows WHERE workflow_id=?", (workflow_id,)).fetchone()
+			if row is None:
+				return False
+			self._db.execute("UPDATE workflows SET name=?, body=? WHERE workflow_id=?", (name, json.dumps({**json.loads(row[0]), "name": name}), workflow_id))
+		return True
+
 	def delete_workflow(self, workflow_id: str) -> None:
 		with self._lock, self._db:
 			self._db.execute("DELETE FROM workflows WHERE workflow_id=?", (workflow_id,))

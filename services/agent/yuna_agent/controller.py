@@ -1500,11 +1500,14 @@ class Controller:
 		if not workflows_saved:
 			self.say("You haven't saved any workflows yet.")
 			return
-		if not value and " with " in name:  # said to Gemini Live as one phrase
+		named = {" ".join(wf["name"].casefold().split()) for wf in workflows_saved}
+		if not value and " with " in name and " ".join(name.casefold().split()) not in named:  # said to Gemini Live as one phrase
 			name, value = name.split(" with ", 1)
-		wanted = set(normalize(name).split())
-		scored = sorted(workflows_saved, key=lambda wf: -len(wanted & set(normalize(wf["name"]).split())))
-		workflow = scored[0]
+		workflow = workflows.find(workflows_saved, name)
+		if workflow is None:
+			names = ", ".join(f"“{wf['name']}”" for wf in workflows_saved[:5])
+			self.say(f"I don't have a workflow called “{name}”. You have {names}.")
+			return
 		if workflow["body"].get("kind") == "tools":
 			await self._run_tool_workflow(workflow, value)
 			return

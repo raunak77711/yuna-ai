@@ -276,3 +276,88 @@ def test_audit_route_lists_what_ran_and_at_which_level(client, monkeypatch, tmp_
 	entries = http.get("/v1/audit", headers=AUTH).json()
 	assert [(e["tool"], e["permission"], e["summary"], e["outcome"]) for e in entries] == [("recycle_file", "destructive", "number=1", "done")]
 	assert http.get("/v1/audit?limit=0", headers=AUTH).status_code == 422
+
+
+def test_renaming_a_workflow_keeps_names_unique_and_sayable(client):
+	http, _ = client
+	one = agent_app.store.save_workflow("rename me", {"name": "rename me", "steps": []})
+	two = agent_app.store.save_workflow("taken name", {"name": "taken name", "steps": []})
+	try:
+		url = f"/v1/workflows/{one}"
+		assert http.put(url, json={"name": "x"}).status_code == 401
+		assert http.put(url, headers=AUTH, json={"name": " Morning  music "}).json() == {"ok": True, "name": "Morning music"}
+		assert http.put(url, headers=AUTH, json={"name": "morning music"}).json()["ok"]  # its own name, other capitals
+		for bad in ({"name": "Taken Name"}, {"name": ""}, {"name": 5}, {}, [], "x"):
+			reply = http.put(url, headers=AUTH, json=bad).json()
+			assert reply["error"] and not reply["ok"], bad
+		assert http.put("/v1/workflows/wf_000000000000", headers=AUTH, json={"name": "anything"}).status_code == 404
+	finally:
+		agent_app.store.delete_workflow(one)
+		agent_app.store.delete_workflow(two)
+
+
+KEY = "TESTONLY-not-a-real-key_0123456789"
+
+
+@pytest.fixture
+def key_client(client, monkeypatch):
+	http, _ = client
+	checks = []
+
+	async def check():
+		checks.append(agent_app.gemini.keys[0][1] if agent_app.gemini.keys else "")
+		return agent_app.gemini.status
+
+	monkeypatch.setattr(agent_app.gemini, "startup_check", check)
+	yield http, checks
+	http.delete("/v1/ai/key", headers=AUTH)
+
+
+def test_a_gemini_key_is_sealed_used_first_and_never_given_back(key_client):
+	http, checks = key_client
+	assert http.put("/v1/ai/key", json={"key": KEY}).status_code == 401
+	reply = http.put("/v1/ai/key", headers=AUTH, json={"key": f" {KEY}\n"})
+	assert reply.json()["ok"] and reply.json()["gemini"]["saved_key"] and KEY not in reply.text
+	assert checks == []  # Local only: Google isn't contacted, not even to check it
+	assert agent_app.gemini.keys[0][1] == KEY and agent_app.store.setting("gemini_key", private=True) == KEY
+	stored = agent_app.store._db.execute("SELECT value FROM app_settings WHERE key='gemini_key'").fetchone()[0]
+	assert KEY not in stored
+	for path in ("/v1/diagnostics", "/v1/export", "/v1/ai/status"):
+		assert KEY not in http.get(path, headers=AUTH).text, path
+	assert http.get("/v1/ai/key", headers=AUTH).status_code == 405
+	assert KEY not in agent_app.gemini._scrub(f"bad key {KEY}")
+	gone = http.delete("/v1/ai/key", headers=AUTH).json()
+	assert gone["ok"] and not gone["gemini"]["saved_key"] and agent_app.gemini.keys == agent_app.settings.gemini_keys
+
+
+def test_a_gemini_key_is_checked_at_once_in_hybrid_and_nonsense_changes_nothing(key_client):
+	http, checks = key_client
+	http.put("/v1/ai/config", headers=AUTH, json={"mode": "hybrid"})
+	checks.clear()
+	assert http.put("/v1/ai/key", headers=AUTH, json={"key": KEY}).json()["ok"] and checks == [KEY]
+	for bad in ({"key": ""}, {"key": "short"}, {"key": "a b" * 10}, {"key": 5}, {}, []):
+		reply = http.put("/v1/ai/key", headers=AUTH, json=bad).json()
+		assert not reply["ok"] and reply["error"], bad
+	assert agent_app.gemini.saved_key == KEY
+	agent_app.store.set_ai_config({})
+
+
+def test_a_saved_key_is_there_after_a_restart(tmp_path):
+	"""Two real starts of the service, in their own processes: one saves the key, the next finds it."""
+	import os
+	import subprocess
+	import sys
+
+	script = """
+import sys
+from fastapi.testclient import TestClient
+from yuna_agent import app as a
+with TestClient(a.app, base_url="http://127.0.0.1:8765") as http:
+	if sys.argv[1] == "save":
+		assert http.put("/v1/ai/key", headers={"Authorization": "Bearer test-token"}, json={"key": sys.argv[2]}).json()["ok"]
+	print("same" if a.gemini.saved_key == sys.argv[2] else "different")
+"""
+	env = {**os.environ, "YUNA_DATA_DIR": str(tmp_path), "YUNA_AI_MODE": "local"}
+	for step in ("save", "check"):
+		done = subprocess.run([sys.executable, "-c", script, step, KEY], env=env, capture_output=True, text=True, timeout=60)
+		assert done.stdout.strip() == "same", (step, done.stderr[-2000:])

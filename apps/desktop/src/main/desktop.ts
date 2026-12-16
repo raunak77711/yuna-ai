@@ -92,12 +92,16 @@ export const DESKTOP_COMMANDS = {
 } as const;
 
 // The helper this shell was built for. An older one (a stale build left in place) lacks commands the agent relies on.
-export const WINHOST_VERSION = [2, 2] as const; // 2.1: screen.grab and grounded pointer actions; 2.2: aimed (and grounded) scrolling, web accessibility wake-up
+export const WINHOST_VERSION = [2, 3] as const; // 2.3: blocked apps; 2.1: screen.grab and grounded pointer actions; 2.2: aimed (and grounded) scrolling, web accessibility wake-up
 export const winhostOutdated = (version: string): boolean => {
 	const [major, minor] = version.split('.').map((part) => Number.parseInt(part, 10));
 	if (!Number.isFinite(major)) return true;
 	return major !== WINHOST_VERSION[0] ? major < WINHOST_VERSION[0] : !(minor >= WINHOST_VERSION[1]);
 };
+
+/** Blocked apps are enforced by the helper. One too old to know about them must not act or look at all. */
+export const cannotBlock = (blocked: number, version: string): string | null =>
+	blocked > 0 && winhostOutdated(version) ? "The Windows helper is missing or out of date, so I can't keep to the apps you blocked. I left Windows alone." : null;
 
 export type DesktopCommand = keyof typeof DESKTOP_COMMANDS;
 

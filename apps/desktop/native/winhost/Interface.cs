@@ -229,6 +229,8 @@ static class Interface
 		}
 	}
 
+	public static IntPtr WindowOf(string reference) => Resolve(reference).Window;
+
 	static Item Resolve(string reference)
 	{
 		var parts = reference.Split('.');

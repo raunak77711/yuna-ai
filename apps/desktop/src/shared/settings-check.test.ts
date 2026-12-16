@@ -31,3 +31,10 @@ test('long text is refused and anything that is not an object gives nothing', ()
 	for (const bad of [null, undefined, 'theme', 7, ['theme']]) assert.deepEqual(validSettings(bad), {});
 	assert.deepEqual(validSettings(JSON.parse('{"__proto__": {"theme": "light"}}')), {});
 });
+
+test('a damaged blocked app is dropped without unblocking the others', () => {
+	const spotify = { id: 'exe:spotify', name: 'Spotify' };
+	assert.deepEqual(validSettings({ blockedApps: [null, 5, { id: 'spotify' }, { id: 'exe:' }, { id: 7 }, spotify, { id: 'EXE:Spotify', name: 'Spotify' }, { id: 'app:A.B_c!App' }] }).blockedApps, [{ id: 'EXE:Spotify', name: 'Spotify' }, { id: 'app:A.B_c!App', name: 'A.B_c!App' }]);
+	assert.deepEqual(validSettings({ blockedApps: 'exe:spotify' }), {}); // not a list: the old one stays
+	assert.deepEqual(validSettings({ blockedApps: [] }), { blockedApps: [] });
+});

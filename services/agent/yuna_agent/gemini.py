@@ -70,6 +70,8 @@ def _fallback(names: list[str], prefer: str, avoid: tuple[str, ...]) -> list[str
 class Gemini:
 	def __init__(self, settings: Settings) -> None:
 		self.settings = settings
+		self.saved_key = ""  # typed in Settings (encrypted in the store); tried before the ones in .env
+		self._checking = asyncio.Lock()  # a key saved during a check waits for it, so the check never loses its place
 		self.available = False
 		self.client = None
 		self._key_index = 0
@@ -83,12 +85,25 @@ class Gemini:
 	# ---- keys ----
 
 	@property
+	def keys(self) -> tuple[tuple[str, str], ...]:
+		if not self.saved_key:
+			return self.settings.gemini_keys
+		return (("your key from Settings", self.saved_key), *(k for k in self.settings.gemini_keys if k[1] != self.saved_key))
+
+	async def set_saved_key(self, key: str) -> None:
+		"""Use this key from now on ("" goes back to the ones in .env). Contacts nobody: startup_check does the checking."""
+		async with self._checking:
+			self.saved_key = key
+			self.available, self.client, self._key_index = False, None, 0
+			self.status = {"configured": bool(self.keys), "checked": False}
+
+	@property
 	def key_name(self) -> str:
-		keys = self.settings.gemini_keys
+		keys = self.keys
 		return keys[self._key_index][0] if keys else ""
 
 	def _scrub(self, text: str) -> str:
-		for _, value in self.settings.gemini_keys:
+		for _, value in self.keys:
 			text = text.replace(value, "***")
 		return re.sub(r"key=[^&\s]+", "key=***", text)[:300]
 
@@ -96,11 +111,11 @@ class Gemini:
 		from google import genai
 
 		self._key_index = index
-		self.client = genai.Client(api_key=self.settings.gemini_keys[index][1])
+		self.client = genai.Client(api_key=self.keys[index][1])
 
 	def _rotate(self) -> bool:
 		"""Move to the next configured key. False if there is only one."""
-		keys = self.settings.gemini_keys
+		keys = self.keys
 		if len(keys) < 2:
 			return False
 		previous = self.key_name
@@ -116,7 +131,7 @@ class Gemini:
 		from google.genai import errors, types
 
 		model = model or self.reasoning_model
-		tries = max(1, len(self.settings.gemini_keys)) + 1
+		tries = max(1, len(self.keys)) + 1
 		busy_retried = False
 		for _ in range(tries + 1):
 			settings = dict(config)
@@ -153,12 +168,16 @@ class Gemini:
 		return bool(reply and reply.text and "ready" in reply.text.lower())
 
 	async def startup_check(self) -> dict:
+		async with self._checking:
+			return await self._check()
+
+	async def _check(self) -> dict:
 		"""Find a working key, resolve model ids (configured first, then measured preferences), smoke-test reasoning.
 		Live models are tried in order when a voice session starts. Never logs or returns a key, only its variable name."""
 		self.available = False
-		keys = self.settings.gemini_keys
+		keys = self.keys
 		if not keys:
-			self.status = {"configured": False, "checked": True, "detail": "No GEMINI_API_KEY in .env"}
+			self.status = {"configured": False, "checked": True, "detail": "No Gemini key yet. Add one in Settings, AI."}
 			return self.status
 		problems: list[str] = []
 		for index in range(len(keys)):
@@ -432,7 +451,7 @@ class LiveBridge:
 		# The chosen model first; if it refuses (retired, quota), the next measured candidate, then the next key.
 		models = [self.gemini.live_model, *(m for m in self.gemini.live_candidates if m != self.gemini.live_model)]
 		last_error: Exception | None = None
-		for _ in range(max(1, len(self.gemini.settings.gemini_keys))):
+		for _ in range(max(1, len(self.gemini.keys))):
 			for model in models[:4]:
 				try:
 					context = self.gemini.client.aio.live.connect(model=model, config=config)

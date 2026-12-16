@@ -3,7 +3,7 @@
 // implemented, the row says so instead of pretending.
 import { Check, Copy, Lock, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AppInfo, Settings } from '../../../shared/contracts';
+import type { AppInfo, BlockedApp, Settings } from '../../../shared/contracts';
 import { fromLocalInput, type Reminder, REPEATS, repeatLabel, toLocalInput } from '../../../shared/reminders';
 import { type Actions, CardView } from '../../components/Capsule';
 import { cardForTask } from '../../components/view';
@@ -334,6 +334,49 @@ const ROLE_LABEL: Record<Role, string> = { main: 'Reasoning', fast: 'Quick decis
 const CLOUD_LABEL: Record<CloudRole, string> = { main: 'Reasoning and answers', fast: 'Quick decisions', vision: 'Screen understanding (asks before each screenshot)', voice: 'Voice conversation (Gemini Live; your microphone audio)' };
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
+/** The key goes in once and never comes back: the page only learns whether one is saved. */
+function GeminiKey({ saved, hybrid, onChange }: { saved: boolean; hybrid: boolean; onChange: () => void }) {
+	const [key, setKey] = useState('');
+	const [busy, setBusy] = useState(false);
+	const [armed, setArmed] = useState(false);
+	const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+	const finish = (reply: any, done: string) => {
+		setBusy(false);
+		setArmed(false);
+		const g = reply?.gemini;
+		const refused = !reply?.ok ? reply?.error || 'Yuna’s service refused that.' : g?.checked && g.configured && !g.ok ? `Saved, but Gemini didn’t accept it: ${g.detail}` : '';
+		if (reply?.ok) setKey('');
+		setNote(refused ? { ok: false, text: refused } : { ok: true, text: done });
+		onChange();
+	};
+	return (
+		<>
+			<Row id="gemini-key" label="Gemini key" status={<Pill tone={saved ? 'ok' : 'off'}>{saved ? 'saved' : 'none saved here'}</Pill>} hint="From Google AI Studio. Encrypted on this PC and never shown again. It’s tried before any key in the settings file.">
+				<form
+					className="s-inline-form"
+					onSubmit={(e) => {
+						e.preventDefault();
+						setBusy(true);
+						setNote(null);
+						void api.setGeminiKey(key).then((reply) => finish(reply, hybrid ? `Saved. Gemini is using ${reply?.gemini?.key ?? 'it'}.` : 'Saved. It will be checked when you switch to Hybrid.'));
+					}}
+				>
+					<input className="s-input" type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder={saved ? 'Replace the key' : 'Paste your key'} aria-label="Gemini key" maxLength={220} />
+					<button className="h-btn is-small" type="submit" disabled={busy || !key.trim()}>
+						{busy ? 'Checking…' : 'Save'}
+					</button>
+				</form>
+				{saved && <Confirm label="Remove" confirmLabel="Remove the key" armed={armed} setArmed={setArmed} disabled={busy} onConfirm={() => void api.deleteGeminiKey().then((reply) => finish(reply?.ok ? { ok: true } : reply, 'Removed.'))} />}
+			</Row>
+			{note && (
+				<p className={note.ok ? 's-row-hint' : 's-row-why'} role={note.ok ? 'status' : 'alert'}>
+					{note.text}
+				</p>
+			)}
+		</>
+	);
+}
+
 export function Ai() {
 	const [ai, setAi] = useState<AiStatus | null | undefined>(undefined);
 	const [gpu, setGpu] = useState<Gpu | null>(null);
@@ -456,7 +499,8 @@ export function Ai() {
 						<Toggle label={CLOUD_LABEL[role]} disabled={!hybrid} checked={ai.gemini_roles.includes(role)} onChange={(on) => void save({ gemini_roles: on ? [...ai.gemini_roles, role] : ai.gemini_roles.filter((r) => r !== role) })} />
 					</Row>
 				))}
-				<Row id="gemini" label="Connection" status={<Pill tone={!hybrid ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off'}>{!hybrid ? 'not used' : g?.ok ? 'connected' : g?.configured ? (g?.checked ? 'problem' : 'checking…') : 'no key'}</Pill>} hint={!hybrid ? 'Local only never contacts Google.' : g?.ok ? `${g.reasoning_model} · keys: ${g.keys_configured}` : g?.detail || 'Add GEMINI_API_KEY to Yuna’s settings file (%APPDATA%\\Yuna\\.env), then restart Yuna.'} />
+				<GeminiKey saved={!!g?.saved_key} hybrid={hybrid} onChange={load} />
+				<Row id="gemini" label="Connection" status={<Pill tone={!hybrid ? 'off' : g?.ok ? 'ok' : g?.configured ? 'warn' : 'off'}>{!hybrid ? 'not used' : g?.ok ? 'connected' : g?.configured ? (g?.checked ? 'problem' : 'checking…') : 'no key'}</Pill>} hint={!hybrid ? 'Local only never contacts Google.' : g?.ok ? `${g.reasoning_model} · keys: ${g.keys_configured}` : g?.detail || 'Add a key above.'} />
 			</Group>
 		</>
 	);
@@ -491,6 +535,39 @@ function SiteGrants() {
 	);
 }
 
+function BlockedApps() {
+	const { settings, status, update } = useYuna();
+	const [apps, setApps] = useState<BlockedApp[]>([]);
+	const ready = status.windows === 'ready';
+	useEffect(() => void (ready ? yuna.apps().then(setApps) : setApps([])), [ready]);
+	const blocked = settings.blockedApps;
+	const is = (id: string) => blocked.some((app) => app.id.toLowerCase() === id.toLowerCase());
+	const choices = apps.filter((app) => !is(app.id));
+	return (
+		<Group title="Blocked apps" note="Yuna won’t open these, switch to them, type or click in them, or read what they show. Pictures of the whole screen wait until they’re minimised. Blocking a browser doesn’t cover the spare Yuna browser; websites have their own list below.">
+			<Row id="perm-apps" label="Block an app" hint="Every other app stays available." disabledReason={ready ? undefined : 'The Windows helper isn’t running, so the list of apps isn’t available.'}>
+				<Select
+					label="Block an app"
+					value=""
+					disabled={!ready || !choices.length}
+					onChange={(id) => {
+						const app = choices.find((choice) => choice.id === id);
+						if (app) void update({ blockedApps: [...blocked, app] });
+					}}
+					options={[['', ready && !apps.length ? 'Loading…' : 'Choose an app'], ...choices.map((app): [string, string] => [app.id, app.name])]}
+				/>
+			</Row>
+			{blocked.map((app) => (
+				<Row key={app.id} id={`blocked-${app.id}`} label={app.name} status={<Pill tone="warn">blocked</Pill>}>
+					<button className="h-btn is-small is-ghost" onClick={() => void update({ blockedApps: blocked.filter((other) => other.id !== app.id) })} aria-label={`Allow ${app.name}`}>
+						Allow
+					</button>
+				</Row>
+			))}
+		</Group>
+	);
+}
+
 export function Permissions() {
 	const { settings, status, update } = useYuna();
 	const [data, setData] = useState<Diagnostics | null>(null);
@@ -517,8 +594,8 @@ export function Permissions() {
 				<Row id="perm-mic" label="Microphone" hint="Muting closes the microphone at once; the Windows microphone indicator goes off.">
 					<Toggle label="Microphone muted" checked={status.micMuted} onChange={(v) => yuna.setMuted(v)} disabled={!yuna.connected} />
 				</Row>
-				<Row id="perm-apps" label="Per-app permissions" disabledReason="Not available yet: permissions apply to all apps." />
 			</Group>
+			<BlockedApps />
 			<Group title="Browser">
 				<Row id="perm-browser" label="The Yuna browser" hint="Yuna works in your own browser, with your own sign-ins. This separate Chrome profile is only a spare, for when she can’t; it opens when it’s needed." status={<Pill tone={data?.browser.connected ? 'ok' : 'off'}>{data?.browser.connected ? 'running' : 'not running'}</Pill>}>
 					<button className="h-btn is-small is-ghost" onClick={() => yuna.openBrowser()} disabled={!yuna.connected}>
@@ -830,28 +907,74 @@ export function Reminders() {
 
 // ------------------------------------------------------------------ Workflows
 
+function RenameWorkflow({ workflow, onDone }: { workflow: Workflow; onDone: () => void }) {
+	const [name, setName] = useState(workflow.name);
+	const [error, setError] = useState('');
+	return (
+		<form
+			className="s-reminder-form"
+			onKeyDown={(e) => {
+				if (e.key !== 'Escape') return;
+				e.stopPropagation(); // leaves the box, not Settings
+				onDone();
+			}}
+			onSubmit={(e) => {
+				e.preventDefault();
+				void api.renameWorkflow(workflow.workflow_id, name).then((reply: any) => (reply?.ok ? onDone() : setError(reply?.error || 'Yuna’s service refused that.')));
+			}}
+		>
+			<input className="s-input" value={name} onChange={(e) => setName(e.target.value)} aria-label={`New name for ${workflow.name}`} aria-invalid={!!error} maxLength={60} autoFocus />
+			<button className="h-btn is-tiny" type="submit" disabled={!name.trim()}>
+				Save
+			</button>
+			<button className="h-btn is-tiny is-ghost" type="button" onClick={onDone}>
+				Cancel
+			</button>
+			{error && (
+				<span className="s-error s-small" role="alert">
+					{error}
+				</span>
+			)}
+		</form>
+	);
+}
+
+/** What a workflow works with: a form's sites, or how many of Yuna's own steps. */
+function workflowDetail({ body }: Workflow): string {
+	if (body.permitted_domains?.length) return `sites: ${body.permitted_domains.join(', ')}`;
+	return `${body.steps.length} step${body.steps.length === 1 ? '' : 's'}`;
+}
+function workflowAsks({ body }: Workflow): string {
+	return (body.required_inputs ?? body.parameters?.filter((p) => p.ask).map((p) => p.label) ?? []).join(', ') || 'nothing';
+}
+
 export function Workflows() {
 	const { status } = useYuna();
 	const [items, setItems] = useState<Workflow[]>([]);
 	const [armed, setArmed] = useState<string | null>(null);
 	const [ran, setRan] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState<string | null>(null);
 	const load = () => void api.workflows().then(setItems);
 	useEffect(load, [status.connection]);
 	return (
-		<Group title="Saved workflows" note="Saved when you say “remember how you did that” after a form. They store the steps and which profile facts go where, never your values or passwords. Renaming isn’t available yet.">
+		<Group title="Saved workflows" note="Saved when you say “remember how you did that” after a form, or after Yuna opened, played or looked something up for you. They store the steps, never your profile values or passwords.">
 			<div id="set-workflow-list">
 				{items.length === 0 ? (
 					<p className="s-empty">{status.connection !== 'connected' ? 'Connect Yuna’s service to see workflows.' : 'No saved workflows yet.'}</p>
 				) : (
 					<ul className="s-list">
-						{items.map((wf) => (
+						{items.map((wf) => renaming === wf.workflow_id ? (
+							<li key={wf.workflow_id}>
+								<RenameWorkflow workflow={wf} onDone={() => (setRenaming(null), load())} />
+							</li>
+						) : (
 							<li key={wf.workflow_id}>
 								<div className="s-list-main">
 									<strong>{wf.name}</strong>
 									<span className="s-muted s-small">
-										Ran successfully {wf.success_count}× · last {relative(wf.last_success)} · sites: {wf.body.permitted_domains.join(', ')}
+										Ran successfully {wf.success_count}× · last {relative(wf.last_success)} · {workflowDetail(wf)}
 									</span>
-									<span className="s-muted s-small">Asks you for: {wf.body.required_inputs.join(', ') || 'nothing'}</span>
+									<span className="s-muted s-small">Asks you for: {workflowAsks(wf)}</span>
 								</div>
 								<span className="s-actions">
 									<button
@@ -865,7 +988,7 @@ export function Workflows() {
 									>
 										{ran === wf.workflow_id ? <Check size={13} /> : <Play size={13} />} {ran === wf.workflow_id ? 'Sent' : 'Run'}
 									</button>
-									<button className="h-btn is-tiny is-ghost" disabled title="Renaming isn’t available yet">
+									<button className="h-btn is-tiny is-ghost" onClick={() => setRenaming(wf.workflow_id)} disabled={status.connection !== 'connected'}>
 										Rename
 									</button>
 									<Confirm label="Delete" confirmLabel="Delete" armed={armed === wf.workflow_id} setArmed={(v) => setArmed(v ? wf.workflow_id : null)} onConfirm={() => void api.deleteWorkflow(wf.workflow_id).then(load)} />

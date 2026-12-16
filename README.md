@@ -269,7 +269,7 @@ Try *"Fill this form using my profile"* on http://localhost:8088/college/apply. 
 
 <br/>
 
-Put a key in `.env` as `GEMINI_API_KEY=…`, or several as `GEMINI_API_KEY_1`, `_2` and so on; the next key takes over on quota or auth errors. Then run `scripts/deploy.ps1`. At startup the agent lists the models each key can use, picks from a measured preference list (or the models you set in `.env`), and smoke-tests the reasoning model. Doctor shows which key variable and which models are in use. The key stays in the agent container: the desktop shell and renderers never see it.
+Paste a key in Settings → AI (encrypted on this computer, used at once), or put it in `.env` as `GEMINI_API_KEY=…`, or several as `GEMINI_API_KEY_1`, `_2` and so on; the next key takes over on quota or auth errors. After changing `.env`, run `scripts/deploy.ps1`. At startup the agent lists the models each key can use, picks from a measured preference list (or the models you set in `.env`), and smoke-tests the reasoning model. Doctor shows which key variable and which models are in use. The service never gives a key back: a window only learns whether one is saved.
 
 </details>
 

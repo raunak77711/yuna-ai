@@ -34,7 +34,8 @@ export class WinHost extends EventEmitter {
 	version = '';
 	pid = 0;
 
-	constructor(private readonly executable: string) {
+	/** `blockedApps`: read for every request, so a change in Settings holds from the next one. */
+	constructor(private readonly executable: string, private readonly blockedApps: () => unknown[] = () => []) {
 		super();
 	}
 
@@ -44,7 +45,7 @@ export class WinHost extends EventEmitter {
 
 	start(): void {
 		this.stopped = false;
-		const child = spawn(this.executable, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+		const child = spawn(this.executable, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, YUNA_BLOCKED_APPS: JSON.stringify(this.blockedApps()) } });
 		this.child = child;
 		child.stdout.setEncoding('utf8');
 		child.stdout.on('data', (chunk: string) => this.onData(chunk));
@@ -108,7 +109,7 @@ export class WinHost extends EventEmitter {
 				resolve({ ok: false, error: 'Windows took too long to answer.' });
 			}, timeoutMs);
 			this.pending.set(id, { resolve, timer });
-			this.child!.stdin.write(`${JSON.stringify({ id, cmd, args })}\n`);
+			this.child!.stdin.write(`${JSON.stringify({ id, cmd, args, blocked_apps: this.blockedApps() })}\n`);
 		});
 	}
 

@@ -17,6 +17,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from . import intents
+
 # Tools that open, navigate, play or adjust: re-running one of them cannot send, buy, post, type or delete anything.
 RECORDABLE = {
 	"open_app", "switch_window", "play_music", "next_song", "media_control", "set_volume", "open_folder", "find_files", "open_found",
@@ -120,6 +122,48 @@ def _name(goal: str, taken: set[str]) -> str:
 	while name in taken:
 		name, n = f"{base} {n}", n + 1
 	return name
+
+
+def _words(text: str) -> set[str]:
+	return set(re.findall(r"[^\W_]+", text.casefold())) - {"my", "the", "a", "workflow"}  # any script, unlike matcher.normalize
+
+
+def find(saved: list[dict], name: str) -> dict | None:
+	"""The workflow that was asked for: its exact name, or the one sharing most of the words said (a form also answers to
+	its site's address). Nothing close enough is None: running some other workflow is worse than asking."""
+	said = " ".join(name.casefold().split())
+	for workflow in saved:
+		if " ".join(workflow["name"].casefold().split()) == said:
+			return workflow
+	wanted = _words(name)
+	if not wanted:
+		return None
+	best, best_score = None, (0.0, 0.0)
+	for workflow in saved:  # most recently used first, so it wins a tie
+		named = _words(workflow["name"])
+		shared = wanted & (named | _words(workflow["body"].get("start_url") or ""))
+		score = (len(shared) / len(wanted), len(wanted & named) / max(1, len(named)))
+		if score[0] >= 0.5 and score > best_score:
+			best, best_score = workflow, score
+	return best
+
+
+def clean_name(name: object, taken: set[str]) -> tuple[str, str]:
+	"""A name the owner typed, or why it can't be used. "Run <name> workflow" has to be understood as exactly that."""
+	text = " ".join(name.split()) if isinstance(name, str) else ""
+	if not re.search(r"[^\W_]", text):
+		return "", "Type a name first."
+	if len(text) > 60:
+		return "", "That name is too long. Use 60 characters or fewer."
+	if sensitive(text):
+		return "", "That looks like a password or a personal number, so it can't be a name."
+	if text.casefold() in {t.casefold() for t in taken}:
+		return "", "Another workflow already has that name."
+	phrase = f"run {text} workflow"
+	heard = intents.classify(phrase, question_pending=False, approval_pending=False)
+	if len(intents.segments(phrase)) != 1 or heard.kind != "run_workflow" or heard.slots["value"] or _words(heard.slots["name"]) != _words(text):
+		return "", "I'd misunderstand that when you say it. Try a few plain words, like “morning music”."
+	return text, ""
 
 
 def fill(workflow: dict, value: str = "") -> tuple[list[tuple[str, dict]], str]:

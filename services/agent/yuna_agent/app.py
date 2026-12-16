@@ -17,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
-from . import intents
+from . import intents, workflows
 from .brain import MODEL_NAME, Brain, CloudConsent
 from .assistant import OTHER_SCRIPT, Assistant, needs_second_opinion, route_locally
 from .browser.session import BrowserSession
@@ -86,9 +86,16 @@ def spawn(coroutine) -> None:
 	task.add_done_callback(_background.discard)
 
 
+GEMINI_KEY = "gemini_key"  # the store's name for the key typed in Settings (encrypted; never exported, returned or logged)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
 	store.seed_demo_profile_if_empty()
+	try:
+		await gemini.set_saved_key(store.setting(GEMINI_KEY, private=True) or "")
+	except Exception as error:  # unreadable (YUNA_DATA_KEY was changed): start without it rather than not at all
+		log.warning("the saved Gemini key could not be read: %s", type(error).__name__)
 	if brain.config()["mode"] == "hybrid":
 		spawn(gemini.startup_check())  # Local only never contacts Google, not even to check a key
 	spawn(_watch_models())
@@ -136,7 +143,7 @@ async def diagnostics():
 	return {
 		"agent": {"ok": True, "session_id": bus.session_id, "uptime_s": round(time.time() - started_at)},
 		"browser": await browser.status(),
-		"gemini": gemini.status,
+		"gemini": {**gemini.status, "saved_key": bool(gemini.saved_key)},
 		"stt": stt,
 		"allowed_domains": settings.allowed_domains,
 		"data_encryption": bool(store._aes),
@@ -168,6 +175,35 @@ async def ai_status():
 @app.get("/v1/ai/models")
 async def ai_models():
 	return await brain.ollama.status()
+
+
+async def _use_gemini_key(key: str) -> dict:
+	store.set_setting(GEMINI_KEY, key, private=True)
+	await gemini.set_saved_key(key)
+	if live_session is not None:
+		await live_session.stop()  # it was opened with the key before
+	if brain.config()["mode"] == "hybrid":
+		await gemini.startup_check()  # Local only never contacts Google, so there the key waits unchecked
+	await brain.refresh()
+	bus.emit(EventType.ai_status, brain.status, source="system")
+	return {"ok": True, "gemini": {**gemini.status, "saved_key": bool(gemini.saved_key)}}
+
+
+@app.put("/v1/ai/key")
+async def save_gemini_key(request: Request):
+	body = await request.json()
+	key = body.get("key") if isinstance(body, dict) else None
+	key = key.strip() if isinstance(key, str) else ""
+	if not re.fullmatch(r"[A-Za-z0-9._-]{20,200}", key):
+		return {"ok": False, "error": "That doesn't look like a Gemini key. Copy the whole key from Google AI Studio."}
+	if not store._aes:
+		return {"ok": False, "error": "Encryption isn't set up on this computer, so I won't store a key."}
+	return await _use_gemini_key(key)
+
+
+@app.delete("/v1/ai/key")
+async def delete_gemini_key():
+	return await _use_gemini_key("")
 
 
 @app.put("/v1/ai/config")
@@ -623,6 +659,20 @@ async def block_site(host: str):
 @app.get("/v1/workflows")
 async def get_workflows():
 	return store.workflows()
+
+
+@app.put("/v1/workflows/{workflow_id}")
+async def rename_workflow(workflow_id: str, request: Request):
+	"""Rename one. A name that can't be used is answered with the reason, which Settings shows beside the box."""
+	body = await request.json()
+	saved = store.workflows()
+	if all(wf["workflow_id"] != workflow_id for wf in saved):
+		raise HTTPException(404, "no such workflow")
+	name, problem = workflows.clean_name(body.get("name") if isinstance(body, dict) else None, {wf["name"] for wf in saved if wf["workflow_id"] != workflow_id})
+	if problem:
+		return {"ok": False, "error": problem}
+	store.rename_workflow(workflow_id, name)
+	return {"ok": True, "name": name}
 
 
 @app.delete("/v1/workflows/{workflow_id}")

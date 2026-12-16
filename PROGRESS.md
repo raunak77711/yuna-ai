@@ -69,7 +69,9 @@ Done:
 Not done / not verified:
 - [ ] Light theme, high contrast and a narrow window: built but only spot-checked.
 - [ ] Voice levels in the home window with a real voice over a long session (state mirroring was seen working during real use).
-- [ ] In-app API key entry, usage, other AI providers, per-app permissions, workflow rename, changing the wake phrase: shown disabled.
+- [x] Workflow rename and per-app permissions (2026-12-16, last entry).
+- [x] In-app Gemini key entry (2026-12-16, last entry).
+- [ ] Usage, other AI providers, changing the wake phrase: not built.
 
 ## 2026-12-05 — Local-first models and automatic startup (Phase 1)
 
@@ -193,3 +195,16 @@ Still not done (do not mark complete):
 - [ ] Spotify with Premium, an ad, a signed-out client or an unavailable song: unit tests only.
 - [ ] The installer is unsigned (Windows SmartScreen will warn) and was built, not installed and launched on a clean machine.
 - [ ] `npm audit` (dev) reports 12 build-time issues (electron-builder's tooling); none ship in the app.
+
+## 2026-12-16 (last): blocked apps, workflow names, the Docker test image
+
+- [x] **Blocked apps** (Settings → Permissions): Yuna won't open, switch to, type or click in, or read an app on the list, and sees only its name, never its window title. Enforced in `yuna-winhost` 2.3 (`Blocked.cs`) on the real target of each request; the list travels outside the agent's arguments. Pictures of the whole screen are refused while a blocked app's window isn't minimised. A helper too old to enforce it does nothing.
+- [x] **Gemini key in Settings → AI**: encrypted in the service, used without a restart, tried before `.env` keys, never returned, exported or logged. Checked at once in Hybrid; in Local only it waits, because that mode never contacts Google. Not tried with a real key.
+- [x] **Workflow rename** in Settings. A name that would be misunderstood when spoken is refused with the reason.
+- [x] **Fixed:** Settings → Workflows crashed once a "remember how you did that" workflow was saved. Asking for a workflow that doesn't exist ran the most recent one; now nothing runs and she lists what there is.
+- [x] **Fixed:** `docker compose --profile test run --rm --build agent-tests` stopped at collection (four test files need repository files or numpy that the image lacked).
+
+Not verified:
+- [ ] Blocked apps through the running desktop app: checked against the helper on real windows and in the Settings page with a stand-in bridge, not end to end by voice.
+- [ ] Blocking covers Windows actions. The spare Yuna browser and music played through it follow the website permissions instead.
+- [ ] The installer was rebuilt with all of this (`npm run package`) and has the new helper and agent inside; it was not installed. It is unsigned.

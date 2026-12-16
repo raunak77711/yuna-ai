@@ -3,7 +3,7 @@
 from test_windows import rig, said, until  # noqa: F401 - rig is a fixture
 
 from yuna_agent import intents
-from yuna_agent.workflows import Journal, build, fill
+from yuna_agent.workflows import Journal, build, clean_name, fill, find
 
 OK = {"ok": True, "say": "Done."}
 BAD = {"ok": False, "say": "No."}
@@ -106,3 +106,64 @@ async def test_remember_then_run_repeats_each_step_once_and_stops_at_the_first_t
 	assert calls == [("open_app", "Spotify"), ("play_music", "broken")]  # no retry of the failed step
 	assert any("stopped at step 2 of 2" in line for line in said(bus))
 	assert controller.store.workflows()[0]["success_count"] == before + 1  # a failed run is not a success
+
+
+def saved(name, url=None, **body):
+	return {"workflow_id": f"wf_{name}", "name": name, "body": {**({"start_url": url} if url else {}), **body}}
+
+
+def test_a_workflow_is_found_by_its_exact_name_before_a_similar_one():
+	items = [saved("play jazz loudly"), saved("play jazz")]
+	assert find(items, "Play  Jazz")["name"] == "play jazz"
+	assert find(items, "jazz loudly")["name"] == "play jazz loudly"
+
+
+def test_a_form_is_also_found_by_its_site_but_an_unknown_name_finds_nothing():
+	items = [saved("apply form", "http://localhost:8088/college/apply")]
+	assert find(items, "college application")["name"] == "apply form"
+	assert find(items, "morning") is None  # it used to run whichever workflow ran last
+	assert find([saved("बिहान")], "बिहान")["name"] == "बिहान"
+
+
+def test_a_new_name_must_be_one_that_can_be_said():
+	assert clean_name("  Morning   music ", set()) == ("Morning music", "")
+	assert clean_name("Yuna's focus-time", set()) == ("Yuna's focus-time", "")
+	for bad in ("", "   ", "x" * 61, "...", "morning. Evening", "my password is hunter22", "line\nbreak. two"):
+		assert clean_name(bad, set())[1], bad
+	assert "already" in clean_name("morning MUSIC", {"Morning music"})[1]
+
+
+async def test_an_unknown_workflow_runs_nothing_and_says_what_there_is(rig):  # noqa: F811
+	controller, assistant, _, bus = rig
+	calls = []
+
+	async def opener(name):
+		calls.append(name)
+		return {"ok": True, "say": "Opened."}
+
+	assistant.tools["open_app"].handler = opener
+	controller.store.save_workflow("open notepad", build(journal_with("open notepad", ("open_app", {"name": "Notepad"}, OK)), set(), set()))
+	await controller.utterance("run tax return workflow")
+	assert calls == [] and any("tax return" in line and "open notepad" in line for line in said(bus))
+
+
+async def test_a_renamed_workflow_runs_by_its_new_name_only(rig):  # noqa: F811
+	controller, assistant, _, _ = rig
+	calls = []
+
+	async def opener(name):
+		calls.append(name)
+		return {"ok": True, "say": "Opened."}
+
+	assistant.tools["open_app"].handler = opener
+	store = controller.store
+	wf = store.save_workflow("open notepad", build(journal_with("open notepad", ("open_app", {"name": "Notepad"}, OK)), set(), set()))
+	assert store.rename_workflow(wf, "writing time") and not store.rename_workflow("wf_000000000000", "x")
+	assert store.workflows()[0]["name"] == store.workflows()[0]["body"]["name"] == "writing time"
+	await controller.utterance("run open notepad workflow")
+	assert calls == []
+	await controller.utterance("run writing time workflow")
+	assert calls == ["Notepad"]
+	store.rename_workflow(wf, "writing with music")  # "with" in the name is not a value
+	await controller.utterance("run writing with music workflow")
+	assert calls == ["Notepad", "Notepad"]

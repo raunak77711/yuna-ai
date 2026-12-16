@@ -23,13 +23,14 @@ static class Program
 {
 	static readonly object WriteLock = new();
 	static StreamWriter Out = null!;
-	public const string Version = "2.2.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
+	public const string Version = "2.3.0"; // the shell refuses to run with an older helper than it was written for (winhost.ts)
 
 	static async Task Main()
 	{
 		Out = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 		var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
 		AppDomain.CurrentDomain.UnhandledException += (_, e) => Console.Error.WriteLine($"fatal: {e.ExceptionObject.GetType().Name} {(e.ExceptionObject as Exception)?.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+		Blocked.SetFromEnvironment();
 		Emit(new JsonObject { ["event"] = "ready", ["version"] = Version, ["pid"] = Environment.ProcessId });
 		Watcher.Start(Emit);
 		string? line;
@@ -56,6 +57,8 @@ static class Program
 			id = request["id"]?.GetValue<string>() ?? "";
 			var cmd = request["cmd"]?.GetValue<string>() ?? "";
 			var args = request["args"] as JsonObject ?? new JsonObject();
+			Blocked.Set(request["blocked_apps"]);
+			await Task.Run(() => Blocked.Check(cmd, args));
 			var result = await Dispatch(cmd, args);
 			Emit(new JsonObject { ["id"] = id, ["ok"] = true, ["result"] = result });
 		}
@@ -70,6 +73,8 @@ static class Program
 	{
 		"hello" => Task.FromResult<JsonNode?>(new JsonObject { ["version"] = Version }),
 		"apps.list" => Run(() => Apps.List(a.Bool("refresh"))),
+		"apps.programs" => Run(() => Blocked.Programs(a.IntList("exclude_pids"))), // the shell only, for Settings
+		"blocked.picture" => Run(() => Blocked.Picture(a.Long("hwnd"))), // the shell only, before its own screen captures
 		"apps.launch" => Apps.Launch(a.Str("app_id"), a.Str("name")),
 		"windows.list" => Run(() => Windows.List(a.IntList("exclude_pids"))),
 		"windows.focus" => Run(() => Windows.Focus(a.Long("hwnd"))),
@@ -278,6 +283,7 @@ static class Apps
 		var existing = Windows.FindAppWindow(entry);
 		if (existing != IntPtr.Zero)
 		{
+			Blocked.Refuse(existing);
 			var focused = Windows.ForceForeground(existing);
 			return new JsonObject { ["already_running"] = true, ["focused"] = focused, ["window"] = Windows.Describe(existing) };
 		}
@@ -331,7 +337,7 @@ static class Windows
 {
 	public record Win(IntPtr hwnd, string title, int pid, string process);
 
-	static bool Cloaked(IntPtr hwnd) => Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED, out var value, 4) == 0 && value != 0;
+	internal static bool Cloaked(IntPtr hwnd) => Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED, out var value, 4) == 0 && value != 0;
 
 	public static List<Win> TopLevel(bool includeAll = false, ICollection<int>? excludePids = null)
 	{
@@ -359,14 +365,14 @@ static class Windows
 	public static JsonObject Describe(IntPtr hwnd)
 	{
 		var (pid, process) = Native.Owner(hwnd);
-		return new JsonObject { ["hwnd"] = hwnd.ToInt64(), ["title"] = Native.Title(hwnd), ["process"] = process, ["pid"] = pid, ["runs_commands"] = Launcher.Is(hwnd) ? true : null };
+		return new JsonObject { ["hwnd"] = hwnd.ToInt64(), ["title"] = Blocked.Of(hwnd) ?? Native.Title(hwnd), ["process"] = process, ["pid"] = pid, ["runs_commands"] = Launcher.Is(hwnd) ? true : null };
 	}
 
 	public static JsonNode List(List<int> excludePids)
 	{
 		var array = new JsonArray();
 		foreach (var w in TopLevel(excludePids: excludePids))
-			array.Add(new JsonObject { ["hwnd"] = w.hwnd.ToInt64(), ["title"] = w.title, ["process"] = w.process, ["pid"] = w.pid, ["minimized"] = Native.IsIconic(w.hwnd) });
+			array.Add(new JsonObject { ["hwnd"] = w.hwnd.ToInt64(), ["title"] = Blocked.Of(w.hwnd) ?? w.title /* a blocked app is named, never what it shows */, ["process"] = w.process, ["pid"] = w.pid, ["minimized"] = Native.IsIconic(w.hwnd) });
 		return new JsonObject { ["windows"] = array, ["foreground"] = Native.GetForegroundWindow().ToInt64() };
 	}
 
@@ -375,7 +381,7 @@ static class Windows
 
 	[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
 
-	static string StoreAppId(int pid)
+	internal static string StoreAppId(int pid)
 	{
 		try
 		{
@@ -456,6 +462,7 @@ static class Windows
 	public static JsonNode Previous(List<int> excludePids)
 	{
 		var windows = TopLevel(excludePids: excludePids);
+		windows = [.. windows.Where((w, i) => i == 0 || Blocked.Of(w.hwnd) == null)];
 		if (windows.Count < 2) throw new UserFacing("There's no other window to switch to.");
 		var current = windows[0];
 		var previous = windows.Skip(1).FirstOrDefault(w => w.process != current.process) ?? windows[1];
@@ -467,7 +474,7 @@ static class Windows
 	{
 		var hwnd = Native.GetForegroundWindow();
 		var info = Describe(hwnd);
-		if (withElement)
+		if (withElement && Blocked.Of(hwnd) == null)
 		{
 			try
 			{
@@ -609,9 +616,9 @@ static class Media
 	{
 		var manager = await Manager();
 		var sessions = new JsonArray();
-		foreach (var session in manager.GetSessions()) sessions.Add(await Describe(session));
+		foreach (var session in manager.GetSessions()) if (!Blocked.Session(session.SourceAppUserModelId)) sessions.Add(await Describe(session));
 		var current = manager.GetCurrentSession();
-		return new JsonObject { ["current"] = current != null ? await Describe(current) : null, ["sessions"] = sessions };
+		return new JsonObject { ["current"] = current != null && !Blocked.Session(current.SourceAppUserModelId) ? await Describe(current) : null, ["sessions"] = sessions };
 	}
 
 	public static async Task<JsonNode?> Control(string action, string app)
@@ -621,6 +628,7 @@ static class Media
 		if (!string.IsNullOrEmpty(app))
 			session = manager.GetSessions().FirstOrDefault(s => s.SourceAppUserModelId.Contains(app, StringComparison.OrdinalIgnoreCase));
 		session ??= manager.GetCurrentSession();
+		if (session != null && Blocked.Session(session.SourceAppUserModelId)) throw new UserFacing("What's playing is in an app you blocked in Settings, Permissions, so I left it alone.");
 		bool ok;
 		string method;
 		if (session != null)

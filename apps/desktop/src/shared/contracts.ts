@@ -123,6 +123,7 @@ export interface Settings {
 	allowFiles: boolean; // finding and opening files and folders
 	allowScreen: boolean; // screenshots, local OCR of a window, watching a window, and the vision model's look at the screen
 	allowCamera: boolean; // the webcam; each time it is turned on still asks first
+	blockedApps: BlockedApp[]; // apps Yuna may not open, use or look at; enforced by yuna-winhost (Blocked.cs)
 	capsuleSize: 'compact' | 'regular' | 'large';
 	speakerDeviceId: string; // output for Gemini Live's voice and Yuna's sounds ('default' = Windows default)
 	speechMuted: boolean; // "be quiet": Yuna speaks nothing (captions stay) until "unmute". Not the microphone, not the task
@@ -162,6 +163,12 @@ export interface Today {
 	habits: Array<{ id: string; name: string; routine: string; done: boolean; streak: number; week: boolean[] }>;
 }
 
+/** An app by program ("exe:spotify") or AppUserModelID ("app:…"), and the name the owner knows it by. */
+export interface BlockedApp {
+	id: string;
+	name: string;
+}
+
 export const defaultSettings: Settings = {
 	hotkey: 'Control+Space',
 	listenOnActivate: true,
@@ -195,6 +202,7 @@ export const defaultSettings: Settings = {
 	allowFiles: true,
 	allowScreen: true,
 	allowCamera: true,
+	blockedApps: [],
 	capsuleSize: 'regular',
 	speakerDeviceId: 'default',
 	speechMuted: false,

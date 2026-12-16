@@ -1,7 +1,7 @@
 // What a settings value may be. The settings file is read at start-up and patches arrive from the windows over IPC; both
 // pass through here, so a hand-edited file or a buggy caller can't put a string where a number goes, a voice mode that
 // doesn't exist, or a slider value the controls could never produce. Anything wrong is dropped and the old value stays.
-import { defaultSettings, type Settings } from './contracts.ts';
+import { type BlockedApp, defaultSettings, type Settings } from './contracts.ts';
 
 const CHOICES: Partial<Record<keyof Settings, readonly string[]>> = {
 	edge: ['bottom', 'top', 'left', 'right'],
@@ -30,6 +30,17 @@ const RANGES: Partial<Record<keyof Settings, readonly [number, number]>> = {
 
 const MAX_TEXT = 200;
 
+/** Each good entry is kept even if another is damaged: losing the whole list would unblock everything. */
+function blockedApps(value: unknown[]): BlockedApp[] {
+	const apps = new Map<string, BlockedApp>();
+	for (const item of value.slice(0, 500)) {
+		const { id, name } = (item ?? {}) as { id?: unknown; name?: unknown };
+		if (typeof id !== 'string' || !/^(exe|app):[^\x00-\x1f]{1,300}$/i.test(id)) continue;
+		apps.set(id.toLowerCase(), { id, name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : id.slice(4) });
+	}
+	return [...apps.values()];
+}
+
 /** The part of `input` that is a valid setting; unknown keys, wrong types and impossible choices are left out. */
 export function validSettings(input: unknown): Partial<Settings> {
 	const clean: Record<string, unknown> = {};
@@ -38,6 +49,10 @@ export function validSettings(input: unknown): Partial<Settings> {
 		if (!Object.hasOwn(defaultSettings, key)) continue;
 		const name = key as keyof Settings;
 		const fallback: unknown = defaultSettings[name];
+		if (name === 'blockedApps') {
+			if (Array.isArray(value)) clean[key] = blockedApps(value);
+			continue;
+		}
 		const choices = CHOICES[name];
 		if (choices) {
 			if (typeof value === 'string' && choices.includes(value)) clean[key] = value;

@@ -146,6 +146,7 @@ static class Browsers
 		var wanted = which.Trim().ToLowerInvariant();
 		var browser = wanted.Length == 0 ? Default() : Installed().FirstOrDefault(b => b.Id == wanted || b.Name.Contains(wanted, StringComparison.OrdinalIgnoreCase));
 		if (browser == null) throw new UserFacing(wanted.Length == 0 ? "Windows has no default browser set." : $"{which} isn't installed on this computer.");
+		Blocked.RefuseProgram(browser.Exe);
 		var start = new ProcessStartInfo(browser.Exe) { UseShellExecute = false };
 		start.ArgumentList.Add(parsed.AbsoluteUri);
 		var shown = await Shown.After(() => Process.Start(start)?.Dispose(), process: browser.Id, seconds: 12, front: !background);
@@ -204,6 +205,13 @@ static class Pointer
 		Button(LeftDown);
 		Thread.Sleep(25);
 		Button(LeftUp);
+	}
+
+	/// The top-level window at a point named in a request; without one, where the pointer is.
+	public static IntPtr Under(JsonObject a, string x, string y)
+	{
+		GetCursorPos(out var at);
+		return GetAncestor(WindowFromPoint(new POINT { X = (int)a.Num(x, at.X), Y = (int)a.Num(y, at.Y) }), RootWindow);
 	}
 
 	public static JsonNode Act(JsonObject a)

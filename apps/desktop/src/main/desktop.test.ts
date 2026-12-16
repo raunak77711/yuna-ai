@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { acceleratorKeys, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop.ts';
+import { acceleratorKeys, cannotBlock, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop.ts';
 import { defaultSettings } from '../shared/contracts.ts';
 
 const id = 'dsk_0123456789ab';
@@ -115,7 +115,8 @@ test('an old helper build is recognised', () => {
 	assert.equal(winhostOutdated('unknown'), true);
 	assert.equal(winhostOutdated('2.0.0'), true); // no screen.grab or grounded pointer
 	assert.equal(winhostOutdated('2.1.0'), true); // can't scroll a point it was shown, or read Chromium apps' controls
-	assert.equal(winhostOutdated('2.2.0'), false);
+	assert.equal(winhostOutdated('2.2.0'), true); // doesn't know about blocked apps
+	assert.equal(winhostOutdated('2.3.0'), false);
 	assert.equal(winhostOutdated('2.4.1'), false);
 	assert.equal(winhostOutdated('3.0.0'), false);
 });
@@ -153,4 +154,15 @@ test('chat windows, the magnifier, code files and the widget pass; anything wide
 	const allow = { allowDesktop: true, allowFiles: false, allowScreen: true };
 	assert.match(permissionRefusal('code.save', allow) ?? '', /File access/);
 	assert.equal(permissionRefusal('widget', { ...allow, allowDesktop: false }), null);
+});
+
+test('blocked apps: a helper that cannot enforce them does nothing, and the agent cannot change the list', () => {
+	assert.match(cannotBlock(1, '2.2.0') ?? '', /out of date/);
+	assert.match(cannotBlock(1, '') ?? '', /missing/);
+	assert.equal(cannotBlock(0, '2.2.0'), null);
+	assert.equal(cannotBlock(3, '2.3.0'), null);
+	assert.equal(voiceSetting('blockedApps', []), null);
+	for (const cmd of ['apps.programs', 'blocked.picture']) assert.equal(validateDesktopRequest({ request_id: id, cmd, args: {} }).ok, false);
+	const sneaky = validateDesktopRequest({ request_id: id, cmd: 'windows.list', args: { blocked_apps: [] } });
+	assert.ok(sneaky.ok && !('blocked_apps' in sneaky.args));
 });
