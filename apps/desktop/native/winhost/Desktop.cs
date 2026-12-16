@@ -186,12 +186,46 @@ static class Pointer
 	{
 		var here = Here();
 		Blocked.Refuse(here);
-		if (flags is LeftDown or RightDown) Launcher.Refuse(here); // a right click pastes into a terminal, which can run it
+		if (flags is LeftDown) Launcher.Refuse(here);
+		GetCursorPos(out var at);
+		if (flags is RightDown && Launcher.At(here, at.X, at.Y)) throw new UserFacing(Launcher.Why); // a right click pastes into a terminal, which can run it
 		Button(flags, data);
 	}
 
 	/// Where nothing may be dropped: a blocked app, or a terminal, where dropped text or a path is typed in.
-	static bool NoDrop(IntPtr hwnd) => Blocked.Of(hwnd) != null || Launcher.Is(hwnd);
+	static bool NoDrop()
+	{
+		GetCursorPos(out var at);
+		var here = Here();
+		return Blocked.Of(here) != null || Launcher.At(here, at.X, at.Y);
+	}
+
+	/// Ends a drag without dropping on a refused place, while the button is still down, and says truthfully how it went.
+	static void CancelDrag(IntPtr source, int x, int y)
+	{
+		var escaped = false;
+		try
+		{
+			// Escape goes to the front window. If that is blocked, the window the drag came from takes the front first.
+			if (Blocked.Of(Native.GetForegroundWindow()) != null) Windows.ForceForeground(source);
+			if (Blocked.Of(Native.GetForegroundWindow()) == null)
+			{
+				Native.Send([Native.Key(0x1B, false), Native.Key(0x1B, true)]);
+				escaped = true;
+				Thread.Sleep(80);
+			}
+		}
+		catch (UserFacing) { } // getting away from the refused place matters more than the reason Escape failed
+		Move(x, y, 0);
+		// The start may be covered by now: look for somewhere in the source window that still shows.
+		var area = Vision.Bounds(source);
+		for (var i = 1; i < 8 && (Here() != source || NoDrop()); i++)
+			for (var j = 1; j < 8 && (Here() != source || NoDrop()); j++)
+				SetCursorPos(area.Left + (area.Right - area.Left) * i / 8, area.Top + (area.Bottom - area.Top) * j / 8);
+		Thread.Sleep(80);
+		var safe = Here() == source && !NoDrop();
+		throw new UserFacing(escaped && safe ? "I can't drop things there, so I cancelled the drag." : "I can't drop things there. I tried to cancel the drag but can't be sure I did, so please check what moved.");
+	}
 
 	static IntPtr Here()
 	{
@@ -261,20 +295,13 @@ static class Pointer
 				OnScreen(toX, toY);
 				Move(x, y, ms);
 				ButtonHere(LeftDown);
+				var source = Here(); // the pointer hasn't moved since the press: this is what is being dragged from
 				try
 				{
 					Thread.Sleep(80);
 					Move(toX, toY, Math.Max(ms, 250));
 					Thread.Sleep(80);
-					if (NoDrop(Here()))
-					{
-						// Escape cancels a drag while the button is still down. It also goes to the front window, so not if that is blocked.
-						if (Blocked.Of(Native.GetForegroundWindow()) == null) Native.Send([Native.Key(0x1B, false), Native.Key(0x1B, true)]);
-						Thread.Sleep(80);
-						Move(x, y, 0); // and back to where it came from, for apps that don't listen for Escape
-						Thread.Sleep(80);
-						throw new UserFacing(NoDrop(Here()) ? "I can't drop things on that app, and it's in the way where I started too. I cancelled the drag; please check nothing moved." : "I can't drop things on that app, so I cancelled the drag.");
-					}
+					if (NoDrop()) CancelDrag(source, x, y);
 				}
 				finally { Button(LeftUp); } // the button is never left held down
 				break;

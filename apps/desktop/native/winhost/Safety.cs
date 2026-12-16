@@ -85,6 +85,30 @@ static class Launcher
 			|| kind == "#32770" && process.Equals("explorer", StringComparison.OrdinalIgnoreCase); // the Run box
 	}
 
+	static readonly HashSet<string> Editors = new(StringComparer.OrdinalIgnoreCase) { "Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "studio64", "clion64", "goland64", "phpstorm64" };
+
+	/// Whether this point is in a terminal: a window of its own, or a panel inside a code editor. In an editor that won't
+	/// say what is there, it counts as one.
+	public static bool At(IntPtr window, int x, int y)
+	{
+		if (Is(window)) return true;
+		var editor = Editors.Contains(Native.Owner(window).process);
+		try
+		{
+			var looking = Task.Run(() =>
+			{
+				if (editor) Ui.EnableWebAccessibility(window);
+				var e = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+				// Up to the window, not including it: a document or folder called "Terminal…" names its window too.
+				for (var depth = 0; e != null && depth < 40 && e.Current.ControlType != ControlType.Window; depth++, e = TreeWalker.RawViewWalker.GetParent(e))
+					if (e.Current.ClassName.Contains("xterm", StringComparison.OrdinalIgnoreCase) || e.Current.Name.StartsWith("Terminal", StringComparison.OrdinalIgnoreCase)) return true;
+				return false;
+			});
+			return looking.Wait(TimeSpan.FromSeconds(1.5)) ? looking.Result : editor;
+		}
+		catch (Exception) { return editor; }
+	}
+
 	/// For Enter and text with a line break: also Explorer's address bar and the terminal inside a code editor.
 	public static void RefuseEnter(IntPtr hwnd)
 	{
@@ -99,7 +123,7 @@ static class Launcher
 		catch (Exception error) when (error is InvalidOperationException or COMException) { }
 	}
 
-	const string Why = "That could start a program from typed text, so I leave that step to you. Say open and the app's name, and I'll open it.";
+	public const string Why = "That could start a program from typed text, so I leave that step to you. Say open and the app's name, and I'll open it.";
 
 	public static void Refuse(IntPtr hwnd)
 	{
