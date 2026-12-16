@@ -40,6 +40,9 @@ from .reminders import ReminderScheduler
 from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# Their INFO lines carry whole request URLs, and a URL can hold what the owner asked about.
+for _name in ("httpx", "httpcore"):
+	logging.getLogger(_name).setLevel(logging.WARNING)
 log = logging.getLogger("yuna.app")
 
 ALLOWED_HOSTS = re.compile(r"^(127\.0\.0\.1|localhost|agent|\[::1\])(:\d+)?$")

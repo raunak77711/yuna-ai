@@ -240,8 +240,8 @@ class ExtraSkill:
 			raise
 		except DesktopError as error:
 			self.a.say(str(error), "error")
-		except Exception:  # a background job must never take the assistant down
-			log.exception("research failed")
+		except Exception as error:  # a background job must never take the assistant down
+			log.warning("research failed: %s", type(error).__name__)  # never the message: it can quote the request URL
 			self.a.say(f"Something went wrong while researching {topic}.", "error")
 
 	async def _wikipedia(self, topic: str) -> list[tuple[str, str, str]]:

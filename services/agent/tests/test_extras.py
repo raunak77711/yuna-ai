@@ -61,7 +61,7 @@ def test_a_required_marker_is_not_part_of_a_fields_name():
 		assert REQUIRED_TAIL.sub("", seen).rstrip(":* ") == label
 
 
-@pytest.mark.parametrize("before, after, approved", [("yes send it", "", False), ("", "yes", True), ("", "yes no don't", False)])
+@pytest.mark.parametrize("before, after, approved", [("yes send it", "", False), ("", "yes", True), ("", "yes no don't", False), ("", "yes, हैन पर्दैन", False), ("", "ho, pardaina", False), ("", "yes rok", False), ("", "हो, हुन्छ", True)])
 async def test_only_words_said_after_a_question_answer_it(before, after, approved):
 	from types import SimpleNamespace
 

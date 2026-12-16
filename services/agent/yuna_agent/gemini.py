@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .contracts import EventType, TaskField
-from .intents import APPROVE, STOP, STOP_NE, clean
+from .intents import APPROVE, REFUSAL, STOP, STOP_NE, clean
 from .prompts import SYSTEM_INSTRUCTION, Correction, Plan, ScreenBox, answer_prompt, correction_prompt, draft_prompt, locate_prompt, plan_prompt, rewrite_prompt
 
 if TYPE_CHECKING:
@@ -57,9 +57,6 @@ TRANSCRIBE_PROMPT = (
 	"terms) in Latin script, as the speaker said them. Do not translate or summarise. Output only the transcript."
 )
 
-
-# Words that turn a yes around: "yes, no, don't send it".
-REFUSAL = re.compile(r"\b(?:no|nope|not|don'?t|do not|cancel|stop|never)\b|होइन|नगर|रोक", re.I)
 
 LONG_DRAFTS = ("code", "drawing", "model3d", "document", "report")
 ROTATE_CODES = {401, 403, 429}  # bad/expired key, no permission, quota: the next configured key may work
