@@ -56,7 +56,7 @@ export function LiveControl({ onSettings, theme }: { onSettings: (tab?: string) 
 	const problems: string[] = [];
 	if (status.connection === 'offline') problems.push(status.agentDetail || 'Yuna’s service isn’t reachable yet. It starts with Docker; see the startup steps above.');
 	if (status.connection === 'unauthorized') problems.push(status.agentDetail || 'Yuna’s settings file has no local token yet. Restart Yuna to create it.');
-	if (status.connection === 'connected' && status.mode === 'local') problems.push('Gemini isn’t connected, so Yuna is in local mode: conversation, planning and screen looks are unavailable.');
+	// Local mode is the default, not a fault: speech and planning run on this computer. The nav says which mode is on.
 	if (status.windows === 'unavailable') problems.push('The Windows helper isn’t built, so Windows actions are unavailable.');
 	if (status.hotkey.detail) problems.push(status.hotkey.detail);
 	const session = log.filter((e) => e.kind !== 'step').slice(-6).reverse();
