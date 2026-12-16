@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { type Actions, CardView } from '../../components/Capsule';
 import { cardForTask } from '../../components/view';
 import { mockView } from '../mock';
-import { type ActivityItem, api, yuna } from '../service';
+import { type ActivityItem, api, webDemo, yuna } from '../service';
 import { PHASE_LABEL, useYuna } from '../store';
 import { dur, ease, Reveal, SectionHead, spring, StatusDot, Tag } from '../ui';
 import { VoiceField } from '../VoiceField';
@@ -57,7 +57,7 @@ export function LiveControl({ onSettings, theme }: { onSettings: (tab?: string) 
 	if (status.connection === 'offline') problems.push(status.agentDetail || 'Yuna’s service isn’t reachable yet. It starts with Docker; see the startup steps above.');
 	if (status.connection === 'unauthorized') problems.push(status.agentDetail || 'Yuna’s settings file has no local token yet. Restart Yuna to create it.');
 	// Local mode is the default, not a fault: speech and planning run on this computer. The nav says which mode is on.
-	if (status.windows === 'unavailable') problems.push('The Windows helper isn’t built, so Windows actions are unavailable.');
+	if (status.windows === 'unavailable' && !webDemo) problems.push('The Windows helper isn’t running, so Windows actions are unavailable. Settings → Diagnostics shows its state.');
 	if (status.hotkey.detail) problems.push(status.hotkey.detail);
 	const session = log.filter((e) => e.kind !== 'step').slice(-6).reverse();
 	const running = !!task && ['running', 'needs_input', 'needs_approval', 'paused'].includes(task.status);
