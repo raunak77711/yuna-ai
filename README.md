@@ -40,9 +40,9 @@ Yuna understands English, नेपाली and both mixed in one sentence. She
 You say what you want (*"fill this form using my profile"*), and Yuna does it in a browser you can watch. She asks only what she can't know, takes spoken corrections mid-task (*"Computer Science. Actually, choose the spring intake."*), shows you exactly what will be sent, submits only after you approve, and confirms the result from the page itself.
 
 > [!NOTE]
-> **Status, 2026-12-05 (assistant layer).** Ctrl+Space (tap: show/hide, hold: push-to-talk), the native Windows helper, YouTube music, Nepali and mixed commands, dictation and the new night UI work, and were tested end to end on this machine, including a real speaker-to-microphone loop. What is and isn't verified: [docs/validation.md](docs/validation.md#assistant-layer-2026-12-05).
+> **Status, 2026-12-16.** Everything listed below is built and covered by tests: 1,142 agent and 110 desktop tests passed at the last full run, and the desktop suite now has 121. Most features were also run for real on one Windows 11 PC, including Spotify playback, clicking buttons found by sight, and building the installer.
 >
-> **Gemini connected (earlier, 2026-12-05).** Gemini Live (`gemini-3.8-live`) is the voice, and `gemini-3.5-flash-lite` handles corrections, open questions and screen location. Both were verified end to end against the real API using synthesized speech; **a real microphone hasn't been tried with Gemini yet.** Without a key, Yuna falls back to local mode (Whisper plus a local router and form matcher). In local mode she can still fill, correct, approve, submit, stop and verify, and she says plainly what needs Gemini.
+> **Still waiting for a person to try:** the wake word, barge-in and Nepali-English dictation with a real microphone; Gemini Live with the newest tools; and the installer on a clean machine. The full list is in [Known limits](#known-limits), and the measurements are in [docs/validation.md](docs/validation.md).
 
 <br/>
 
