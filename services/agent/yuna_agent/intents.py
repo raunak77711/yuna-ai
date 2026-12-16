@@ -9,7 +9,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-STOP = re.compile(r"^(stop|cancel|abort|never ?mind|forget it|stop (it|that|everything))\b")
+# Said the way people interrupt: "please stop", "okay, stop", "no stop", "uh cancel that". The filler is only ever in front.
+STOP = re.compile(r"^(?:(?:ok|okay|alright|uh|um|er|oh|no|please|hey|just|wait|yuna)[ ,]+)*(stop|cancel|abort|never ?mind|forget it|stop (it|that|everything))\b")
+# "Enough" ends things too, but it can also answer a question ("is that enough?"), so only when nothing is being asked.
+ENOUGH = re.compile(r"^(?:(?:ok|okay|alright|please)[ ,]+)?(?:that'?s |that is |that will be |it'?s )?enough(?: already| now| thanks)?$")
 PAUSE = re.compile(r"^(pause|hold on|wait|hang on|one (sec|second|moment))\b")
 CONTINUE = re.compile(r"^(continue|resume|go on|carry on|keep going|go ahead and continue)\b")
 STATUS = re.compile(r"\b(what are you doing|what('s| is) happening|status|where are you)\b")
@@ -21,7 +24,7 @@ APPROVE = re.compile(
 )
 DENY = re.compile(r"^(no|nope|don'?t|do not|not yet|deny|होइन|हैन|नगर|पर्दैन|hoina|haina|nagara|pardaina)")
 # Nepali stop words. "बन्द गर" is left out on purpose: it usually means "turn (the music) off", not "cancel the task".
-STOP_NE = re.compile(r"^(रोक|रोक्नुहोस्|रोकिदेऊ|रोक्नु|पुग्यो|rok|roka|rokideu|pugyo|cancel गर)")
+STOP_NE = re.compile(r"^(रोक|रोक्नुहोस्|रोकिदेऊ|रोक्नु|पुग्यो|rok|roka|rokideu|pugyo|cancel गर)|^(ruk|ruka|rukau|ruknus|ruki)\b")
 REMEMBER = re.compile(r"\bremember (this|that|how you did (it|that)|this workflow)\b|\bsave (this|that) (as a )?workflow\b")
 RUN_WORKFLOW = re.compile(r"\b(run|use|do|repeat) (my |the )?(?P<name>.+?) workflow\b(?: (?:with|for|using) (?P<value>.+?))?[.!?]*$")
 FILL = re.compile(
@@ -32,7 +35,7 @@ CORRECTION = re.compile(r"^(actually|change|switch|make (it|that)|set|choose|pic
 # Yuna's own voice and visibility. Separate from the task: muting her voice never cancels anything, and "stop" never
 # mutes her. "Mute the sound/volume" is the system volume (the assistant's set_volume), not these.
 SPEECH_MUTE = re.compile(
-	r"^(mute (yourself|yuna|your voice)|be quiet|quiet( please| now)?$|stop talking|stop speaking|shut up|hush|silence( please)?$"
+	r"^(?:(?:ok|okay|alright|please|hey|just|uh|um|yuna)[ ,]+)*(mute (yourself|yuna|your voice)|be quiet|quiet( please| now)?$|stop talking|stop speaking|shut up|hush|silence( please)?$"
 	r"|don'?t (talk|speak)|चुप|चुप लाग|chup|chup laga)"
 )
 SPEECH_UNMUTE = re.compile(r"^(unmute( yourself| yuna)?$|speak again|talk again|you can (talk|speak)( again| now)?|start (talking|speaking) again)")
@@ -87,7 +90,7 @@ def classify(segment: str, *, question_pending: bool, approval_pending: bool) ->
 	for pattern, kind in ((SPEECH_MUTE, "speech_mute"), (SPEECH_UNMUTE, "speech_unmute"), (UI_SHADOW, "ui_shadow"), (UI_HIDE, "ui_hide"), (UI_ARISE, "ui_arise")):
 		if pattern.search(text):
 			return Intent(kind, text)
-	if STOP.search(text) or STOP_NE.search(text):
+	if STOP.search(text) or STOP_NE.search(text) or (ENOUGH.search(text) and not question_pending and not approval_pending):
 		return Intent("stop", text)
 	if PAUSE.search(text):
 		return Intent("pause", text)
