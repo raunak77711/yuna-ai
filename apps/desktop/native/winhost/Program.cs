@@ -434,8 +434,10 @@ static class Windows
 	/// Brings a window to the front and says whether it really is there. Windows refuses this to a program that didn't get
 	/// the last input, so if asking fails, a neutral key (one no app reacts to) makes this process the last to have sent
 	/// input, and as a last resort the window is minimised and restored, which always activates it.
-	public static bool ForceForeground(IntPtr hwnd)
+	/// `owners`: giving the owner back the window they were in, which may be of an app Yuna is kept out of.
+	public static bool ForceForeground(IntPtr hwnd, bool owners = false)
 	{
+		if (!owners) Blocked.Refuse(hwnd);
 		if (!Native.IsWindow(hwnd)) throw new UserFacing("That window is gone.");
 		if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SW_RESTORE);
 		if (Native.GetForegroundWindow() == hwnd) return true;
@@ -864,6 +866,7 @@ static class Typist
 		if (text.Length > 8000) throw new UserFacing("That's too long to type in one go.");
 		EnsureTarget(hwnd);
 		WaitForModifiersUp();
+		Blocked.RefuseFront();
 		GuardSelection();
 		var target = Native.GetForegroundWindow();
 		var (known, editable, password, before) = Focused();
@@ -906,11 +909,13 @@ static class Typist
 			if (inputs.Count >= 400)
 			{
 				if (Native.GetForegroundWindow() != target) throw new UserFacing("The window changed while I was typing, so I stopped.");
+				Blocked.Refuse(target);
 				Native.Send(inputs);
 				inputs.Clear();
 				Thread.Sleep(5);
 			}
 		}
+		Blocked.RefuseFront();
 		Native.Send(inputs);
 	}
 
@@ -962,6 +967,7 @@ static class Typist
 		{
 			var text = await Task.Run(() =>
 			{
+				Blocked.RefuseFront(); // the focus is in the front window, whichever one was asked about
 				var element = AutomationElement.FocusedElement;
 				if (element != null && Secret.Is(element, element.Current.IsPassword)) return null;
 				if (element != null && element.TryGetCurrentPattern(TextPattern.Pattern, out var pattern))
@@ -972,6 +978,7 @@ static class Typist
 				return "";
 			}).WaitAsync(TimeSpan.FromSeconds(2));
 			if (text == null) throw new UserFacing("That's a password box, so I don't read it.");
+			Blocked.RefuseFront(); // nor did a blocked app come forward meanwhile
 			if (!string.IsNullOrWhiteSpace(text)) return new JsonObject { ["text"] = Secret.Hide(text), ["method"] = "accessibility" };
 		}
 		catch (UserFacing) { throw; }
@@ -1074,6 +1081,7 @@ static class Typist
 				throw new UserFacing("Your clipboard holds a picture or files, and reading the selection would replace them. Copy the text yourself and ask again.");
 			EnsureTarget(hwnd);
 			WaitForModifiersUp();
+			Blocked.RefuseFront();
 			var saved = ReadText();
 			var sequence = Native.GetClipboardSequenceNumber();
 			Native.Send([Native.Key(0x11, false), Native.Key(0x43, false), Native.Key(0x43, true), Native.Key(0x11, true)]);
@@ -1108,6 +1116,7 @@ static class Keys
 		if (!Allowed.TryGetValue(key, out var vk)) throw new UserFacing("That key isn't allowed.");
 		if (hwnd != 0 && Native.GetForegroundWindow() != new IntPtr(hwnd) && !Windows.ForceForeground(new IntPtr(hwnd)))
 			throw new UserFacing("I couldn't bring that window forward.");
+		Blocked.RefuseFront();
 		if (key == "enter") Launcher.RefuseEnter(Native.GetForegroundWindow());
 		var extended = vk is 0x25 or 0x26 or 0x27 or 0x28;
 		Native.Send([Native.Key(vk, false, extended), Native.Key(vk, true, extended)]);
@@ -1132,6 +1141,7 @@ static class Keys
 	{
 		if (!Chords.TryGetValue(name, out var keys)) throw new UserFacing("I don't have a shortcut for that.");
 		if (hwnd != 0 && !Windows.ForceForeground(new IntPtr(hwnd))) throw new UserFacing("I couldn't bring that window forward, so I didn't press anything.");
+		if (name != "magnifier_off") Blocked.RefuseFront(); // that one is Windows' own, whatever is in front
 		if (name is "enter" or "space" or "paste") Launcher.RefuseEnter(Native.GetForegroundWindow());
 		if (name is "copy" or "cut" && Secret.Focused()) throw new UserFacing("That's a password box, so I don't copy from it.");
 		static bool Extended(ushort vk) => vk is >= 0x21 and <= 0x28 or 0x2E or 0x5B;

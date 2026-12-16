@@ -72,7 +72,7 @@ static class Shown
 		start();
 		var began = DateTime.UtcNow;
 		var found = IntPtr.Zero;
-		bool Right(Windows.Win w) => process.Length == 0 || w.process.Equals(process, StringComparison.OrdinalIgnoreCase);
+		bool Right(Windows.Win w) => (process.Length == 0 || w.process.Equals(process, StringComparison.OrdinalIgnoreCase)) && Blocked.Of(w.hwnd) == null; // another app's new window is not this one
 		bool Named(Windows.Win w) => hint.Length > 0 && w.title.Contains(hint, StringComparison.OrdinalIgnoreCase);
 		while ((DateTime.UtcNow - began).TotalSeconds < seconds && found == IntPtr.Zero)
 		{
@@ -91,7 +91,7 @@ static class Shown
 		if (found == IntPtr.Zero) return new JsonObject { ["visible"] = false, ["foreground"] = false };
 		// The window often appears before the document does: give it a moment to name what it opened.
 		for (var i = 0; hint.Length > 0 && i < 20 && !Native.Title(found).Contains(hint, StringComparison.OrdinalIgnoreCase); i++) await Task.Delay(100);
-		if (!front && was != IntPtr.Zero && Native.IsWindow(was)) Windows.ForceForeground(was); // "in the background": give the focus back
+		if (!front && was != IntPtr.Zero && Native.IsWindow(was)) Windows.ForceForeground(was, owners: true); // "in the background": give the focus back
 		var inFront = front && Windows.ForceForeground(found);
 		return new JsonObject { ["visible"] = !Native.IsIconic(found), ["foreground"] = inFront, ["window"] = Windows.Describe(found) };
 	}
@@ -199,7 +199,9 @@ static class Pointer
 
 	public static void Click(int x, int y, int ms = 160)
 	{
-		Launcher.Refuse(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), RootWindow));
+		var under = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), RootWindow);
+		Launcher.Refuse(under);
+		Blocked.Refuse(under);
 		Move(x, y, ms);
 		Thread.Sleep(20);
 		Button(LeftDown);
@@ -207,11 +209,14 @@ static class Pointer
 		Button(LeftUp);
 	}
 
+	static bool Aimed(JsonObject a) => a.Str("action") is "scroll" or "scroll_sideways" && a.ContainsKey("x") && a.ContainsKey("y");
+
 	/// The top-level window at a point named in a request; without one, where the pointer is.
 	public static IntPtr Under(JsonObject a, string x, string y)
 	{
 		GetCursorPos(out var at);
-		return GetAncestor(WindowFromPoint(new POINT { X = (int)a.Num(x, at.X), Y = (int)a.Num(y, at.Y) }), RootWindow);
+		var named = a.Str("action") is not ("scroll" or "scroll_sideways") || Aimed(a); // half a position doesn't aim a scroll
+		return GetAncestor(WindowFromPoint(named ? new POINT { X = (int)a.Num(x, at.X), Y = (int)a.Num(y, at.Y) } : at), RootWindow);
 	}
 
 	public static JsonNode Act(JsonObject a)
@@ -221,7 +226,7 @@ static class Pointer
 		int x = (int)a.Num("x", at.X), y = (int)a.Num("y", at.Y);
 		var action = a.Str("action");
 		// Scrolling with a position scrolls what is under that point (the wheel goes to the window under the pointer).
-		bool aimed = action is "scroll" or "scroll_sideways" && a.ContainsKey("x") && a.ContainsKey("y");
+		bool aimed = Aimed(a);
 		// A point found in a picture is acted on only if the window is still where, and as, it was when the picture was taken.
 		if (action is "move" or "hover" or "click" or "double_click" or "right_click" || aimed) Vision.Guard(a, x, y);
 		switch (action)
@@ -233,6 +238,7 @@ static class Pointer
 			case "double_click": Click(x, y, ms); Thread.Sleep(60); Click(x, y, 0); break;
 			case "right_click": Move(x, y, ms); Button(RightDown); Thread.Sleep(25); Button(RightUp); break;
 			case "drag":
+				if (!a.ContainsKey("to_x") || !a.ContainsKey("to_y")) throw new UserFacing("I need to know where to drag it to.");
 				int toX = (int)a.Num("to_x"), toY = (int)a.Num("to_y");
 				OnScreen(toX, toY);
 				Move(x, y, ms);

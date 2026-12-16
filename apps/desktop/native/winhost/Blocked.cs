@@ -60,6 +60,18 @@ static class Blocked
 
 	public static void Refuse(IntPtr hwnd) { if (Of(hwnd) is { } name) throw Why(name); }
 
+	/// Keys go to whatever is in front, and a focused control is read from there, so this is asked right before each of those.
+	public static void RefuseFront() => Refuse(Native.GetForegroundWindow());
+
+	[DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+
+	/// One app's own window. The desktop contains every window, so its controls would include a blocked app's.
+	static void RefuseWindow(IntPtr hwnd)
+	{
+		if (hwnd != IntPtr.Zero && (hwnd == GetDesktopWindow() || GetAncestor(hwnd, 2 /* root */) != hwnd)) throw new UserFacing("That isn't one app's window, so while you have apps blocked I leave it alone.");
+		Refuse(hwnd);
+	}
+
 	/// Blocked apps' windows that a picture would show: all of the screen, or the part in front of one window.
 	static string? InPicture(IntPtr over)
 	{
@@ -97,17 +109,17 @@ static class Blocked
 		switch (cmd)
 		{
 			case "windows.focus" or "windows.close" or "windows.state":
-				Refuse(new IntPtr(a.Long("hwnd")));
+				RefuseWindow(new IntPtr(a.Long("hwnd")));
 				break;
 			case "text.type" or "text.selection" or "keys.press" or "keys.chord" or "ui.snapshot":
-				Refuse(Target());
+				RefuseWindow(Target());
 				break;
 			case "ocr.read" or "screen.grab":
-				Refuse(Target());
+				RefuseWindow(Target());
 				if (InPicture(Target()) is { } name) throw new UserFacing($"{name} is in front of part of that window, and it's blocked in Settings, Permissions. Move it away and ask me again.");
 				break;
 			case "ui.act" or "accounts.fill":
-				Refuse(Embedded.Owns(a.Str("ref")) ? Embedded.WindowOf(a.Str("ref")) : Interface.WindowOf(a.Str("ref")));
+				RefuseWindow(Embedded.Owns(a.Str("ref")) ? Embedded.WindowOf(a.Str("ref")) : Interface.WindowOf(a.Str("ref")));
 				break;
 			case "uia.find":
 				foreach (var window in Windows.TopLevel().Where(w => w.process.Equals(a.Str("process"), StringComparison.OrdinalIgnoreCase))) Refuse(window.hwnd);
@@ -117,19 +129,38 @@ static class Blocked
 				if (a.Str("action") == "drag") Refuse(Pointer.Under(a, "to_x", "to_y"));
 				break;
 			case "apps.launch":
-				if (Name(IdOf(a.Str("app_id"))) is { } app) throw Why(app);
+				RefuseEntry(a.Str("app_id"));
 				break;
 			case "open.uri":
 				RefuseHandler(a.Str("uri").Split(':')[0], protocol: true);
 				break;
 			case "open.path":
-				if (Directory.Exists(a.Str("path"))) RefuseProgram("explorer");
-				else RefuseHandler(Path.GetExtension(a.Str("path")), protocol: false);
+				RefuseOpening(a.Str("path"));
 				break;
 			case "open.known_folder":
 				RefuseProgram("explorer");
 				break;
 		}
+	}
+
+	static void RefuseOpening(string path)
+	{
+		var full = Path.GetFullPath(path); // the same path Opener opens: "letter.docx." and "letter.docx" are one file
+		if (Directory.Exists(full)) RefuseProgram("explorer");
+		else RefuseHandler(Path.GetExtension(full), protocol: false);
+	}
+
+	/// A Start menu entry by everything it could bring up: itself, its program, the browser a web app runs in, or what opens it.
+	static void RefuseEntry(string appId)
+	{
+		if (!Known().TryGetValue(appId, out var app) && !Known(refresh: true).TryGetValue(appId, out app)) throw new UserFacing("That app isn't in the Start menu catalogue.");
+		var host = Path.GetFileNameWithoutExtension(app.target);
+		if (host.EndsWith("_proxy", StringComparison.OrdinalIgnoreCase)) host = host[..^6]; // chrome_proxy starts chrome
+		if (Name("app:" + appId, app.id, "exe:" + host) is { } name) throw Why(name);
+		if (app.id.Length > 0) return;
+		var opens = app.target.Length > 0 ? app.target : appId; // a link, a document or a console snap-in
+		if (Regex.Match(opens, @"^([a-z][a-z0-9+.-]+):", RegexOptions.IgnoreCase) is { Success: true } link) RefuseHandler(link.Groups[1].Value, protocol: true);
+		else RefuseOpening(opens);
 	}
 
 	public static void RefuseProgram(string exe) { if (Name("exe:" + Path.GetFileNameWithoutExtension(exe)) is { } name) throw Why(name); }
@@ -145,9 +176,10 @@ static class Blocked
 			var value = new StringBuilder((int)length);
 			return AssocQueryString(protocol ? 0x1000u : 0u, what, assoc, null, value, ref length) == 0 ? value.ToString() : "";
 		}
-		if (assoc.Length == 0) return;
-		var exe = Ask(2 /* executable */);
-		if (Name("exe:" + Path.GetFileNameWithoutExtension(exe), "app:" + Ask(21 /* AppUserModelID */)) is { } name) throw Why(name);
+		string exe = assoc.Length == 0 ? "" : Ask(2 /* executable */), app = assoc.Length == 0 ? "" : Ask(21 /* AppUserModelID */);
+		if (Name("exe:" + Path.GetFileNameWithoutExtension(exe), "app:" + app) is { } name) throw Why(name);
+		if (Path.GetFileName(exe).Equals("OpenWith.exe", StringComparison.OrdinalIgnoreCase)) exe = ""; // Windows would ask which app: not an answer
+		if (exe.Length == 0 && app.Length == 0) throw new UserFacing("I can't tell which app would open that, and you have apps blocked, so I didn't open it.");
 	}
 
 	// ---------------------------------------------------------------- music and video
@@ -159,24 +191,24 @@ static class Blocked
 	// ---------------------------------------------------------------- which apps there are
 
 	static readonly object Gate = new();
-	static Dictionary<string, (string id, string name)>? known; // AppUserModelID -> the app
+	static Dictionary<string, (string id, string name, string target)>? known; // AppUserModelID -> the app
 	static DateTime knownAt;
 
-	static Dictionary<string, (string id, string name)> Known(bool refresh = false)
+	static Dictionary<string, (string id, string name, string target)> Known(bool refresh = false)
 	{
 		lock (Gate)
 		{
 			if (!refresh && known != null && DateTime.UtcNow - knownAt < TimeSpan.FromMinutes(10)) return known;
 			known = Sta.Run(() =>
 			{
-				var list = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
+				var list = new Dictionary<string, (string, string, string)>(StringComparer.OrdinalIgnoreCase);
 				dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application") ?? throw new UserFacing("Shell is unavailable"))!;
 				foreach (dynamic item in shell.NameSpace("shell:::{4234d49b-0245-4df3-b780-3893943456e1}").Items())
 				{
 					string appId = item.Path, name = item.Name;
 					if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(name)) continue;
 					string target = item.ExtendedProperty("System.Link.TargetParsingPath") as string ?? "", arguments = item.ExtendedProperty("System.Link.Arguments") as string ?? "";
-					list[appId] = (Identify(appId, target, arguments), name);
+					list[appId] = (Identify(appId, target, arguments), name, target);
 				}
 				return list;
 			});
@@ -212,7 +244,7 @@ static class Blocked
 	{
 		var apps = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 		var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		foreach (var (id, name) in Known(refresh: true).Values.Where(app => app.id.Length > 0))
+		foreach (var (id, name, _) in Known(refresh: true).Values.Where(app => app.id.Length > 0))
 			if (!apps.TryAdd(id, name) && !name.StartsWith(apps[id], StringComparison.OrdinalIgnoreCase)) shared.Add(id);
 		foreach (var id in shared.Where(id => id.StartsWith("exe:"))) apps[id] = $"{apps[id]} ({id[4..]}.exe)"; // several entries run this one program: say which
 		apps["exe:explorer"] = "File Explorer";
