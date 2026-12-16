@@ -45,9 +45,9 @@ export function Nav({ onSettings }: { onSettings: (tab?: string) => void }) {
 				))}
 			</nav>
 			<div className="h-nav-right">
-				<button className={`h-live ${connected ? 'is-on' : status.connection === 'connecting' ? 'is-wait' : 'is-off'}`} onClick={() => onSettings('diagnostics')} title={status.agentDetail || 'Connection details'}>
+				<button className={`h-live ${connected ? 'is-on' : status.connection === 'connecting' ? 'is-wait' : 'is-off'}`} onClick={() => onSettings('diagnostics')} title={status.agentDetail || live}>
 					<span className="h-live-dot" aria-hidden="true" />
-					{live}
+					<span className="h-live-text">{live}</span>
 				</button>
 				<button className="h-icon-btn" onClick={() => onSettings()} aria-label="Settings" title="Settings">
 					<Settings2 size={17} strokeWidth={1.6} />
