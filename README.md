@@ -92,6 +92,7 @@ Say these or type them. You don’t need the exact words when Gemini or a local 
 | Files and typing | *find my latest presentation* · *type: see you soon* · *take a screenshot* |
 | Permissions | *turn off file access* · *turn on the camera* |
 | Hide | the eye button on the widget hides and silences her until you say *Yuna* |
+| Push a project | *push the yuna ai folder to github* (shows what will go, asks first) |
 | Screen extras |  |
 | Stop | *stop* · *रोक* · <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 

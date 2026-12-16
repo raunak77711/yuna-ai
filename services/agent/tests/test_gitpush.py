@@ -69,7 +69,7 @@ def test_a_name_heard_a_little_differently(said, names, meant):
 
 
 @needs_git
-@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places", "a hook", "a utf-16 token", "a merge"])
+@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places", "a hook", "a utf-16 token", "a merge", "an unknown setting", "an option for an address"])
 async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	work = tmp_path / "work"
 	run = lambda *args: subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, text=True).stdout
@@ -108,6 +108,12 @@ async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 		run("commit", "-m", "merge")
 		run("rm", "-q", "--cached", ".env")
 		(work / ".gitignore").write_text(".env")
+	elif trouble == "an unknown setting":
+		(work / "a.txt").write_text("a")
+		run("config", "http.proxy", "http://example.org:8080")
+	elif trouble == "an option for an address":
+		(work / "a.txt").write_text("a")
+		run("config", "remote.origin.url", "--upload-pack=echo")
 	else:
 		(work / "a.txt").write_text("a")
 		run("remote", "set-url", "--add", "--push", "origin", "https://example.com/a.git")
@@ -139,3 +145,36 @@ async def test_what_was_approved_is_what_goes(tmp_path, monkeypatch):
 	assert result["ok"]
 	assert run("-C", str(tmp_path / "remote.git"), "ls-tree", "--name-only", "main").split() == ["note.txt"]
 	assert run("status", "--porcelain").split() == ["??", "late.txt"] and run("rev-parse", "HEAD") == run("rev-parse", "origin/main")
+
+
+@needs_git
+async def test_a_repository_inside_is_never_looked_into(tmp_path, monkeypatch):
+	def run(*args, cwd):
+		return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+	def init(path):
+		run("init", "-b", "main", path.name, cwd=tmp_path if path.parent == tmp_path else path.parent)
+		run("config", "user.email", "a@example.com", cwd=path)
+		run("config", "user.name", "A", cwd=path)
+
+	work, inner, loose = tmp_path / "work", tmp_path / "work" / "inner", tmp_path / "work" / "loose"
+	run("init", "--bare", "-b", "main", "remote.git", cwd=tmp_path)
+	init(work)
+	for repo in (inner, loose):
+		init(repo)
+		(repo / "f.txt").write_text("1")
+		run("add", "-A", cwd=repo)
+		run("commit", "-qm", "1", cwd=repo)
+	run("add", "inner", cwd=work)  # linked, as yuna-ai's reference projects are
+	run("commit", "-qm", "link", cwd=work)
+	run("remote", "add", "origin", str(tmp_path / "remote.git"), cwd=work)
+	marker = tmp_path / "ran"
+	for repo in (inner, loose):
+		run("config", "core.fsmonitor", f"echo x > '{marker.as_posix()}'", cwd=repo)
+		(repo / "f.txt").write_text("2")
+	(work / "note.txt").write_text("hi")
+	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	confirm = Yes(True)
+	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
+	assert result["ok"] and not marker.exists()
+	assert confirm.asked[0][2]["Files"] == "note.txt" and "inner" in confirm.asked[0][2]["Left as they are"]

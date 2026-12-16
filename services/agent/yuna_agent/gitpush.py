@@ -25,8 +25,15 @@ SECRET = re.compile(
 )
 # Keys and tokens written inside a file, whatever it is called.
 TOKEN = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bgh[pousr]_[0-9A-Za-z]{36,}|\bgithub_pat_[0-9A-Za-z_]{40,}|\bsk-(ant-|proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
-# Settings of the repository itself that make git run a program or send things somewhere else.
-RUNS_THINGS = re.compile(r"^(filter\.|alias\.|protocol\.|gpg\.|include|url\.|extensions\.worktreeconfig|core\.(hookspath|sshcommand|fsmonitor|pager|editor|askpass|gitproxy|worktree)|credential\.|diff\..*\.(textconv|command)|merge\..*\.driver|remote\..*\.(receivepack|uploadpack|vcs)|commit\.gpgsign|push\.gpgsign)", re.I)
+# The only settings a repository may carry of its own and still be pushed from here. Anything else might make git run a
+# program, or send the push or the password somewhere else, so it is left to the owner.
+PLAIN_SETTING = re.compile(
+	r"^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf|longpaths|protecthfs|protectntfs)"
+	r"|user\..+|branch\..+|remote\..+\.(url|pushurl|fetch|gh-resolved|tagopt|prune)|push\.default|pull\.(rebase|ff)|init\.defaultbranch|gui\..+|merge\.conflictstyle)$",
+	re.I,
+)
+# Where a push may go: the usual web and SSH addresses (never one that git could read as an option or a helper program).
+ADDRESS = re.compile(r"^(https://[^-\s]\S*|ssh://[^-\s]\S*|[\w.-]+@[\w.-]+:(?!:)[^-\s]\S*)$")
 CHECK_LIMIT = 200_000_000  # bytes of new content; more than this can't be checked here, so it isn't pushed
 CREDENTIALS = re.compile(r"(?<=://)[^/@]+@")
 FILLER = {"the", "my", "a", "folder", "project", "repo", "repository", "code", "on", "in", "desktop", "documents", "of"}
@@ -71,7 +78,7 @@ async def git_bytes(folder: Path, *args: str, hooks: str, index: str = "", stdin
 	exe = shutil.which("git")
 	if exe is None:
 		raise GitError("Git isn't installed on this PC.")
-	env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}  # never wait on a prompt nobody can see
+	env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}  # never wait on a prompt nobody can see
 	if index:
 		env["GIT_INDEX_FILE"] = index
 	process = await asyncio.create_subprocess_exec(
@@ -95,14 +102,24 @@ async def why_not(run, repo: Path) -> str:
 	entries = (await run("config", "--list", "--show-scope", "--includes", "-z")).split("\0")
 	for scope, entry in zip(entries[::2], entries[1::2], strict=False):
 		key = entry.partition("\n")[0]
-		if scope in ("local", "worktree") and RUNS_THINGS.search(key):
-			return f"its Git settings include {key}, which can run a program"
+		if scope in ("local", "worktree") and not PLAIN_SETTING.search(key):
+			return f"its Git settings include {key}, which I don't know to be harmless"
 	hooks = repo / ".git" / "hooks"
 	if hooks.is_dir() and any(h.is_file() and h.suffix != ".sample" for h in hooks.iterdir()):
 		return "it has its own Git hooks"
-	if (repo / ".gitmodules").exists() or any(line.startswith("160000") for line in (await run("ls-files", "-s")).splitlines()):
-		return "it has other repositories inside it"
 	return ""
+
+
+def may_push_to(url: str) -> bool:
+	return bool(ADDRESS.match(url)) or not url.startswith("-") and "::" not in url and Path(url).is_dir()
+
+
+async def inner_repositories(run, index: str) -> list[str]:
+	"""Repositories inside this one (linked or just lying there). Git is told to leave them alone and never looks inside:
+	their own settings could run programs."""
+	linked = [entry.partition("\t")[2] for entry in (await run("ls-files", "-s", "-z", index=index)).split("\0") if entry.startswith("160000")]
+	loose = [name.rstrip("/") for name in (await run("ls-files", "-z", "--others", "--exclude-standard", index=index)).split("\0") if name.endswith("/")]
+	return linked + loose
 
 
 async def unsafe_content(run, run_bytes, span: list[str]) -> str:
@@ -170,6 +187,8 @@ class PushSkill:
 		urls = (await run("remote", "get-url", "--push", "--all", remote)).split()
 		if len(urls) != 1:
 			return left_to_you(f"it pushes to {len(urls)} places at once. Push it yourself")
+		if remote.startswith("-") or not may_push_to(urls[0]):
+			return left_to_you("its push address isn't an ordinary web or SSH address. Push it yourself")
 		try:
 			head = (await run("rev-parse", "--verify", "HEAD")).strip()
 		except GitError:
@@ -178,7 +197,8 @@ class PushSkill:
 		# The new commit is built on a private copy of the index: the branch and the owner's staging stay as they are.
 		if head:
 			await run("read-tree", head, index=index)
-		await run("add", "-A", index=index, timeout=180)
+		inner = await inner_repositories(run, index)
+		await run("add", "-A", "--", ".", *(f":(exclude,literal){path}" for path in inner), index=index, timeout=180)
 		tree = (await run("write-tree", index=index)).strip()
 		changed = []
 		if not head or tree != (await run("rev-parse", f"{head}^{{tree}}")).strip():
@@ -191,7 +211,7 @@ class PushSkill:
 			return {"ok": True, "private": True, "say": f"{name} has nothing new to push."}
 
 		# What the other end really has, asked there, not from this copy's memory of it.
-		there = dict(line.split("\t")[::-1] for line in (await run("ls-remote", "--heads", urls[0], timeout=60)).splitlines())
+		there = dict(line.split("\t")[::-1] for line in (await run("ls-remote", "--heads", "--", urls[0], timeout=60)).splitlines())
 		known = []
 		for sha in set(there.values()):
 			try:
@@ -208,17 +228,17 @@ class PushSkill:
 
 		shown = ", ".join(changed[:10]) + (f" and {len(changed) - 10} more" if len(changed) > 10 else "")
 		what = f"Commit {len(changed)} changed file{'s' if len(changed) != 1 else ''} and push" if changed else "Push"
-		details = [("Folder", str(repo)), ("Branch", branch), ("To", CREDENTIALS.sub("", urls[0])), *([("Files", shown)] if changed else []), ("Commits to send", waiting)]
+		details = [("Folder", str(repo)), ("Branch", branch), ("To", CREDENTIALS.sub("", urls[0])), *([("Files", shown)] if changed else []), ("Commits to send", waiting), *([("Left as they are", ", ".join(inner))] if inner else [])]
 		if self.a.confirmations is None or not await self.a.confirmations.ask("git_push", f"{what} {name} to GitHub?", details, danger=True):
 			return {"ok": False, "say": "Okay, I didn't push anything.", "refused": True}
 		if why := await why_not(run, repo):
 			return left_to_you(f"it changed while I was asking: {why}")
 		# Exactly the commit that was checked and approved, to exactly the address that was shown.
-		await run("push", urls[0], f"{commit}:refs/heads/{branch}", timeout=180)
+		await run("push", "--no-recurse-submodules", "--", urls[0], f"{commit}:refs/heads/{branch}", timeout=180)
 		if changed:
 			try:  # only if the branch is still where it was; then bring the staging area up to it, files untouched
 				await run("update-ref", f"refs/heads/{branch}", commit, head or "0" * 40)
-				await run("reset", "-q")
+				await run("reset", "-q", "--no-refresh")
 			except GitError:
 				return {"ok": True, "private": True, "say": f"Pushed {name}, but the folder changed meanwhile, so pull it before working on."}
 		try:
