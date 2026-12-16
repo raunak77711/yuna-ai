@@ -470,6 +470,25 @@ button.h-key.is-space:hover:not(:disabled) { color: var(--h-ink); }
 	.h-stage-body { overflow: hidden; }
 	.h-scene-reply .capsule { min-width: 0; max-width: 100%; }
 }
+/* Phones and very narrow windows. */
+@media (max-width: 600px) {
+	.h-nav { padding-left: 12px; gap: 10px; }
+	.h-nav-right { gap: 4px; }
+	.h-live { width: 30px; padding: 0; justify-content: center; }
+	.h-live-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+	.h-demo-banner { font-size: 12.5px; }
+	.h-demo-banner span:not(.h-demo-banner-tag) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+	.h-controls-row, .h-privacy-grid { grid-template-columns: 1fr; }
+	.h-privacy-grid { grid-template-areas: 'mic' 'perm' 'appr' 'stop' 'mem' 'act'; }
+	.h-example-slot { min-width: 0; }
+	.h-stage-frame { border-radius: var(--h-radius); }
+	.h-scene-reply { zoom: 0.86; }
+	.h-keyboard { gap: 5px; padding: 10px; border-radius: 20px; }
+	.h-key { border-radius: 10px; font-size: 11px; }
+	.h-where-col { padding: 22px; }
+	.h-tl { grid-template-columns: 64px 1fr; }
+	.h-tl-time { display: none; }
+}
 
 /* ---------------------------------------------------------------- reduced motion */
 :root[data-motion='reduced'] :is(.h-status-dot, .h-live-dot, .h-spin, .h-caret) { animation: none !important; }
