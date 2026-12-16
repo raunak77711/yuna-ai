@@ -65,9 +65,7 @@ class WindowSkill:
 		return desktop.recent_windows()
 
 	async def find(self, target: str) -> dict | None:
-		windows = await self._windows()
-		# A minimized window that hasn't been used lately isn't "recent", but it is open and can be asked for by name.
-		windows = [*windows, *(w for w in getattr(self.a.desktop, "windows", []) if w not in windows)]
+		windows = await self._every_window()
 		wanted = intents.clean(target).removeprefix("the ").removeprefix("my ").strip()
 		if not wanted or THIS.match(wanted):
 			return self.a.desktop.current_window()
@@ -83,12 +81,18 @@ class WindowSkill:
 		return exact or next((w for w in windows if wanted in w["title"].lower() or process in w["process"].lower()), None) or next(
 			(w for w in windows if words <= set(re.findall(r"\w+", w["title"].lower()))), None)
 
-	async def list_windows(self) -> dict:
+	async def _every_window(self) -> list[dict]:
+		"""Recently used first, then the rest. A minimized window that hasn't been used lately isn't "recent", but it is
+		open: it can be listed and asked for by name."""
 		windows = await self._windows()
+		return [*windows, *(w for w in getattr(self.a.desktop, "windows", []) if w not in windows)]
+
+	async def list_windows(self) -> dict:
+		windows = await self._every_window()
 		if not windows:
 			return {"ok": True, "say": "Nothing is open."}
 		current = self.a.desktop.current_window()
-		names = [label(w) for w in windows[:8]]
+		names = [label(w) for w in windows[:10]]
 		first = f"You're in {label(current)}. " if current else ""
 		others = [n for n, w in zip(names, windows, strict=False) if current is None or w["hwnd"] != current["hwnd"]]
 		return {"ok": True, "private": True, "say": f"{first}{'Also open: ' + '; '.join(others) + '.' if others else 'Nothing else is open.'}"}
