@@ -449,7 +449,7 @@ class Assistant:
 			Tool("play_music", "Find a song, artist, playlist or video on Spotify or YouTube and play it (verified).", {"app": Param(S, "only if the user named it", required=False, enum=["spotify", "youtube"]), "query": Param(S, "Song and/or artist, e.g. 'Pearls Sade'")}, self.play_music, slow=True, lane="music"),
 			Tool("next_song", "Play a different song: alternative=true picks another result for the last request ('not that one'), false skips to YouTube's next.", {"alternative": Param(B, "true for another result of the same search", required=False)}, self.next_song, slow=True, lane="music"),
 			Tool("media_control", "Pause, resume, skip or go back in whatever is playing.", {"action": Param(S, "media action", enum=["pause", "resume", "next", "previous"])}, self.media_control, lane="music"),
-			Tool("set_volume", "Change the system volume: an exact level, or a relative change.", {"level": Param(N, "0-100 exact level", required=False), "change": Param(S, "relative change", required=False, enum=["up", "down", "up_a_lot", "down_a_lot", "mute", "unmute"])}, self.set_volume),
+			Tool("set_volume", "Change the system volume: an exact level, or a relative change.", {"level": Param(N, "0-100 exact level", required=False), "change": Param(S, "relative change", required=False, enum=["up", "down", "up_a_lot", "down_a_lot", "mute", "unmute"]), "amount": Param(N, "how many percent for up or down, when a number was said", required=False)}, self.set_volume),
 			Tool("open_folder", "Open a standard folder in File Explorer.", {"folder": Param(S, "folder", enum=["downloads", "documents", "desktop", "pictures", "music", "videos", "home"])}, self.open_folder),
 			Tool("find_files", "Find the user's files by name words and/or kind, newest first.", {"query": Param(S, "words in the file name", required=False), "kind": Param(S, "kind of file", required=False, enum=list(FILE_KINDS)), "folders": Param(B, "look for folders (projects) instead of files", required=False)}, self.find_files, lane="files"),
 			Tool("open_found", "Open one of the files or folders from the last find_files result (1 = first).", {"number": Param(N, "1-based position in the last results"), "with_app": Param(S, "'vscode' to open a folder/project in VS Code", required=False)}, self.open_found),
@@ -755,7 +755,7 @@ class Assistant:
 
 	# ---- volume
 
-	async def set_volume(self, level: float | None = None, change: str | None = None) -> dict:
+	async def set_volume(self, level: float | None = None, change: str | None = None, amount: float | None = None) -> dict:
 		if change in ("mute", "unmute"):
 			result = await self.desktop.call("volume.mute", mute=change == "mute")
 			after = result["after"]
@@ -764,6 +764,8 @@ class Assistant:
 			result = await self.desktop.call("volume.set", level=max(0, min(100, float(level))))
 		elif change:
 			delta = {"up": 10, "down": -10, "up_a_lot": 25, "down_a_lot": -25}.get(change, 0)
+			if amount and change in ("up", "down"):
+				delta = max(1, min(100, int(amount))) * (1 if change == "up" else -1)
 			result = await self.desktop.call("volume.step", delta=delta)
 		else:
 			current = await self.desktop.call("volume.get")
@@ -945,8 +947,28 @@ def detect_language(text: str) -> str:
 NUMBER = r"(?P<n>\d{1,3})\s*(%|percent|प्रतिशत)?"
 ORDINAL_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
 
+def _step(word: str, n: str | None = None, size: str | None = None) -> tuple[str, dict]:
+	"""'lower the volume a bit' / 'volume up by 10' / 'a lot louder': which way, and how far when it was said."""
+	way = "up" if word in ("raise", "increase", "boost", "turn up", "bring up", "crank up", "up", "louder") else "down"
+	if n and int(n) > 0:
+		return "set_volume", {"change": way, "amount": int(n)}
+	return "set_volume", {"change": way + ("_a_lot" if size in ("lot", "much") else "")}
+
+
+VOLUME_LEVELS = {"max": 100, "maximum": 100, "full": 100, "half": 50}
+VOLUME_WORD = r"(?:volume|sound|audio)"
+
 PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
-	# volume
+	# volume: the exact phrasings first, so a bare number, 'max' or 'by 10' is never read as a plain up or down
+	(re.compile(rf"^(?:the )?{VOLUME_WORD}(?: level)? (?:at |of )?(?P<n>\d{{1,3}})\s*(?:%|percent)?$|^(?P<n2>\d{{1,3}})\s*(?:%|percent) {VOLUME_WORD}$"), lambda m: ("set_volume", {"level": min(100, int(m.group("n") or m.group("n2")))})),
+	(re.compile(rf"^(?P<w>max(?:imum)?|full|half) {VOLUME_WORD}$|^(?:turn |put |set |crank )?(?:the )?(?:{VOLUME_WORD}|it)(?: up)? (?:to |at )?(?:all the way |the )?(?P<w2>max(?:imum)?|full|half)(?: up)?$"), lambda m: ("set_volume", {"level": VOLUME_LEVELS[m.group("w") or m.group("w2")]})),
+	(re.compile(rf"^(?:turn|switch)(?: the)? {VOLUME_WORD} (?P<s>off|on)$|^(?:turn|switch) (?P<s2>off|on)(?: the)? {VOLUME_WORD}$|^{VOLUME_WORD} (?P<s3>off|on)$"), lambda m: ("set_volume", {"change": "mute" if (m.group("s") or m.group("s2") or m.group("s3")) == "off" else "unmute"})),
+	(re.compile(rf"^(?P<v>lower|reduce|decrease|drop|turn down|bring down|raise|increase|boost|turn up|bring up|crank up)(?: the)? {VOLUME_WORD}(?: (?:by )?(?P<n>\d{{1,2}})\s*(?:%|percent)?| a (?P<s>bit|little|lot))?$"), lambda m: _step(m.group("v"), m.group("n"), m.group("s"))),
+	(re.compile(rf"^(?:the )?{VOLUME_WORD} (?P<v>up|down)(?: (?:by )?(?P<n>\d{{1,2}})\s*(?:%|percent)?| a (?P<s>bit|little|lot))?$"), lambda m: _step(m.group("v"), m.group("n"), m.group("s"))),
+	(re.compile(r"^(?:a (?:bit|little) |slightly )?(?P<v>quieter|softer|louder)$|^(?P<s>much|a lot|way) (?P<v2>quieter|softer|louder)$"), lambda m: _step("louder" if "louder" in (m.group("v") or m.group("v2")) else "down", None, "much" if m.group("s") else None)),
+	(re.compile(r"^(?:it'?s |that'?s |this is )?(?:too|so|really) (?:loud|noisy)$"), lambda m: ("set_volume", {"change": "down"})),
+	(re.compile(r"^(?:it'?s |that'?s |this is )?too (?:quiet|soft|low)$|^i can'?t hear (?:you|it|that|anything)$|^(?:can you )?speak up$"), lambda m: ("set_volume", {"change": "up"})),
+	(re.compile(rf"^what(?:'?s| is)(?: the)?(?: current)? {VOLUME_WORD}(?: level)?$|^how loud is it$|^{VOLUME_WORD}(?: level)?$"), lambda m: ("set_volume", {})),
 	(re.compile(r"\b(volume|sound|आवाज|भोल्युम)\b.*\bto\s+" + NUMBER), lambda m: ("set_volume", {"level": int(m.group("n"))})),
 	(re.compile(r"\b(set|make|put)\b.*\b(volume|sound)\b.*?" + NUMBER), lambda m: ("set_volume", {"level": int(m.group("n"))})),
 	(re.compile(r"(volume|sound|आवाज|भोल्युम).*?" + NUMBER + r".*(मा|गर|बनाऊ)"), lambda m: ("set_volume", {"level": int(m.group("n"))})),
