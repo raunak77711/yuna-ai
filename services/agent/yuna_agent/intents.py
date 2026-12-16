@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 STOP = re.compile(r"^(?:(?:ok|okay|alright|uh|um|er|oh|no|please|hey|just|wait|yuna)[ ,]+)*(stop|cancel|abort|never ?mind|forget it|stop (it|that|everything))\b")
 # "Enough" ends things too, but it can also answer a question ("is that enough?"), so only when nothing is being asked.
 ENOUGH = re.compile(r"^(?:(?:ok|okay|alright|please)[ ,]+)?(?:that'?s |that is |that will be |it'?s )?enough(?: already| now| thanks)?$")
-PAUSE = re.compile(r"^(pause|hold on|wait|hang on|one (sec|second|moment))\b")
-CONTINUE = re.compile(r"^(continue|resume|go on|carry on|keep going|go ahead and continue)\b")
+PAUSE = re.compile(r"^(?:(?:ok|okay|alright|please|hey|just|uh|um|er|yuna)[ ,]+)*(pause|hold on|wait|hang on|one (sec|second|moment))\b")
+CONTINUE = re.compile(r"^(?:(?:ok|okay|alright|please|hey|just|uh|um|er|yuna)[ ,]+)*(continue|resume|go on|carry on|keep going|go ahead and continue)\b")
 STATUS = re.compile(r"\b(what are you doing|what('s| is) happening|status|where are you)\b")
 REPEAT = re.compile(r"\b(read that again|say that again|repeat( that)?|come again)\b")
 READ_BACK = re.compile(r"\bread (the |my |it |this )?(application |form |answers |details )?(back|out)\b|\breview (it|the form|the application)\b")
