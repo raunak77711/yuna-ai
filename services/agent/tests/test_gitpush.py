@@ -16,7 +16,7 @@ def test_a_misheard_name_still_finds_the_folder(tmp_path):
 	assert find_repo("something else", [tmp_path]) == (None, [])
 
 
-@pytest.mark.parametrize("path, secret", [(".env", True), ("app/.env.local", True), (".env.example", False), ("keys/id_rsa", True), ("server.pem", True), ("src/keyboard.ts", False)])
+@pytest.mark.parametrize("path, secret", [(".env", True), ("app/.env.local", True), (".env.example", False), ("keys/id_rsa", True), ("server.pem", True), ("src/keyboard.ts", False), (".env.production.local", True), ("prod.env", True), ("id_ecdsa", True), (".npmrc", True), ("service-account.json", True), ("release.keystore", True), ("config.env.sample", False)])
 def test_what_counts_as_a_secret(path, secret):
 	assert bool(SECRET.search(path)) is secret
 
@@ -65,3 +65,32 @@ def test_a_name_heard_a_little_differently(said, names, meant):
 	from yuna_agent.messages import closest
 
 	assert closest(said, names) == meant
+
+
+@needs_git
+@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places"])
+async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
+	work = tmp_path / "work"
+	run = lambda *args: subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, text=True).stdout
+	work.mkdir()
+	for args in (("init", "-b", "main"), ("config", "user.email", "a@example.com"), ("config", "user.name", "A"), ("remote", "add", "origin", "https://example.com/a.git")):
+		run(*args)
+	if trouble == "an old commit":
+		(work / ".env").write_text("A=1")
+		run("add", "-A")
+		run("commit", "-m", "x")
+		run("rm", "--cached", ".env")
+		(work / ".gitignore").write_text(".env")
+	elif trouble == "a token":
+		(work / "notes.txt").write_text("key " + "AKIA" + "ABCDEFGHIJKLMNOP")
+	elif trouble == "a filter":
+		(work / "a.txt").write_text("a")
+		run("config", "filter.x.clean", "echo")
+	else:
+		(work / "a.txt").write_text("a")
+		run("remote", "set-url", "--add", "--push", "origin", "https://example.com/a.git")
+		run("remote", "set-url", "--add", "--push", "origin", "https://example.org/b.git")
+	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	confirm = Yes(True)
+	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
+	assert not result["ok"] and not confirm.asked
