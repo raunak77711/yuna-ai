@@ -105,7 +105,7 @@ static class Launcher
 				for (; e != null && depth < 60 && e.Current.ControlType != ControlType.Window; depth++, e = TreeWalker.RawViewWalker.GetParent(e))
 				{
 					if (e.Current.ClassName.Contains("xterm", StringComparison.OrdinalIgnoreCase) || e.Current.Name.StartsWith("Terminal", StringComparison.OrdinalIgnoreCase)) return true;
-					page |= e.Current.ControlType == ControlType.Document;
+					page |= depth > 0 && e.Current.ControlType == ControlType.Document; // the bare document is an empty frame, not its contents
 				}
 				return editor && (!page || depth >= 60);
 			});

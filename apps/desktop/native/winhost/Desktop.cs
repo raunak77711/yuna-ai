@@ -189,6 +189,9 @@ static class Pointer
 		if (flags is LeftDown) Launcher.Refuse(here);
 		GetCursorPos(out var at);
 		if (flags is RightDown && Launcher.At(here, at.X, at.Y)) throw new UserFacing(Launcher.Why); // a right click pastes into a terminal, which can run it
+		// Looking takes a moment: press only if the same thing is still under the pointer.
+		if (!Still(here, at)) throw new UserFacing("Something moved under the pointer, so I didn't click.");
+		Blocked.Refuse(here);
 		Button(flags, data);
 	}
 
@@ -197,7 +200,14 @@ static class Pointer
 	{
 		GetCursorPos(out var at);
 		var here = Here();
-		return Blocked.Of(here) != null || Launcher.At(here, at.X, at.Y);
+		// Something that changed while being looked at is not a place to let go.
+		return Blocked.Of(here) != null || Launcher.At(here, at.X, at.Y) || !Still(here, at) || Blocked.Of(here) != null;
+	}
+
+	static bool Still(IntPtr window, POINT at)
+	{
+		GetCursorPos(out var now);
+		return now.X == at.X && now.Y == at.Y && Here() == window;
 	}
 
 	/// Ends a drag without dropping on a refused place, while the button is still down, and says truthfully how it went.
