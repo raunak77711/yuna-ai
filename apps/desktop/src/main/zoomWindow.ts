@@ -1,5 +1,7 @@
 // Yuna's own zoom: a click-through glass lens drawn over a live picture of the screen. The picture is only drawn, never
 // saved or sent anywhere, and the window is left out of screen captures so the lens doesn't magnify itself.
+// Apps the owner blocked are magnified like anything else: this shows the owner their own screen, as Windows Magnifier
+// does, and Yuna reads nothing. (Finding something by name goes through the helper, which does refuse blocked apps.)
 import { BrowserWindow, desktopCapturer, type Display, ipcMain, screen, type WebContents, type WebPreferences } from 'electron';
 import { sectionBox, type Box, type Section, type ZoomState } from '../shared/zoom';
 
@@ -21,6 +23,7 @@ export class ZoomWindow {
 	private follow: NodeJS.Timeout | null = null;
 	private expire: NodeJS.Timeout | null = null;
 	private level = 200;
+	private closings = 0; // an opening still under way when the zoom is closed must not put it back
 	private readonly options: { webPreferences: WebPreferences; page: string; log: (line: string) => void };
 
 	constructor(options: { webPreferences: WebPreferences; page: string; log: (line: string) => void }) {
@@ -77,6 +80,7 @@ export class ZoomWindow {
 	}
 
 	close(): void {
+		this.closings++;
 		if (this.follow) clearInterval(this.follow);
 		if (this.expire) clearTimeout(this.expire);
 		this.follow = this.expire = null;
@@ -87,8 +91,10 @@ export class ZoomWindow {
 	}
 
 	private async open(display: Display, what: Pick<ZoomState, 'mode' | 'view' | 'label'>): Promise<void> {
+		const asked = this.closings;
 		const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
 		const source = sources.find((s) => s.display_id === String(display.id)) ?? sources[0];
+		if (asked !== this.closings) return;
 		if (!source) throw new Error("Windows didn't give me a picture of the screen.");
 		const { bounds, scaleFactor } = display;
 		this.display = display;
@@ -102,9 +108,11 @@ export class ZoomWindow {
 			window.setIgnoreMouseEvents(true); // never takes input: the app underneath is used as usual
 			window.setContentProtection(true);
 			window.on('closed', () => this.window === window && (this.window = null));
-			await window.loadFile(this.options.page); // it says when it is ready to draw
+			await window.loadFile(this.options.page).catch((error) => {
+				if (asked === this.closings) throw error;
+			}); // it says when it is ready to draw
 		} else this.send();
-		if (!this.window) return;
+		if (!this.window || asked !== this.closings) return;
 		this.window.setBounds(bounds);
 		this.window.showInactive();
 		if (what.mode === 'lens') this.follow ??= setInterval(() => this.track(), 16);

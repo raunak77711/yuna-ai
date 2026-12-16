@@ -172,3 +172,10 @@ test('the zoom takes a named section or a rectangle, within limits', () => {
 	assert.ok(ask({ mode: 'grid' }) && ask({ mode: 'section', section: 'middle', level: 200 }) && ask({ mode: 'rect', rect: { x: -1900, y: 5, w: 10, h: 10 } }));
 	assert.ok(!ask({ mode: 'rect' }) && !ask({ mode: 'section', section: '7' }) && !ask({ mode: 'lens', level: 10_000 }));
 });
+
+test('the zoom needs screen access, but can always be closed', () => {
+	const off = { allowDesktop: true, allowFiles: true, allowScreen: false };
+	for (const mode of ['lens', 'section', 'grid', 'rect', 'closer', 'farther']) assert.match(permissionRefusal('zoom', off, { mode }) ?? '', /Screen access is off/);
+	assert.equal(permissionRefusal('zoom', off, { mode: 'off' }), null);
+	assert.equal(permissionRefusal('zoom', { ...off, allowDesktop: false, allowScreen: true }, { mode: 'lens' }), null);
+});

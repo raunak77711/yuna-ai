@@ -158,7 +158,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
-const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.grab', 'screen.share', 'image.save']);
+const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.grab', 'screen.share', 'image.save', 'zoom']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save']);
 const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget', 'zoom']);
 export function permissionRefusal(
@@ -167,7 +167,7 @@ export function permissionRefusal(
 	args: Record<string, unknown> = {},
 ): string | null {
 	// Ending something is never refused: a switch turned off mid-way must not leave a camera or an indicator up.
-	if ((cmd === 'screen.share' && args.state === 'off') || (cmd === 'camera' && args.action === 'close')) return null;
+	if ((cmd === 'screen.share' && args.state === 'off') || (cmd === 'camera' && args.action === 'close') || (cmd === 'zoom' && (args.mode === 'off' || args.mode === 'status'))) return null;
 	if (cmd === 'camera' && allow.allowCamera === false) return 'Camera access is off in Settings → Permissions.';
 	const reads = SCREEN_COMMANDS.has(cmd) || (cmd === 'ui.act' && (args.action === 'read' || args.action === 'options'));
 	if (reads && !allow.allowScreen) return 'Screen access is off in Settings → Permissions.';

@@ -87,8 +87,8 @@ static class Launcher
 
 	static readonly HashSet<string> Editors = new(StringComparer.OrdinalIgnoreCase) { "Code", "Code - Insiders", "VSCodium", "Cursor", "Windsurf", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "studio64", "clion64", "goland64", "phpstorm64" };
 
-	/// Whether this point is in a terminal: a window of its own, or a panel inside a code editor. In an editor that won't
-	/// say what is there, it counts as one.
+	/// Whether this point is in a terminal: a window of its own, or a panel inside a code editor. An editor has to show
+	/// what is there: where it won't say, the point counts as a terminal.
 	public static bool At(IntPtr window, int x, int y)
 	{
 		if (Is(window)) return true;
@@ -97,14 +97,19 @@ static class Launcher
 		{
 			var looking = Task.Run(() =>
 			{
-				if (editor) Ui.EnableWebAccessibility(window);
+				if (editor && Ui.EnableWebAccessibility(window)) Thread.Sleep(900); // the first time, its contents take a moment to appear
+				var page = false; // whether the editor's own contents were reached, not just the frame around them
+				var depth = 0;
 				var e = AutomationElement.FromPoint(new System.Windows.Point(x, y));
 				// Up to the window, not including it: a document or folder called "Terminal…" names its window too.
-				for (var depth = 0; e != null && depth < 40 && e.Current.ControlType != ControlType.Window; depth++, e = TreeWalker.RawViewWalker.GetParent(e))
+				for (; e != null && depth < 60 && e.Current.ControlType != ControlType.Window; depth++, e = TreeWalker.RawViewWalker.GetParent(e))
+				{
 					if (e.Current.ClassName.Contains("xterm", StringComparison.OrdinalIgnoreCase) || e.Current.Name.StartsWith("Terminal", StringComparison.OrdinalIgnoreCase)) return true;
-				return false;
+					page |= e.Current.ControlType == ControlType.Document;
+				}
+				return editor && (!page || depth >= 60);
 			});
-			return looking.Wait(TimeSpan.FromSeconds(1.5)) ? looking.Result : editor;
+			return looking.Wait(TimeSpan.FromSeconds(3)) ? looking.Result : editor;
 		}
 		catch (Exception) { return editor; }
 	}

@@ -1336,7 +1336,10 @@ function updateSettings(patch: Partial<Settings>): Settings {
 		media?.protect(settings.hideFromCapture);
 	}
 	if (patch.allowCamera === false) media?.close('camera'); // switching it off ends it at once
-	if (patch.allowScreen === false) media?.close('share');
+	if (patch.allowScreen === false) {
+		media?.close('share');
+		zoomWindow?.close();
+	}
 	if (patch.blockedApps && winhost?.ready) {
 		lastWindows = null; // its titles may be from before
 		void winhost.call('windows.list').then((now) => now.ok && now.result && sendWindows(now.result));
@@ -1759,12 +1762,12 @@ app.whenReady().then(async () => {
 	session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
 		const video = !!(details as { mediaTypes?: string[] }).mediaTypes?.includes('video');
 		// The lens's picture of the screen: Electron asks for it as 'display-capture' and checks it as 'media'. Video only.
-		if (zoomWindow?.owns(contents)) return callback((permission as string) === 'display-capture' || (permission === 'media' && video));
+		if (zoomWindow?.owns(contents)) return callback(settings.allowScreen && ((permission as string) === 'display-capture' || (permission === 'media' && video)));
 		callback(permission === 'media' && mediaAllowed(contents.getURL(), video, !!media?.isCamera(contents)) && (!video || settings.allowCamera));
 	});
 	session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) => {
 		const video = details.mediaType === 'video';
-		if (zoomWindow?.owns(contents)) return permission === 'media' && details.mediaType !== 'audio';
+		if (zoomWindow?.owns(contents)) return settings.allowScreen && permission === 'media' && details.mediaType !== 'audio';
 		return permission === 'media' && mediaAllowed(origin || '', video, !!media?.isCamera(contents)) && (!video || settings.allowCamera);
 	});
 	zoomWindow = new ZoomWindow({ webPreferences: secureWebPreferences, page: join(RENDERER, 'zoom.html'), log });

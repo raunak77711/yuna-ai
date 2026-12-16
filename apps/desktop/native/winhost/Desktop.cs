@@ -223,6 +223,16 @@ static class Pointer
 			for (var j = 1; j < 8 && (Here() != source || NoDrop()); j++)
 				SetCursorPos(area.Left + (area.Right - area.Left) * i / 8, area.Top + (area.Bottom - area.Top) * j / 8);
 		Thread.Sleep(80);
+		if (Here() != source || NoDrop())
+		{
+			// Nowhere in the source shows. Never let go over the refused place: any other spot on any screen will do.
+			int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+			for (var i = 0; i < 12 && NoDrop(); i++)
+				for (var j = 0; j < 12 && NoDrop(); j++)
+					SetCursorPos(left + width * (2 * i + 1) / 24, top + height * (2 * j + 1) / 24);
+			if (Blocked.Of(Native.GetForegroundWindow()) == null) Native.Send([Native.Key(0x1B, false), Native.Key(0x1B, true)]);
+			Thread.Sleep(80);
+		}
 		var safe = Here() == source && !NoDrop();
 		throw new UserFacing(escaped && safe ? "I can't drop things there, so I cancelled the drag." : "I can't drop things there. I tried to cancel the drag but can't be sure I did, so please check what moved.");
 	}
