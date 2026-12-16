@@ -28,10 +28,10 @@ export function Conversation() {
 	const ref = useRef<HTMLDivElement>(null);
 	const inView = useInView(ref, { margin: '-15% 0px' });
 	const reduce = useReducedMotion();
-	const [shown, setShown] = useState(reduce ? SCRIPT.length : 2);
+	const [shown, setShown] = useState(reduce ? SCRIPT.length : 4);
 	useEffect(() => {
 		if (!inView || reduce) return;
-		const timer = setInterval(() => setShown((n) => (n >= SCRIPT.length + 3 ? 2 : n + 1)), 1500);
+		const timer = setInterval(() => setShown((n) => (n >= SCRIPT.length + 3 ? 4 : n + 1)), 1500);
 		return () => clearInterval(timer);
 	}, [inView, reduce]);
 	const visible = SCRIPT.slice(Math.max(0, Math.min(shown, SCRIPT.length) - 5), Math.min(shown, SCRIPT.length));
