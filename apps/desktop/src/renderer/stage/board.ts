@@ -2,6 +2,8 @@
 export {};
 const yuna = (window as any).yuna;
 const paper = document.getElementById('paper')!;
+import { showModel, type Part } from './model';
+
 const set = (id: string, text: string) => (document.getElementById(id)!.textContent = text);
 
 // Loaded as an image, so scripts in it never run and it can't fetch anything.
@@ -12,16 +14,18 @@ function picture(fragment: string): string {
 	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-yuna.on.stage((drawing: { title?: string; caption?: string; layers?: string[]; step?: number; of?: number }) => {
+yuna.on.stage((drawing: { title?: string; caption?: string; layers?: string[]; parts?: Part[]; step?: number; of?: number }) => {
 	set('title', drawing.title ?? '');
 	set('caption', drawing.caption ?? '');
 	set('count', (drawing.of ?? 1) > 1 ? `Step ${drawing.step} of ${drawing.of}` : '');
 	paper.setAttribute('aria-label', drawing.caption || drawing.title || 'Drawing');
+	showModel(paper, drawing.parts ?? [], (label) => label && set('caption', label));
 	const layers = (drawing.layers ?? []).filter(Boolean);
-	while (paper.children.length > layers.length) paper.lastElementChild!.remove();
+	const images = () => paper.querySelectorAll('img');
+	while (images().length > layers.length) images()[images().length - 1].remove();
 	layers.forEach((layer, index) => {
 		const source = picture(layer);
-		let image = paper.children[index] as HTMLImageElement | undefined;
+		let image = images()[index] as HTMLImageElement | undefined;
 		if (!image) {
 			image = document.createElement('img');
 			image.alt = '';

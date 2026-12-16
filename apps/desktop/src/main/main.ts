@@ -34,6 +34,7 @@ import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geo
 import { ensureLocalEnv } from './firstrun';
 import { type ZoomRequest, ZoomWindow } from './zoomWindow';
 import { type Drawing, Stage, type Target } from './stageWindows';
+import { docx, html } from './docfile';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
 import { MediaWindows } from './mediaWindows';
 import { cornerAt, spotFor, windowAt } from './placement';
@@ -163,6 +164,7 @@ const status: Status = {
 	agentDetail: '',
 	windows: 'starting',
 	micMuted: false,
+	asleep: false,
 };
 let assistant: AssistantState = { ...idleAssistant }; // reported by the capsule, shared with the home window
 let lastTask: unknown = null; // the agent's latest task snapshot, so a newly opened home window starts in sync
@@ -182,6 +184,7 @@ const secureWebPreferences = {
 let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
 let zoomWindow: ZoomWindow | null = null; // Yuna's glass lens and its six sections
 let stage: Stage | null = null; // her cursor and drawing board
+let spoken = ''; // Gemini's words this turn, for the bubble by the mouse
 const seenControls = new Map<string, Target>(); // where the last snapshots' controls are, so her cursor can go to them
 
 function broadcast(channel: string, payload: unknown): void {
@@ -406,7 +409,7 @@ function refreshOrb(): void {
 		speechMuted: settings.speechMuted,
 	});
 	orb.webContents.send('yuna:orb', look);
-	const wanted = settings.restingState === 'tiny' && !settings.invisible && !orbSuppressed && !assistant.shown;
+	const wanted = settings.restingState === 'tiny' && !settings.invisible && !orbSuppressed && !status.asleep && !assistant.shown;
 	if (wanted) {
 		if (orbLeaving) clearTimeout(orbLeaving);
 		orbLeaving = null;
@@ -456,6 +459,7 @@ async function activate(source: ActivationSource, extra: Record<string, unknown>
 	});
 	agent?.send({ type: 'activate' });
 	orbSuppressed = false; // being called brings Yuna back from "invisible"
+	setAsleep(false); // before 'activated', so the capsule is awake when it arrives
 	// 2. Show without taking focus: the user's app keeps the keyboard (dictation types there). Voice-only mode shows nothing.
 	if (!settings.invisible) {
 		if (!capsule.isVisible()) positionCapsule();
@@ -478,6 +482,15 @@ function dismiss(): void {
 function hideYuna(to: 'tiny' | 'hidden'): void {
 	dismiss();
 	setOrbVisible(to === 'tiny' && !settings.invisible);
+}
+
+/** Hidden and silent: nothing on screen and nothing spoken until she is called by name (or by the shortcut or tray). */
+function setAsleep(asleep: boolean): void {
+	if (status.asleep === asleep) return;
+	status.asleep = asleep;
+	log(asleep ? 'hidden until called' : 'awake again');
+	sendStatus();
+	refreshOrb();
 }
 
 // Ctrl+Space: a tap shows or hides Yuna; holding it is push-to-talk (speak, release, done). The helper polls the key
@@ -647,6 +660,7 @@ function onAgentEvent(event: AgentEvent): void {
 	}
 	if (['task_updated', 'confirm', 'cloud_consent'].includes(event.event_type)) refreshOrb();
 	if (event.event_type === 'reminder') showReminder(String(payload.text ?? ''), Boolean(payload.late), payload.kind === 'timer');
+	captionByMouse(event.event_type, payload);
 	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
 	// The home window mirrors the same task, words and progress (never Live audio, which only the capsule plays).
@@ -654,6 +668,14 @@ function onAgentEvent(event: AgentEvent): void {
 }
 
 // A reminder: a Windows notification (it stays in Action Center) plus the spoken line the agent sends with it.
+function captionByMouse(type: string, payload: Record<string, unknown>): void {
+	if (type === 'live_state' && ['turn_complete', 'interrupted'].includes(String(payload.state))) spoken = '';
+	const gemini = type === 'transcript' && payload.role === 'yuna';
+	if (status.asleep || !settings.captions || !settings.cursorCaptions || !(gemini || (type === 'say' && payload.kind !== 'progress'))) return;
+	const text = gemini ? (spoken = `${spoken}${String(payload.text ?? '')}`.slice(-240)) : String(payload.text ?? '');
+	if (text.trim()) stage?.say(text.trim(), settings.hideFromCapture);
+}
+
 function showReminder(text: string, late: boolean, timer = false): void {
 	if (!text || !Notification.isSupported()) return;
 	const note = new Notification({ title: timer ? 'Timer' : late ? 'Reminder (from earlier)' : 'Reminder', body: text.slice(0, 250), silent: false, timeoutType: 'never' });
@@ -765,6 +787,9 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		case 'cursor':
 			stage!.point(request.args as unknown as Target);
 			reply = { ok: true, result: { shown: true } };
+			break;
+		case 'doc.save':
+			reply = await saveDocument(request.args as { name: string; format: 'docx' | 'pdf' | 'md'; title: string; text: string });
 			break;
 		case 'board':
 			reply = { ok: true, result: stage!.draw(request.args as unknown as Drawing) };
@@ -994,6 +1019,34 @@ function saveCode(name: string, text: string): WinHostReply {
 		/* said below */
 	}
 	return { ok: false, error: "I couldn't save that in Documents." };
+}
+
+async function saveDocument(made: { name: string; format: 'docx' | 'pdf' | 'md'; title: string; text: string }): Promise<WinHostReply> {
+	let printer: BrowserWindow | null = null;
+	try {
+		let data: Buffer | string;
+		if (made.format === 'pdf') {
+			printer = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
+			await printer.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html(made.title, made.text))}`);
+			data = await printer.webContents.printToPDF({ pageSize: 'A4' });
+		} else data = made.format === 'docx' ? docx(made.title, made.text) : `# ${made.title}\n\n${made.text}\n`;
+		const folder = join(app.getPath('documents'), 'Yuna');
+		mkdirSync(folder, { recursive: true });
+		for (let n = 1; n < 1000; n++) {
+			const file = `${made.name}${n === 1 ? '' : `-${n}`}.${made.format}`;
+			try {
+				writeFileSync(join(folder, file), data, { flag: 'wx' });
+				return { ok: true, result: { name: file, path: join(folder, file) } };
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+			}
+		}
+	} catch {
+		/* said below */
+	} finally {
+		printer?.destroy();
+	}
+	return { ok: false, error: "I couldn't save that document." };
 }
 
 // Before a file is attached to a website: it exists, it's the owner's own, and it isn't a key or password store.
@@ -1421,7 +1474,7 @@ function registerIpc(): void {
 				const test = kind === 'wake-test'; // calibration: report only, never activate or run a command
 				// defer: a command said with the wake phrase ("Hey Yuna, open Spotify") is handed to the capsule, which
 				// sends it to the voice session it opens (Gemini Live) or to the agent: it runs exactly once.
-				const result = (await agent?.post('/v1/voice/wake', body, 'audio/wav', `?allow_bare=${settings.allowBareYuna}&test=${test}&defer=true`)) as { wake?: boolean; command?: string } | undefined;
+				const result = (await agent?.post('/v1/voice/wake', body, 'audio/wav', `?allow_bare=${settings.allowBareYuna || status.asleep}&test=${test}&defer=true`)) as { wake?: boolean; command?: string } | undefined;
 				if (result?.wake && !test) await activate('wake', { command: (result.command || '').trim() });
 				return result ?? null;
 			}
@@ -1464,6 +1517,9 @@ function registerIpc(): void {
 	});
 	ipcMain.on('yuna:capsule:hide', (event) => {
 		if (capsule && event.sender.id === capsule.webContents.id) capsule.hide();
+	});
+	ipcMain.on('yuna:capsule:sleep', (event) => {
+		if (capsule && event.sender.id === capsule.webContents.id) setAsleep(true);
 	});
 	ipcMain.on('yuna:capsule:show', (event) => {
 		if (capsule && event.sender.id === capsule.webContents.id && !capsule.isVisible() && !settings.invisible) {

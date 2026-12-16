@@ -66,6 +66,7 @@ COMMANDS = {
 	"magnifier",  # Windows' own Magnifier: on/off, level, view, inverted colours
 	"code.save",  # a new source file in Documents\\Yuna Code; never overwrites, never runs
 	"widget",  # show or hide the today widget
+	"doc.save",  # a new Word, PDF or text file in Documents\\Yuna; never overwrites
 	"cursor",  # Yuna's own pointer on screen: shows where, never moves the owner's mouse or clicks
 	"board",  # her drawing board window; drawings are shown as pictures
 	"permission.grant",  # switch one permission on, only after the owner answered yes to being asked

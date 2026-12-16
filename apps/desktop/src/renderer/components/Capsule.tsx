@@ -7,6 +7,7 @@ export interface Actions {
 	toggleMic(): void;
 	toggleExpand(): void;
 	hide(): void;
+	sleep(): void; // hidden and silent until called by name
 	answer(questionId: string, choice: string): void;
 	approve(approvalId: string, approve: boolean): void;
 	consent(consentId: string, approve: boolean): void;
@@ -25,6 +26,7 @@ const Icon = {
 	send: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>,
 	mic: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M3 8a5 5 0 0 0 10 0M8 13v2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>,
 	micOff: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="M3 8a5 5 0 0 0 10 0M8 13v2M2 2l12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>,
+	hide: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 13.5l11-11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>,
 	chevron: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>,
 	check: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>,
 };
@@ -57,6 +59,9 @@ export function CapsuleView({ view, actions }: { view: View; actions: Actions })
 			<span className="capsule-actions">
 				<button className={`icon-button ${view.micOn ? 'on' : ''}`} onClick={actions.toggleMic} aria-pressed={view.micOn} aria-label={view.micOn ? 'Stop listening' : 'Start listening'} title={view.micOn ? 'Stop listening' : 'Listen'}>
 					{view.micOn ? Icon.mic : Icon.micOff}
+				</button>
+				<button className="icon-button" onClick={actions.sleep} aria-label="Hide Yuna until you say her name" title="Hide (say “Yuna” to bring me back)">
+					{Icon.hide}
 				</button>
 				{view.canStop && (
 					<button className="icon-button stop-ring" onClick={actions.stop} aria-label="Stop" title="Stop (say “stop” or “रोक”)">
@@ -328,6 +333,9 @@ function VoiceStage({ view, actions }: { view: View; actions: Actions }) {
 				</span>
 				<span className="vs-top-right">
 					<span className="vs-mode">{view.mode === 'gemini' ? 'Gemini Live' : 'Local voice'}</span>
+					<button type="button" className="vs-collapse" onClick={actions.sleep} aria-label="Hide Yuna until you say her name" title="Hide (say “Yuna” to bring me back)">
+						{Icon.hide}
+					</button>
 					<button type="button" className="vs-collapse" onClick={actions.toggleExpand} aria-label="Collapse to the capsule" title="Collapse (Esc)">
 						{Icon.chevron}
 					</button>

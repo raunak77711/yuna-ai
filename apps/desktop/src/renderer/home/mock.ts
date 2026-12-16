@@ -26,6 +26,7 @@ export function mockView(partial: Partial<View>): View {
 export const noActions: Actions = {
 	stop() {},
 	toggleMic() {},
+	sleep() {},
 	toggleExpand() {},
 	hide() {},
 	answer() {},

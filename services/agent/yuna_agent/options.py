@@ -11,7 +11,7 @@ import re
 ON = re.compile(r"^(?:on|yes|enable|enabled|start|true)$")
 # key -> what to call it; yes/no settings
 SWITCHES = {
-	"captions": "Captions", "sounds": "Sounds", "highContrast": "High contrast", "ambientWake": "The wake word", "verbatimDictation": "Exact dictation",
+	"captions": "Captions", "cursorCaptions": "Captions by the mouse", "sounds": "Sounds", "highContrast": "High contrast", "ambientWake": "The wake word", "verbatimDictation": "Exact dictation",
 	"launchAtLogin": "Starting with Windows", "startMinimized": "Starting quietly in the tray", "hideFromCapture": "Hiding Yuna from screenshots",
 	"allowFiles": "File access", "allowScreen": "Screen access", "allowCamera": "Camera access", "allowDesktop": "Windows actions", "reducedMotion": "Less motion",
 }
@@ -145,7 +145,7 @@ WINDOWS_PAGES = {
 	"background": "personalization-background", "wallpaper": "personalization-background", "vpn": "network-vpn", "windows": "", "privacy": "privacy",
 }
 ROUTES = [
-	_switch("captions", "captions|subtitles"), _switch("sounds", "yuna sounds|sound effects|your sounds"), _switch("highContrast", "high contrast(?: mode)?"),
+	_switch("cursorCaptions", "captions by (?:my |the )?(?:mouse|cursor|pointer)|mouse captions"), _switch("captions", "captions|subtitles"), _switch("sounds", "yuna sounds|sound effects|your sounds"), _switch("highContrast", "high contrast(?: mode)?"),
 	_switch("ambientWake", "wake word|hey yuna|always listening|wake phrase|listening for hey yuna"), _switch("verbatimDictation", "exact dictation|word for word dictation"),
 	_switch("launchAtLogin", "start(?:ing)? with windows|launch at login|start(?:ing)? at login"), _switch("reducedMotion", "reduced motion|less motion"),
 	_switch("allowFiles", "file access"), _switch("allowScreen", "screen access"), _switch("allowCamera", "camera access"),

@@ -235,7 +235,8 @@ class Assistant:
 		scrolling = self.feed.halt()
 		self.screen.halt()  # and screen watching and the camera
 		self.web.choices = []
-		return bool(running) or reading or scrolling
+		researching = self.extras.stop_research()
+		return bool(running) or reading or scrolling or researching
 
 	def _start_in_lane(self, lane: str, coroutine: Awaitable) -> asyncio.Task:
 		previous = self._lanes.get(lane)
@@ -532,7 +533,11 @@ class Assistant:
 			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
 			Tool("improve_post", "Make the last post draft better and open it again. Offer this after drafting.", {"how": Param(S, "what to change, if said", required=False)}, w.improve_post, lane="writing", permission="change"),
 			Tool("point_at", "Point Yuna's own cursor at a button, box or words on screen, to show the user where it is. Clicks nothing.", {"target": Param(S, "what to point at, by name")}, self.extras.point_at, permission="read"),
-			Tool("draw", "Draw on Yuna's board and explain step by step: shapes, diagrams, how something works, maths, pictures. Use whenever asked to draw or explain visually.", {"request": Param(S, "what to draw or explain, in the user's words")}, self.extras.draw, slow=True, lane="drawing"),
+			Tool("draw", "Draw on Yuna's board and explain step by step: shapes, diagrams, how something works, maths, pictures, or a 3D model (say 3D in the request). Use whenever asked to draw or explain visually.", {"request": Param(S, "what to draw or explain, in the user's words")}, self.extras.draw, slow=True, lane="drawing"),
+			Tool("write_document", "Write a Word, PDF or text document about something, save it in Documents and open it.", {"request": Param(S, "what it should be about"), "format": Param(S, "file type", required=False, enum=["word", "pdf", "text"])}, self.extras.write_document, slow=True, lane="writing", permission="change"),
+			Tool("research", "Research a topic in the background and save a report. The user can keep talking meanwhile.", {"topic": Param(S, "what to research")}, self.extras.research),
+			Tool("research_status", "Say what is being researched.", {}, self.extras.research_status),
+			Tool("stop_research", "Stop background research.", {}, self.extras.stop_researching),
 			Tool("close_board", "Close the drawing board.", {}, self.extras.close_board, lane="drawing"),
 			Tool("camera_photo", "Open the Windows Camera app, count down 3 2 1 and take a photo.", {}, self.extras.camera_photo, slow=True, lane="camera", permission="destructive"),
 			Tool("open_chats", "Open the chats/inbox of Instagram, Facebook, LinkedIn, X or Gmail.", {"site": Param(S, "which site")}, self.extras.open_chats, lane="page"),

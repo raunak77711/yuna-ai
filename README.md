@@ -56,6 +56,10 @@ You say what you want (*"fill this form using my profile"*), and Yuna does it in
 | 🖱️ **Her own cursor** | *“Show me where the search box is”* flies Yuna’s cursor to it and boxes it. Your mouse doesn’t move. It also appears when she presses something in an app. |
 | 🔍 **Glass zoom** | A glass lens, six numbered sections, and *“magnify the search box”*. |
 | ✏️ **Drawing board** | Shapes, diagrams and step-by-step explanations, drawn and narrated. |
+| 🧊 **3D models** | *“Show me a 3D model of a rocket.”* Drag to turn it, scroll to zoom, click a part for its name. |
+| 🔎 **Background research** | *“Research solar panels.”* She works while you carry on and saves a Word report with its sources (Google search with Gemini, otherwise Wikipedia). |
+| 📄 **Word and PDF files** | *“Write a PDF about healthy sleep.”* Saved in Documents, Yuna, and opened. |
+| 💭 **Captions by your mouse** | What she says appears beside the pointer. |
 | 📸 **Camera countdown** | *“Take a photo with the camera”*: opens the Windows Camera app, counts 3, 2, 1, presses the shutter. |
 | 📣 **Publishing for you** | Uses your exact words for short posts, asks what to say when you haven’t said, reads the draft aloud, and presses **Post** after your yes. Email is drafted; sending it stays your click. |
 | 💬 **Messages and chats** | WhatsApp and Discord messages, and your Instagram, Facebook, LinkedIn, X or Gmail inbox. Signing out of a site after a yes. |
@@ -80,13 +84,16 @@ Say these or type them. You don’t need the exact words when Gemini or a local 
 | Time | *set a timer for 10 minutes* · *remind me tomorrow at 10 to call the bank* · *add milk to my to-do list* · *show the widget* |
 | Zoom | *magnify this* · *place the zoom* · *section 2* · *middle* · *magnify the search box* · *zoom in more* · *stop zooming* · *turn on the magnifier* |
 | Point | *show me where the search box is* · *where is the send button* · *click the download button* |
-| Draw | *draw a star* · *explain how rain works with a drawing* · *close the board* |
+| Draw | *draw a star* · *explain how rain works with a drawing* · *draw a 3D cube* · *show me a 3D model of a rocket* · *close the board* |
+| Research and documents | *research solar panels* · *what are you researching* · *stop the research* · *write a PDF about healthy sleep* · *write a document about bees* |
 | Messages | *send hi to Mom on WhatsApp* · *message Ram saying I’m late* · *open my Instagram chats* |
 | Posts and email | *post hi on LinkedIn* · *write a LinkedIn post about my new job* · *improve the post* · *post it* |
 | Forms and web | *fill this form using my profile* · *what’s on this page* · *open the third one* · *help me sign in* · *log me out of Instagram* |
 | Camera | *take a photo with the camera* · *open the camera* · *take a photo* |
 | Files and typing | *find my latest presentation* · *type: see you soon* · *take a screenshot* |
 | Permissions | *turn off file access* · *turn on the camera* |
+| Hide | the eye button on the widget hides and silences her until you say *Yuna* |
+| Screen extras | *turn off captions by the mouse* |
 | Stop | *stop* · *रोक* · <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 
 **Good to know.** Anything that sends, posts, buys, deletes or uploads still shows you exactly what and waits for a yes. Drawings beyond simple shapes are written by your AI model, so their quality depends on it: Gemini draws far better than a small local model. A website can change its buttons; when Yuna can’t confirm something happened, she says so.

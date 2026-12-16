@@ -46,6 +46,7 @@ export const offlineStatus: Status = {
 	agentDetail: 'This is a web demo. Live features run only in the Yuna desktop app for Windows.',
 	windows: 'unavailable',
 	micMuted: false,
+	asleep: false,
 };
 
 const noop = () => () => undefined;

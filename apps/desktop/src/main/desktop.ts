@@ -80,11 +80,13 @@ export const DESKTOP_COMMANDS = {
 	widget: z.object({ show: z.boolean() }), // the small today window
 	// Yuna's own cursor: shows a place (physical screen pixels). The owner's mouse doesn't move; nothing is clicked.
 	cursor: z.object({ x: pixel, y: pixel, w: z.number().int().min(1).max(32_767), h: z.number().int().min(1).max(32_767), label: short(80).optional() }),
-	board: z.object({ action: z.enum(['show', 'close']), title: short(80).optional(), caption: short(500).optional(), layers: z.array(z.string().max(20_000)).max(10).optional(), step: z.number().int().min(1).max(10).optional(), of: z.number().int().min(1).max(10).optional() }),
+	board: z.object({ action: z.enum(['show', 'close']), title: short(80).optional(), caption: short(500).optional(), layers: z.array(z.string().max(20_000)).max(10).optional(), parts: z.array(z.object({ shape: z.enum(['box', 'sphere', 'cylinder', 'cone', 'pyramid']), at: z.array(z.number().min(-1000).max(1000)).length(3), size: z.array(z.number().min(0.01).max(1000)).length(3), color: z.string().regex(/^#[0-9a-fA-F]{6}$/), label: short(60).optional() })).max(60).optional(), step: z.number().int().min(1).max(10).optional(), of: z.number().int().min(1).max(10).optional() }),
 	// Yuna's own glass zoom. A rect is in physical screen pixels, as ui.snapshot and ocr.read report it.
 	zoom: z.object({ mode: z.enum(['lens', 'section', 'grid', 'rect', 'closer', 'farther', 'off', 'status']), section: z.enum(SECTIONS).optional(), level: z.number().int().min(125).max(800).optional(), label: short(80).optional(), rect: z.object({ x: pixel, y: pixel, w: z.number().int().min(1).max(32_767), h: z.number().int().min(1).max(32_767) }).optional() })
 		.refine((a) => a.mode !== 'rect' || !!a.rect),
 	'permission.grant': z.object({ key: z.enum(['allowDesktop', 'allowFiles', 'allowScreen', 'allowCamera']) }), // after the owner's yes
+	// A new Word, PDF or text document in Documents\\Yuna; never overwrites.
+	'doc.save': z.object({ name: z.string().regex(/^[\p{L}\p{M}\p{N}_ -]{1,60}$/u), format: z.enum(['docx', 'pdf', 'md']), title: short(120), text: z.string().min(1).max(100_000) }),
 	'settings.get': z.object({}),
 	'settings.set': z.object({ key: z.string(), value: z.union([z.string().max(40), z.number(), z.boolean()]) }),
 	'browsers.info': z.object({}),
@@ -134,7 +136,7 @@ export function validateDesktopRequest(raw: unknown): { ok: true; id: string; cm
 // in the Settings window: getting one of those wrong could leave no way to talk to Yuna and undo it.
 const between = (low: number, high: number) => z.number().min(low).max(high);
 export const VOICE_SETTINGS = {
-	captions: z.boolean(), allowDesktop: z.boolean(), sounds: z.boolean(), highContrast: z.boolean(), ambientWake: z.boolean(), verbatimDictation: z.boolean(), launchAtLogin: z.boolean(), startMinimized: z.boolean(),
+	captions: z.boolean(), cursorCaptions: z.boolean(), allowDesktop: z.boolean(), sounds: z.boolean(), highContrast: z.boolean(), ambientWake: z.boolean(), verbatimDictation: z.boolean(), launchAtLogin: z.boolean(), startMinimized: z.boolean(),
 	hideFromCapture: z.boolean(), allowFiles: z.boolean(), allowScreen: z.boolean(), allowCamera: z.boolean(),
 	reducedMotion: z.enum(['system', 'on', 'off']), theme: z.enum(['system', 'light', 'dark']), capsuleSize: z.enum(['compact', 'regular', 'large']), edge: z.enum(['top', 'bottom', 'left', 'right']),
 	speech: z.enum(['voice', 'screen-reader', 'off']), restingState: z.enum(['tiny', 'hidden']),
@@ -164,8 +166,8 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // Settings → Permissions, enforced here in the shell whatever the agent asks. Reading the screen (a screenshot, or OCR
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.grab', 'screen.share', 'image.save', 'zoom']);
-const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save']);
-const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'permission.grant', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget', 'zoom', 'cursor', 'board']);
+const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save', 'doc.save']);
+const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'permission.grant', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget', 'zoom', 'cursor', 'board', 'doc.save']);
 export function permissionRefusal(
 	cmd: string,
 	allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean; allowCamera?: boolean },

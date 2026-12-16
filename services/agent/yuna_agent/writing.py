@@ -194,13 +194,16 @@ class WritingSkill:
 				if title.lower() not in w["title"].lower() or w["process"].lower() in ("yuna", "code"):
 					continue
 				elements = (await self.a.desktop.call("ui.snapshot", timeout=20, hwnd=w["hwnd"], max=1500)).get("elements", [])
-				button = next((e for e in elements if e["role"] == "button" and button_name.match(e["name"].strip()) and e.get("enabled", True)), None)
-				if button is None:
+				buttons = [e for e in elements if e["role"] == "button" and button_name.match(e["name"].strip()) and e.get("enabled", True)]
+				if not buttons:
 					continue
 				for box in (e for e in elements if e["role"] in ("edit", "document")):
 					written = (await self.a.desktop.call("ui.act", timeout=20, ref=box["ref"], action="read")).get("value") or ""
 					if plain(written) == plain(text):
-						return w["hwnd"], button
+						# Only the button that belongs to this box: under it, within its width. Two of them means no guess.
+						own = [b for b in buttons if box["y"] <= b["y"] <= box["y"] + box["h"] + 320 and box["x"] - 40 <= b["x"] <= box["x"] + box["w"] + 120]
+						if len(own) == 1:
+							return w["hwnd"], own[0]
 			return None
 
 		deadline = asyncio.get_running_loop().time() + self.patience

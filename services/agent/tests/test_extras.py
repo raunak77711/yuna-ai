@@ -22,6 +22,11 @@ def route(said: str):
 	("explain how rain works with a drawing", "draw"),
 	("open the camera app and take a photo", "camera_photo"),
 	("improve the post", "improve_post"),
+	("research solar panels", "research"),
+	("write a pdf about rain", "write_document"),
+	("make a report on bees as a word file", "write_document"),
+	("show me a 3d model of a rocket", "draw"),
+	("stop the research", "stop_research"),
 	("post hi on linkedin", "publish_post"),
 ])
 def test_phrases(said, tool):
@@ -56,7 +61,7 @@ def test_a_required_marker_is_not_part_of_a_fields_name():
 		assert REQUIRED_TAIL.sub("", seen).rstrip(":* ") == label
 
 
-@pytest.mark.parametrize("before, after, approved", [("yes send it", "", False), ("", "yes", True)])
+@pytest.mark.parametrize("before, after, approved", [("yes send it", "", False), ("", "yes", True), ("", "yes no don't", False)])
 async def test_only_words_said_after_a_question_answer_it(before, after, approved):
 	from types import SimpleNamespace
 
@@ -87,8 +92,8 @@ async def test_publishing_needs_the_whole_approved_text_in_the_box(in_the_box, p
 		if cmd == "windows.list":
 			return {"windows": [{"hwnd": 1, "title": "Feed | LinkedIn", "process": "vivaldi"}]}
 		if cmd == "ui.snapshot":
-			box = [{"ref": "s1.0", "role": "edit", "name": "Text editor"}]
-			return {"elements": box + ([] if clicked else [{"ref": "s1.1", "role": "button", "name": "Post"}])}
+			box = [{"ref": "s1.0", "role": "edit", "name": "Text editor", "x": 100, "y": 100, "w": 500, "h": 200}, {"ref": "s1.2", "role": "button", "name": "Post", "x": 10, "y": 700, "w": 90, "h": 40}]
+			return {"elements": box + ([] if clicked else [{"ref": "s1.1", "role": "button", "name": "Post", "x": 540, "y": 340, "w": 60, "h": 30}])}
 		if cmd == "ui.act" and args["action"] == "read":
 			return {"value": in_the_box}
 		if cmd == "ui.act":
@@ -102,4 +107,10 @@ async def test_publishing_needs_the_whole_approved_text_in_the_box(in_the_box, p
 	skill = writing.WritingSkill(assistant)
 	skill.last_text, skill.patience = text, 0.1
 	result = await skill.publish_on_screen("LinkedIn")
-	assert result["ok"] is published and bool(clicked) is published
+	assert result["ok"] is published and clicked == (["s1.1"] if published else [])
+
+
+def test_only_known_shapes_with_numbers_reach_the_model_view():
+	title, _, parts = extras.parse_model('{"title": "Hut", "parts": [{"shape": "box", "at": [0,0,0], "size": [2,2,2], "color": "red"}, {"shape": "script", "at": [0,0,0], "size": [1,1,1]}, {"shape": "cone", "at": [0], "size": [1,1,1]}]}')
+	assert title == "Hut" and len(parts) == 1 and parts[0]["color"] == "#d9c7a3"
+	assert extras.parse_model("nothing") is None and extras.file_name("what's up / in \\ here?") == "whats up in here"

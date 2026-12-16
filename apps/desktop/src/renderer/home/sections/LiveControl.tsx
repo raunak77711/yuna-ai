@@ -38,6 +38,7 @@ export function LiveControl({ onSettings, theme }: { onSettings: (tab?: string) 
 	const actions: Actions = {
 		stop: () => yuna.stopAll(),
 		toggleMic: () => yuna.talk(),
+		sleep: () => yuna.hideAssistant(),
 		toggleExpand: () => undefined,
 		hide: () => yuna.hideAssistant(),
 		answer: (id, choice) => void yuna.answer(id, choice),

@@ -257,6 +257,13 @@ class Brain:
 		self._record("main", started)
 		return result
 
+	async def research(self, topic: str) -> tuple[str, list]:
+		"""Search-grounded research, only when the owner put reasoning on Gemini; otherwise nothing, and the caller
+		reads Wikipedia and writes the report with the local model."""
+		if self.provider_for("main") == "gemini" and self.gemini.available:
+			return await self.gemini.research(topic)
+		return "", []
+
 	async def draft(self, kind: str, request: str, signer: str = "") -> str:
 		"""An email or post written from the owner's own request (their words, not screen content: no extra consent)."""
 		started = time.perf_counter()
@@ -269,7 +276,7 @@ class Brain:
 		if not self.ready("main")[0]:
 			return ""
 		try:
-			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=2600 if kind in ("code", "drawing") else 900, temperature=0.2 if kind == "code" else 0.6)
+			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=2600 if kind in ("code", "drawing", "model3d", "document", "report") else 900, temperature=0.2 if kind == "code" else 0.6)
 		except ProviderError as error:
 			log.warning("local draft failed: %s", error)
 			return ""

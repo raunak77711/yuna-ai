@@ -122,6 +122,7 @@ function App() {
 	}, [busy]);
 
 	const show = useCallback(() => {
+		if (statusRef.current?.asleep) return; // hidden until called: nothing pops up
 		if (hideTimer.current) clearTimeout(hideTimer.current);
 		setShown(true);
 		yuna.show();
@@ -331,6 +332,23 @@ function App() {
 		sink(200);
 	}
 
+	/** Hide: stop listening and talking, leave the screen, and keep only the on-PC wake word open. */
+	function fallAsleep() {
+		clearFollowUp();
+		if (audio.route === 'live') yuna.command({ type: 'live_stop' });
+		if (reading.current && !reading.current.paused) pauseReading();
+		speaker.cancel();
+		livePlayer.flush();
+		heldLive.current = [];
+		setMicOn(false);
+		setInteraction('idle');
+		setCaption('');
+		if (hideTimer.current) clearTimeout(hideTimer.current);
+		sink(200);
+		audio.setRoute('off');
+		void startAmbient(true);
+	}
+
 	// After Yuna answers she keeps listening for a follow-up for a while (Settings → Voice), then stops listening.
 	// Silence only ends listening: it never answers a question or approves anything.
 	function armFollowUp() {
@@ -404,6 +422,7 @@ function App() {
 						const current = taskRef.current;
 						if (event.execution_generation != null && current && event.execution_generation < current.execution_generation) break;
 						const s = settingsRef.current;
+						if (statusRef.current?.asleep) break;
 						if (s?.speech === 'voice' && !liveMode() && !geminiTalking()) speaker.say(payload.text, event.execution_generation);
 						else if (s?.speech === 'voice' && payload.private) speakPrivately(String(payload.text ?? ''));
 						if (s?.speech === 'screen-reader') announce(payload.text, payload.kind === 'error');
@@ -479,6 +498,7 @@ function App() {
 						break;
 					case 'live_audio':
 						if (audio.route === 'ptt') break; // the user is holding to talk: Yuna doesn't talk over them
+						if (statusRef.current?.asleep) break;
 						if (settingsRef.current?.speechMuted) break; // "be quiet" covers Gemini Live's voice too
 						lastLive.current = Date.now();
 						if (privateLines.current > 0) {
@@ -504,8 +524,12 @@ function App() {
 					setMicOn(false);
 					setInteraction('idle');
 				}
-				if (!next.micMuted && statusRef.current?.micMuted && settingsRef.current?.ambientWake) void startAmbient();
+				const before = statusRef.current;
 				statusRef.current = next;
+				if (!next.micMuted && before?.micMuted && (next.asleep || settingsRef.current?.ambientWake)) void startAmbient(next.asleep);
+				if (next.asleep && !before?.asleep) fallAsleep();
+				// Woken without the wake word setting: the microphone opened only for her name, so it closes again.
+				else if (!next.asleep && before?.asleep && !settingsRef.current?.ambientWake && audio.route === 'wake') void audio.close();
 				setStatus(next);
 			}),
 			yuna.on.settings((next: Settings) => applySettings(next)),
@@ -549,7 +573,7 @@ function App() {
 			}),
 			yuna.on.power((state: string) => {
 				if (state === 'suspend') void audio.close().then(() => setMicOn(false)); // release the mic on sleep
-				if (state === 'resume' && settingsRef.current?.ambientWake) void startAmbient();
+				if (state === 'resume' && (statusRef.current?.asleep || settingsRef.current?.ambientWake)) void startAmbient(statusRef.current?.asleep);
 			}),
 			yuna.on.localNotice((notice: { message: string }) => setLocalProblem(notice.message)),
 		];
@@ -592,14 +616,14 @@ function App() {
 		livePlayer.volume = next.volume;
 		audio.sensitivity = next.wakeSensitivity;
 		if (next.ambientWake && !previous?.ambientWake) void startAmbient();
-		if (!next.ambientWake && previous?.ambientWake && audio.route === 'wake') void audio.close();
+		if (!next.ambientWake && previous?.ambientWake && !statusRef.current?.asleep && audio.route === 'wake') void audio.close();
 	}
 
-	async function startAmbient() {
+	async function startAmbient(forName = false) {
 		if (statusRef.current?.micMuted) return;
 		try {
 			await audio.open(settingsRef.current?.micDeviceId);
-			if (audio.route === 'off') audio.setRoute('wake');
+			if (audio.route === 'off' || (forName && statusRef.current?.asleep)) audio.setRoute('wake');
 		} catch {
 			/* error surfaced through the callback */
 		}
@@ -730,6 +754,7 @@ function App() {
 		toggleMic: () => void (micOn ? stopListening() : listen()),
 		toggleExpand: () => setExpanded((e) => !e),
 		hide: () => scheduleHide(0),
+		sleep: () => yuna.sleep(),
 		answer: (questionId, choice) => yuna.command({ type: 'answer', question_id: questionId, choice, input_mode: 'keyboard' }),
 		approve: (approvalId, approve) => yuna.command({ type: 'approval', approval_id: approvalId, approve, input_mode: 'keyboard' }),
 		confirm: (confirmId, approve) => {

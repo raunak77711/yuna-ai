@@ -58,6 +58,10 @@ TRANSCRIBE_PROMPT = (
 )
 
 
+# Words that turn a yes around: "yes, no, don't send it".
+REFUSAL = re.compile(r"\b(?:no|nope|not|don'?t|do not|cancel|stop|never)\b|होइन|नगर|रोक", re.I)
+
+LONG_DRAFTS = ("code", "drawing", "model3d", "document", "report")
 ROTATE_CODES = {401, 403, 429}  # bad/expired key, no permission, quota: the next configured key may work
 
 
@@ -286,9 +290,21 @@ class Gemini:
 			log.warning("rewrite failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
 			return ""
 
+	async def research(self, topic: str) -> tuple[str, list[tuple[str, str, str]]]:
+		"""A report written from a Google search, with the pages it used. ("", []) when search isn't available."""
+		from google.genai import types
+
+		try:
+			response = await self._generate(f"Research this and write a clear report. The first line is its title, then headings starting with '## ' and bullet points starting with '- '.\nTopic: {topic}", max_output_tokens=6000, timeout=90, tools=[types.Tool(google_search=types.GoogleSearch())])
+			chunks = response.candidates[0].grounding_metadata.grounding_chunks or []
+			return (response.text or "").strip(), [(c.web.title or "source", c.web.uri, "") for c in chunks if c.web][:8]
+		except Exception as error:
+			log.warning("research failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
+			return "", []
+
 	async def draft(self, kind: str, request: str, signer: str = "") -> str:
 		try:
-			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=6000 if kind in ("code", "drawing") else 900, temperature=0.2 if kind == "code" else 0.6, **({"timeout": 45} if kind in ("code", "drawing") else {}))
+			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=6000 if kind in LONG_DRAFTS else 900, temperature=0.2 if kind == "code" else 0.6, **({"timeout": 45} if kind in LONG_DRAFTS else {}))
 			return (response.text or "").strip()
 		except Exception as error:
 			log.warning("draft failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
@@ -578,6 +594,7 @@ class LiveBridge:
 			if content.turn_complete:
 				bus.emit(EventType.live_state, {"state": "turn_complete"}, source="gemini")
 				self._user_turn_text = ""
+				self._heard = ""  # a yes from an earlier turn can't answer later
 				# Not a release point: Live sends turn_complete together with `interrupted` when the user barges in.
 		if message.tool_call:
 			from google.genai import types
@@ -640,7 +657,7 @@ class LiveBridge:
 			asked = getattr(controller, "confirmations", None)
 			own = asked is not None and asked.pending
 			said = clean((self._heard if asked.latest == self._heard_for else "") if own else self._user_turn_text)
-			if approve and not APPROVE.search(said):
+			if approve and (not APPROVE.search(said) or REFUSAL.search(said)):
 				return "refused: the user has not said yes in their own words"
 			if own:
 				asked.resolve_latest(approve)

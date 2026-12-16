@@ -45,6 +45,7 @@ const api = {
 	talk: () => ipcRenderer.send('yuna:talk'),
 	hideAssistant: () => ipcRenderer.send('yuna:hide-assistant'),
 	cancelAll: () => ipcRenderer.send('yuna:cancel-all'),
+	sleep: () => ipcRenderer.send('yuna:capsule:sleep'),
 	setMuted: (muted: boolean) => ipcRenderer.send('yuna:mute', muted),
 	quit: () => ipcRenderer.send('yuna:quit'),
 	logTail: () => ipcRenderer.invoke('yuna:log-tail'),
