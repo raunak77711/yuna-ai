@@ -208,3 +208,13 @@ Not verified:
 - [ ] Blocked apps through the running desktop app: checked against the helper on real windows and in the Settings page with a stand-in bridge, not end to end by voice.
 - [ ] Blocking covers Windows actions. The spare Yuna browser and music played through it follow the website permissions instead.
 - [ ] The installer was rebuilt with all of this (`npm run package`) and has the new helper and agent inside; it was not installed. It is unsigned.
+
+## 2026-12-16 (evening): home page and README catch up with the product
+
+- [x] **What's new on the home page** (`sections/WhatsNew.tsx`, nav link *What's new*): her own cursor, glass zoom, drawing board and 3D models as labelled CSS illustrations (paused off-screen, resting on their last frame with reduced motion), plus research, Word/PDF, camera countdown, publishing, asking for permissions, everyday tools, one voice at a time and Ctrl+Alt+X.
+- [x] **Phones and narrow windows** (≤ 600 px): the connection pill shrinks to its dot (the words stay for screen readers), grids stack to one column, the floating assistant inside the demo no longer spills past its frame. Checked at 390 px wide in headless Chrome.
+- [x] **Wording that had fallen behind:** Activity no longer lists Local mode (the default) as a problem or says planning needs Gemini; the web demo no longer says "the Windows helper isn't built"; the privacy section now describes Local only and Hybrid's per-job switches.
+- [x] Light theme gained a readable Stop colour (`--h-stop`, 4.9:1). The example conversation starts with four lines instead of two.
+- [x] README: current status note, a *Known limits* section, the empty *Screen extras* commands row (left behind when captions by the mouse were removed) now lists real screen commands.
+
+Checked: `tsc --noEmit` clean, desktop tests 121 passed, `npm run build` and `npm run build:pages` clean, the web build scrolled through at 1440 px (dark, light, reduced motion) and 390 px with no console errors. Not run: the agent suite (Docker was not running; no agent code changed) and the Electron window itself.
