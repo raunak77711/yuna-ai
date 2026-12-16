@@ -6,8 +6,10 @@
 .env
 clicky
 apps
+!apps/desktop/scripts/stage-stack.mjs
 logo
 docs
+!docs/offline-commands.md
 .claude
 .agents
 browser-use

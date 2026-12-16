@@ -30,7 +30,13 @@ CMD ["uvicorn", "yuna_agent.app:app", "--host", "0.0.0.0", "--port", "8765", "--
 # Test image: same code plus pytest. Run with `docker compose --profile test run --rm agent-tests`.
 FROM base AS test
 USER root
-RUN pip install pytest pytest-asyncio
-COPY services/agent/tests /app/tests
+RUN pip install pytest pytest-asyncio numpy
+# Laid out like the repository: some tests check the docs, the installer's file list and the speech service's own modules.
+WORKDIR /repo/services/agent
+COPY docs/offline-commands.md /repo/docs/offline-commands.md
+COPY apps/desktop/scripts/stage-stack.mjs /repo/apps/desktop/scripts/stage-stack.mjs
+COPY services/stt /repo/services/stt
+COPY services/agent/yuna_agent yuna_agent
+COPY services/agent/tests tests
 USER yuna
 CMD ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-c", "tests/pytest.ini", "--rootdir", "tests", "tests"]
