@@ -41,6 +41,27 @@ it, the test fails, so this page cannot drift from what she does.
 | `what's on my clipboard` | `read_clipboard` | Reads it back to you |
 | `list my reminders` | `list_reminders` | |
 | `find pricing on this page` | `find_on_page` | Highlights it on the page |
+| `show me where the search box is` | `point_at` | |
+| `where is the send button` | `point_at` | |
+| `draw a star` | `draw` | |
+| `explain how rain works with a drawing` | `draw` | |
+| `close the board` | `close_board` | |
+| `send hi to Mom on WhatsApp` | `send_message` | |
+| `message Ram saying I'm late` | `send_message` | |
+| `open my Instagram chats` | `open_chats` | |
+| `log me out of Instagram` | `sign_out` | |
+| `post hi on LinkedIn` | `publish_post` | |
+| `write a LinkedIn post about my new job` | `write_post` | |
+| `improve the post` | `improve_post` | |
+| `post it` | `publish_post` | |
+| `send the email` | `send_email_draft` | |
+| `take a photo with the camera` | `camera_photo` | |
+| `open the camera` | `camera` | |
+| `take a photo` | `camera` | |
+| `set a timer for 10 minutes` | `set_timer` | |
+| `show the widget` | `widget` | |
+| `turn off file access` | `change_setting` | |
+| `section 2` | `zoom` | |
 
 Two commands joined by "and" ("open Chrome and play some jazz") are deliberately **not** in this list: they go to the planner
 so each part is done in order and checked, instead of one half being done and the other swallowed.

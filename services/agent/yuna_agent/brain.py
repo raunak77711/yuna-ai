@@ -269,7 +269,7 @@ class Brain:
 		if not self.ready("main")[0]:
 			return ""
 		try:
-			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=2600 if kind == "code" else 900, temperature=0.2 if kind == "code" else 0.6)
+			result = await self.ollama.text(self.model_for("main"), draft_prompt(kind, request, signer), max_tokens=2600 if kind in ("code", "drawing") else 900, temperature=0.2 if kind == "code" else 0.6)
 		except ProviderError as error:
 			log.warning("local draft failed: %s", error)
 			return ""

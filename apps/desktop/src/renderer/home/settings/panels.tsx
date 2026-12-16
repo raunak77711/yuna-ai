@@ -177,7 +177,7 @@ export function Voice() {
 		}
 		setPreviewing(true); // from the press, not from the first sound: a second press stops it rather than queuing another
 		previewer.engine = settings.localVoice ?? 'natural';
-		previewer.naturalVoice = settings.naturalVoice || 'af_heart';
+		previewer.naturalVoice = settings.naturalVoice || 'af_bella';
 		previewer.voiceName = settings.voiceName;
 		previewer.rate = settings.speechRate;
 		previewer.volume = settings.volume;
@@ -276,7 +276,7 @@ export function Voice() {
 				</Row>
 				{settings.localVoice === 'natural' && (
 					<Row id="natural-voice" label="Natural voice" hint="Nepali text is read in a Nepali-capable voice automatically. Gemini Live is still the best Nepali voice.">
-						<Select label="Natural voice" value={settings.naturalVoice} onChange={(v) => void update({ naturalVoice: v })} options={(natural?.voices?.length ? natural.voices : [{ id: 'af_heart', name: 'Heart', tone: 'warm and soft' }]).map((v): [string, string] => [v.id, `${v.name} · ${v.tone}`])} />
+						<Select label="Natural voice" value={settings.naturalVoice} onChange={(v) => void update({ naturalVoice: v })} options={(natural?.voices?.length ? natural.voices : [{ id: 'af_bella', name: 'Bella', tone: 'bright and expressive' }]).map((v): [string, string] => [v.id, `${v.name} · ${v.tone}`])} />
 					</Row>
 				)}
 				{settings.localVoice === 'windows' && (

@@ -33,6 +33,7 @@ import { echoOverlap } from './voice';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
 import { type ZoomRequest, ZoomWindow } from './zoomWindow';
+import { type Drawing, Stage, type Target } from './stageWindows';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
 import { MediaWindows } from './mediaWindows';
 import { cornerAt, spotFor, windowAt } from './placement';
@@ -180,6 +181,8 @@ const secureWebPreferences = {
 
 let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
 let zoomWindow: ZoomWindow | null = null; // Yuna's glass lens and its six sections
+let stage: Stage | null = null; // her cursor and drawing board
+const seenControls = new Map<string, Target>(); // where the last snapshots' controls are, so her cursor can go to them
 
 function broadcast(channel: string, payload: unknown): void {
 	for (const window of [capsule, homeWindow, widget, ...overlays.values()]) {
@@ -759,6 +762,13 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 			showWidget(request.args.show === true);
 			reply = { ok: true, result: { shown: !!widget } };
 			break;
+		case 'cursor':
+			stage!.point(request.args as unknown as Target);
+			reply = { ok: true, result: { shown: true } };
+			break;
+		case 'board':
+			reply = { ok: true, result: stage!.draw(request.args as unknown as Drawing) };
+			break;
 		case 'zoom':
 			try {
 				reply = { ok: true, result: await zoomWindow!.run(request.args as unknown as ZoomRequest) };
@@ -767,6 +777,12 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 				reply = { ok: false, error: error instanceof Error ? error.message : "The zoom didn't open." };
 			}
 			break;
+		case 'permission.grant': {
+			const key = String(request.args.key) as 'allowDesktop' | 'allowFiles' | 'allowScreen' | 'allowCamera';
+			log(`permission ${key} granted by the owner`);
+			reply = { ok: true, result: { key, value: updateSettings({ [key]: true })[key] } };
+			break;
+		}
 		case 'settings.get':
 			reply = { ok: true, result: { settings: Object.fromEntries(Object.keys(VOICE_SETTINGS).map((key) => [key, settings[key as keyof Settings]])) } };
 			break;
@@ -816,7 +832,17 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 				break;
 			}
 			if (request.cmd === 'windows.list' || request.cmd === 'windows.previous') args.exclude_pids = ourPids(); // never "switch" to Yuna
+			// She shows where she is acting: these go through Windows' accessibility, so the owner's own mouse stays put.
+			const acting = request.cmd === 'ui.act' && ['click', 'set', 'select', 'check', 'uncheck'].includes(String(args.action));
+			const spot = acting ? seenControls.get(String(args.ref)) : undefined;
+			if (spot) stage?.point(spot);
 			reply = winhost?.ready ? await winhost.call(request.cmd, args, request.cmd === 'accounts.save' ? 200_000 : 40_000) : { ok: false, error: "The Windows helper isn't running, so I can't do that right now." };
+		}
+	}
+	if (reply.ok && request.cmd === 'ui.snapshot') {
+		if (seenControls.size > 6000) seenControls.clear();
+		for (const e of (reply.result?.elements ?? []) as Array<Record<string, unknown>>) {
+			if (typeof e.ref === 'string' && Number(e.w) > 0 && Number(e.h) > 0) seenControls.set(e.ref, { x: Math.round(Number(e.x)), y: Math.round(Number(e.y)), w: Math.round(Number(e.w)), h: Math.round(Number(e.h)), label: String(e.name ?? '').slice(0, 40) });
 		}
 	}
 	// Command names and timings only: arguments can hold the user's text.
@@ -1137,6 +1163,12 @@ async function showManagedBrowser(): Promise<void> {
 
 function registerHotkey(): void {
 	globalShortcut.unregisterAll();
+	// Stop everything from any app: what she is saying, doing, magnifying and drawing.
+	try {
+		globalShortcut.register('Control+Alt+X', () => cancelEverything('keyboard'));
+	} catch {
+		log('Ctrl+Alt+X is taken by another app');
+	}
 	const wanted = [settings.hotkey, ...FALLBACK_HOTKEYS.filter((h) => h !== settings.hotkey)];
 	for (const accelerator of wanted) {
 		let ok = false;
@@ -1220,6 +1252,7 @@ function setMicMuted(muted: boolean, from = 'the tray'): void {
 
 function cancelEverything(from: string): void {
 	zoomWindow?.close();
+	stage?.close();
 	log(`cancel from the ${from}`);
 	agent?.send({ type: 'control', control: 'stop' });
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:cancel');
@@ -1770,6 +1803,7 @@ app.whenReady().then(async () => {
 		if (zoomWindow?.owns(contents)) return settings.allowScreen && permission === 'media' && details.mediaType !== 'audio';
 		return permission === 'media' && mediaAllowed(origin || '', video, !!media?.isCamera(contents)) && (!video || settings.allowCamera);
 	});
+	stage = new Stage({ webPreferences: secureWebPreferences, pointerPage: join(RENDERER, 'pointer.html'), boardPage: join(RENDERER, 'board.html') });
 	zoomWindow = new ZoomWindow({ webPreferences: secureWebPreferences, page: join(RENDERER, 'zoom.html'), log });
 	registerIpc();
 	registerStartupIpc();

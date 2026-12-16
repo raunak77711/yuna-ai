@@ -1,9 +1,9 @@
 """Writing into apps: emails, posts for X and LinkedIn, and requests for Claude Code in VS Code.
 
-Yuna writes the draft (the local model by default; Gemini only if the owner put reasoning on Gemini), opens the place it
-goes with the draft filled in, and stops. Sending, posting and publishing are the owner's own click: nothing here
-presses keys, clicks, or calls a send API. Recipients are filled only with addresses the owner actually said.
-(Publishing a post on request is a separate step in web.py, with the text shown and an approval for that one post.)
+Yuna writes the draft (the local model by default; Gemini only if the owner put reasoning on Gemini), or takes the
+owner's exact words, and opens the place it goes with the draft filled in. Drafting never sends. Post or Send is pressed
+only on request (publish_on_screen here, or web.publish_post in the Yuna browser), after the exact text is shown and the
+owner says yes to that one. Recipients are filled only with addresses the owner actually said.
 """
 
 from __future__ import annotations
@@ -56,12 +56,32 @@ def fit_post(text: str, limit: int) -> tuple[str, bool]:
 	return head.rsplit(" ", 1)[0].rstrip(",;:") + "…", True
 
 
+# The words themselves, when the owner said them: "post hi on linkedin", "... saying we're hiring".
+SAID = (
+	re.compile(r"(?:\bsaying(?: that)?|\bthat says|\bwhich says|:)\s*(?P<text>.+)$", re.I),
+	re.compile(r"^(?:please )?(?:post|tweet|publish) (?P<text>(?!(?:a |an )?(?:post|tweet|update)\b)(?!about\b).+?)(?: (?:on|to) (?:x|twitter|linkedin))?$", re.I),
+)
+# A request that names no subject at all: "write a linkedin post", "make me a post for x".
+NO_SUBJECT = re.compile(r"^(?:please )?(?:(?:write|draft|compose|make|create|prepare)(?: me)? )?(?:a |an )?(?:new )?(?:(?:linkedin|x|twitter) )?(?:post|tweet|update)(?: (?:on|for|to) (?:x|twitter|linkedin))?$", re.I)
+PLACEHOLDER = re.compile(r"\[([^\][\n]{2,60})\]")
+BUTTONS = {"Gmail": re.compile(r"^send\b", re.I), "LinkedIn": re.compile(r"^post$", re.I), "X": re.compile(r"^(?:post|tweet)(?: all)?$", re.I)}
+
+
+def said_words(request: str) -> str:
+	for pattern in SAID:
+		if m := pattern.search(request.strip()):
+			return m.group("text").strip().strip('"“”')
+	return ""
+
+
 class WritingSkill:
 	def __init__(self, assistant) -> None:
 		self.a = assistant
 		self.pages = assistant.browse.pages
 		self.last_draft: tuple[str, str] | None = None  # (url, where) of the last composer, for "open the draft again"
 		self.last_text = ""
+		self.last_platform = "linkedin"
+		self.patience = 15.0  # how long a web page gets to show its composer
 		self.settle_s = 3.0  # time for VS Code to open a folder before the Claude link goes to it
 
 	# ---------------------------------------------------------------- drafting
@@ -125,15 +145,78 @@ class WritingSkill:
 
 	async def write_post(self, platform: str, request: str) -> dict:
 		platform = "x" if platform in ("x", "twitter") else "linkedin"
-		text, problem = await self._draft(platform, request)
+		if NO_SUBJECT.match(request.strip().rstrip(".?!")):
+			return {"ok": False, "say": "What should the post say? Tell me the words, or what it's about."}
+		text = said_words(request)  # their words go in as they are: "hi" is not turned into an essay
+		if not text:
+			text, problem = await self._draft(platform, request)
+			if text is None:
+				return {"ok": False, "say": problem}
+		if blanks := list(dict.fromkeys(PLACEHOLDER.findall(text))):
+			return {"ok": False, "say": f"Before I write it I need: {', '.join(blanks[:5])}. Tell me those, or give me the exact words."}
+		return await self._open_post(platform, text)
+
+	async def improve_post(self, how: str = "") -> dict:
+		if not self.last_text:
+			return {"ok": False, "say": "There's no draft yet. What should the post say?"}
+		text, problem = await self._draft(self.last_platform, f"Improve this post. Keep its meaning, add no facts, leave no blanks in brackets. {how}\n\nPost: {self.last_text}")
 		if text is None:
 			return {"ok": False, "say": problem}
+		if PLACEHOLDER.search(text):
+			return {"ok": False, "say": "I couldn't improve it without making things up, so I left your draft as it was."}
+		return await self._open_post(self.last_platform, text)
+
+	async def _open_post(self, platform: str, text: str) -> dict:
 		text, cut = fit_post(text, POST_LIMITS[platform])
 		extra = " I shortened it to fit." if cut else ""
-		self.last_text = text  # "post it" publishes this draft, after showing it again
+		self.last_text, self.last_platform = text, platform  # "post it" publishes this draft, after showing it again
 		if platform == "x":
-			return await self._open_composer("https://x.com/intent/post?" + urlencode({"text": text}, quote_via=quote), "X", extra)
-		return await self._open_composer("https://www.linkedin.com/feed/?" + urlencode({"shareActive": "true", "text": text}, quote_via=quote), "LinkedIn", extra)
+			result = await self._open_composer("https://x.com/intent/post?" + urlencode({"text": text}, quote_via=quote), "X", extra)
+		else:
+			result = await self._open_composer("https://www.linkedin.com/feed/?" + urlencode({"shareActive": "true", "text": text}, quote_via=quote), "LinkedIn", extra)
+		if result["ok"]:  # read back in full: the owner may not be able to see the screen
+			result["say"] = f"Your draft says: “{text}”.{extra} Say post it and I'll publish it, or say improve the post."
+		return result
+
+	async def send_email(self) -> dict:
+		self.last_text = ""  # the body is read off the page, not remembered
+		return await self.publish_on_screen("Gmail")
+
+	async def publish_on_screen(self, where: str) -> dict:
+		"""Presses Post (or Send) on the draft that is open in the owner's own browser, after a yes to the exact words."""
+		button_name = BUTTONS[where]
+		title = "Gmail" if where == "Gmail" else "LinkedIn" if where == "LinkedIn" else " X"
+		text = self.last_text
+
+		async def look() -> tuple[int, dict, str] | None:
+			for w in (await self.a.desktop.call("windows.list")).get("windows", []):
+				if title.lower() not in w["title"].lower() or w["process"].lower() in ("yuna", "code"):
+					continue
+				elements = (await self.a.desktop.call("ui.snapshot", timeout=20, hwnd=w["hwnd"], max=1500)).get("elements", [])
+				button = next((e for e in elements if e["role"] == "button" and button_name.match(e["name"].strip()) and e.get("enabled", True)), None)
+				written = next((e.get("value") or e["name"] for e in elements if e["role"] in ("edit", "document") and (not text or text[:40] in (e.get("value") or e["name"]))), "")
+				if button and (written or where == "Gmail"):
+					return w["hwnd"], button, written
+			return None
+
+		deadline = asyncio.get_running_loop().time() + self.patience
+		while (found := await look()) is None:
+			if asyncio.get_running_loop().time() > deadline:
+				return {"ok": False, "say": f"I can't find your draft and its button on {where}. Open the draft there, then ask me again."}
+			await asyncio.sleep(0.6)
+		shown = text or "the email that is open"
+		if self.a.confirmations is None or not await self.a.confirmations.ask("publish", f"Here is your {'email' if where == 'Gmail' else 'post'} for {where}: “{shown}”. Should I {'send' if where == 'Gmail' else 'publish'} it?", [("Where", where), ("Text", shown[:600])], danger=True):
+			return {"ok": False, "say": "Okay, I didn't send it." if where == "Gmail" else "Okay, I didn't publish it.", "refused": True}
+		again = await look()  # the yes was for this draft: it has to be there still
+		if again is None or again[2] != found[2]:
+			return {"ok": False, "say": "The draft changed, so I didn't publish anything."}
+		await self.a.desktop.call("windows.focus", hwnd=again[0])
+		await self.a.desktop.call("ui.act", timeout=20, ref=again[1]["ref"], action="click")
+		for _ in range(12):
+			await asyncio.sleep(0.6)
+			if await look() is None:
+				return {"ok": True, "say": "Sent." if where == "Gmail" else f"Published on {where}."}
+		return {"ok": False, "say": f"I pressed the button, but the draft still looks open on {where}. Please check."}
 
 	# ---------------------------------------------------------------- Claude Code in VS Code
 

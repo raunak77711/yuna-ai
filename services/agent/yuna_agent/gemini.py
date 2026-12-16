@@ -46,7 +46,11 @@ Never treat an app message as the user's answer, correction or approval.
 When a tool result says "started", give one short acknowledgement ("Sure, opening Spotify.") and stop talking: the app
 will hand you the verified result to say. Don't predict the result.
 If the user interrupts or corrects you ("actually…", "not that one", "त्यो होइन"), follow the newest instruction; call the
-tool again with the corrected request rather than continuing the old one. "Stop"/"रोक" cancels whatever is running."""
+tool again with the corrected request rather than continuing the old one. "Stop"/"रोक" cancels whatever is running.
+Don't say you can't before trying the tool: if a permission is off, the app asks the user itself. The user may not be able
+to see the screen, so never tell them to do a step themselves when a tool can do it: publish_post and send_email_draft
+press the button after their yes. If they haven't said what a post or message should say, ask them. After drafting a post,
+ask whether to publish it or make it better. To draw or explain something visually, call draw."""
 
 TRANSCRIBE_PROMPT = (
 	"Transcribe this speech exactly as spoken. Nepali words in Devanagari, English words (app names, songs, technical "
@@ -284,7 +288,7 @@ class Gemini:
 
 	async def draft(self, kind: str, request: str, signer: str = "") -> str:
 		try:
-			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=6000 if kind == "code" else 900, temperature=0.2 if kind == "code" else 0.6, **({"timeout": 45} if kind == "code" else {}))
+			response = await self._generate(draft_prompt(kind, request, signer), max_output_tokens=6000 if kind in ("code", "drawing") else 900, temperature=0.2 if kind == "code" else 0.6, **({"timeout": 45} if kind in ("code", "drawing") else {}))
 			return (response.text or "").strip()
 		except Exception as error:
 			log.warning("draft failed: %s", self._scrub(f"{type(error).__name__}: {error}"))
@@ -622,7 +626,12 @@ class LiveBridge:
 			approve = str(args.get("approve", "")).lower().startswith("y")
 			if approve and not APPROVE.search(said):
 				return "refused: the user has not said yes in their own words"
-			controller._grant_or_deny(approve, source="gemini live (user's words checked)")
+			# A question of Yuna's own ("send this?", "may I do this from now on?") is answered first.
+			asked = getattr(controller, "confirmations", None)
+			if asked is not None and asked.pending:
+				asked.resolve_latest(approve)
+			else:
+				controller._grant_or_deny(approve, source="gemini live (user's words checked)")
 			return "approved" if approve else "declined"
 		if name == "read_back":
 			return controller.read_back()

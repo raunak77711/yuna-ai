@@ -89,6 +89,34 @@ class MessageSkill:
 				return e, m.group("to").strip()
 		return None
 
+	async def _search_box(self, app: ChatApp, hwnd: int) -> dict | None:
+		"""The chat list's search box. It isn't on screen while the app is still loading, when another tab or a panel is
+		in front, or in a narrow window that shows only the open chat, so each of those is undone in turn."""
+		def search(elements: list[dict]):
+			return next((e for e in elements if e["role"] in ("edit", "combo_box") and app.search.search(plain(e["name"]))), None)
+
+		if box := await self._until(hwnd, search):
+			return box
+		await self.a.desktop.call("keys.press", key="escape", hwnd=hwnd)  # a picture, a panel or a menu on top
+		tab = next((e for e in await self._look(hwnd) if e["role"] in ("button", "tab_item", "list_item") and re.match(r"chats\b", plain(e["name"]), re.I)), None)
+		if tab is not None:
+			await self.a.desktop.call("ui.act", timeout=20, ref=tab["ref"], action="click")
+		if box := await self._until(hwnd, search, self.patience / 3):
+			return box
+		try:
+			await self.a.desktop.call("windows.state", hwnd=hwnd, state="maximize")  # wide enough to show the list
+		except DesktopError:
+			pass  # it was already as large as it gets
+		return await self._until(hwnd, search, self.patience)
+
+	async def _why_no_search(self, app: ChatApp, hwnd: int) -> str:
+		elements = await self._look(hwnd)
+		if any(re.search(r"link a device|scan (the )?qr|log in with phone|welcome back!|^log ?in$", plain(e["name"]), re.I) for e in elements):
+			return f"{app.name} is showing its sign-in screen. Link it to your phone once, then ask me again."
+		if len(elements) < 15:
+			return f"{app.name} is still loading. Ask me again in a moment."
+		return f"{app.name} is open and looks signed in, but I couldn't get to its chat list. Open the chat list there and ask me again."
+
 	async def _open_chat(self, app: ChatApp, hwnd: int, to: str) -> tuple[str, str]:
 		"""Opens the chat for `to`. Returns (the name the app shows, '') or ('', why not)."""
 		wanted = plain(to).lower()
@@ -97,9 +125,9 @@ class MessageSkill:
 			return here[1], ""
 		if app.switcher:
 			await self.a.desktop.call("keys.chord", name=app.switcher, hwnd=hwnd)
-		box = await self._until(hwnd, lambda es: next((e for e in es if e["role"] in ("edit", "combo_box") and app.search.search(plain(e["name"]))), None))
+		box = await self._search_box(app, hwnd)
 		if box is None:
-			return "", f"I couldn't find {app.name}'s search box. Is it signed in?"
+			return "", await self._why_no_search(app, hwnd)
 		await self.a.desktop.call("ui.act", timeout=20, ref=box["ref"], action="set", value=to)
 
 		def matches(elements: list[dict]) -> list[dict]:
@@ -142,8 +170,10 @@ class MessageSkill:
 		text = text.strip()
 		if chat_app is None:
 			return {"ok": False, "say": "I can send messages in WhatsApp and Discord."}
-		if not to.strip() or not text:
+		if not to.strip():
 			return {"ok": False, "say": "Who is it for, and what should it say?"}
+		if not text:
+			return {"ok": False, "say": f"What should the message to {to.strip()} say?"}
 		async with self.a.busy(f"Opening the chat in {chat_app.name}"):
 			window = await self._window(chat_app)
 			if window is None:
@@ -199,15 +229,25 @@ CHAT = r"(?P<a>whatsapp|discord)"
 TELL = r"(?:send(?: an?)?(?: (?:message|text|msg|dm))?|message|msg|text|dm|tell)"
 
 
+# "send hi to mom on whatsapp": the words come first. "send a message to mom on whatsapp": there are none yet.
+SAY_TO = re.compile(rf"^send (?P<text>.+?) to (?P<to>[\w .'-]{{2,40}}?) (?:on|in|via|using) {CHAT}$")
+NO_WORDS = re.compile(rf"^(?:(?:send )?(?:a |an )?(?:message|text|msg|dm)(?: to)?|message|text) (?P<to>[\w .'-]{{2,40}}?) (?:on|in|via|using) {CHAT}$")
+EMPTY = ("a message", "message", "a text", "an message", "text", "msg", "a msg")
+
+
 def _message(m: re.Match) -> tuple[str, dict] | None:
 	g = m.groupdict()
 	to = (g.get("to") or "").strip()
+	text = (g.get("text") or "").strip(" \"“”")
+	text = "" if text.lower() in EMPTY else re.sub(r"^(?:an? )?(?:message|text|msg) saying(?: that)? ", "", text, flags=re.I)
 	if not to or to in ("me", "you", "us", "claude", "yuna", "it", "this", "that") or re.search(r"e-?mail|post|tweet", m.string.split(" saying ")[0].split(":")[0]):
 		return None
-	return "send_message", {"to": to, "text": g["text"].strip(" \"“”"), **({"app": g["a"]} if g.get("a") else {})}
+	return "send_message", {"to": to, "text": text, **({"app": g["a"]} if g.get("a") else {})}
 
 
 ROUTES = [
+	(SAY_TO, _message),
+	(NO_WORDS, _message),
 	(re.compile(rf"^{TELL} (?:to )?(?P<to>[\w .'-]{{2,40}}?) (?:on|in|via|using) {CHAT}(?: that| saying(?: that)?| and say|:|,)? (?P<text>.+)$"), _message),
 	(re.compile(rf"^(?:send|open) (?:an? )?{CHAT}(?: message| msg| and (?:message|text|tell))? (?:to )?(?P<to>[\w .'-]{{2,40}}?)(?: saying(?: that)?| that says|:| that)(?P<text> .+)$"), _message),
 	(re.compile(r"^(?:send (?:an? )?(?:message|text|msg) to|message|msg|text) (?P<to>[\w .'-]{2,40}?)(?:(?: saying(?: that)?| that says| and say):?|:)(?P<text> .+)$"), _message),

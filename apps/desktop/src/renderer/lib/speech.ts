@@ -23,9 +23,14 @@ export class Speaker {
 	private epoch = 0; // bumped by cancel(): anything still in flight from before it is dropped
 	private naturalDownUntil = 0;
 	engine: 'natural' | 'windows' = 'natural';
-	naturalVoice = 'af_heart';
+	naturalVoice = 'af_bella';
 	sinkId = 'default';
 	synthesize: Synthesize = async () => null;
+
+	constructor() {
+		// Windows fills its voice list only once asked: ask now, or the first sentence gets the default (male) voice.
+		globalThis.speechSynthesis?.getVoices?.();
+	}
 	private currentDone: ((completed: boolean) => void) | undefined;
 	speaking = false;
 	enabled = true;
@@ -204,5 +209,5 @@ export function englishVoices(): SpeechSynthesisVoice[] {
 
 function pickVoice(name: string): SpeechSynthesisVoice | undefined {
 	const voices = englishVoices();
-	return voices.find((v) => v.name === name) || voices.find((v) => /aria|jenny|zira|natural/i.test(v.name)) || voices.find((v) => v.localService) || voices[0];
+	return voices.find((v) => v.name === name) || voices.find((v) => /aria|jenny|zira|hazel|susan|heera|sonia|female/i.test(v.name)) || voices.find((v) => v.localService) || voices[0];
 }

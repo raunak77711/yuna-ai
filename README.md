@@ -23,7 +23,7 @@ does it on your computer and shows you every step.
   <img alt="Docker" src="https://img.shields.io/badge/Docker_Compose-0b0b0b?style=flat-square&logo=docker&logoColor=2496ED" />
 </p>
 
-**[Web demo](https://raunak77711.github.io/yuna-ai/)** · **[How it works](#from-words-to-actions)** · **[Run it](#run-it)** · **[Architecture](#architecture)** · **[Safety](#safety)**
+**[Web demo](https://raunak77711.github.io/yuna-ai/)** · **[What’s new](#whats-new)** · **[Commands](#commands)** · **[.env](#settings-file-env)** · **[How it works](#from-words-to-actions)** · **[Run it](#run-it)** · **[Architecture](#architecture)** · **[Safety](#safety)**
 
 <br/>
 
@@ -45,6 +45,66 @@ You say what you want (*"fill this form using my profile"*), and Yuna does it in
 > **Gemini connected (earlier, 2026-12-05).** Gemini Live (`gemini-3.8-live`) is the voice, and `gemini-3.5-flash-lite` handles corrections, open questions and screen location. Both were verified end to end against the real API using synthesized speech; **a real microphone hasn't been tried with Gemini yet.** Without a key, Yuna falls back to local mode (Whisper plus a local router and form matcher). In local mode she can still fill, correct, approve, submit, stop and verify, and she says plainly what needs Gemini.
 
 <br/>
+
+## What’s new
+
+<p align="center"><img src="docs/media/flow.svg" width="100%" alt="You say what you want, Yuna shows the exact words, you say yes, and she does it and checks it happened" /></p>
+
+| | |
+|---|---|
+| 🙋 **“May I, from now on?”** | When a permission is off, she asks you for it instead of saying she can’t. Say *yes* and it stays on until you say *turn off file access* (or camera, screen access). |
+| 🖱️ **Her own cursor** | *“Show me where the search box is”* flies Yuna’s cursor to it and boxes it. Your mouse doesn’t move. It also appears when she presses something in an app. |
+| 🔍 **Glass zoom** | A glass lens, six numbered sections, and *“magnify the search box”*. |
+| ✏️ **Drawing board** | Shapes, diagrams and step-by-step explanations, drawn and narrated. |
+| 📸 **Camera countdown** | *“Take a photo with the camera”*: opens the Windows Camera app, counts 3, 2, 1, presses the shutter. |
+| 📣 **Publishing for you** | Uses your exact words for short posts, asks what to say when you haven’t said, reads the draft aloud, and presses **Post** or **Send** after your yes. |
+| 💬 **Messages and chats** | WhatsApp and Discord messages, and your Instagram, Facebook, LinkedIn, X or Gmail inbox. Signing out of a site after a yes. |
+| ⏱️ **Everyday** | Timers, reminders, to-dos, a today widget, Spotify, Windows Magnifier. |
+| 🗣️ **One voice at a time** | Gemini and the local voice no longer talk over each other, and the local voice is a softer woman’s voice (*Bella*, changeable in Settings). |
+| 🛑 **Stop from anywhere** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> stops speech, tasks, zoom and drawing. |
+
+<p align="center"><img src="docs/media/cursor.svg" width="100%" alt="Yuna's own cursor flies to a button and boxes it while your mouse stays where it is" /></p>
+<p align="center"><img src="docs/media/zoom.svg" width="100%" alt="The screen divides into six numbered sections and section five is magnified under glass" /></p>
+<p align="center"><img src="docs/media/board.svg" width="100%" alt="A triangle, circle and square draw themselves on the board, labelled listen, think, do" /></p>
+
+<sub>These four are illustrations, not screen recordings.</sub>
+
+## Commands
+
+Say these or type them. You don’t need the exact words when Gemini or a local model is connected.
+
+| Area | Try |
+|---|---|
+| Apps and windows | *open Spotify* · *switch to Calculator* · *close this window* · *what’s open* |
+| Music and volume | *play Pearls by Sade on Spotify* · *pause* · *next song* · *volume down* |
+| Time | *set a timer for 10 minutes* · *remind me tomorrow at 10 to call the bank* · *add milk to my to-do list* · *show the widget* |
+| Zoom | *magnify this* · *place the zoom* · *section 2* · *middle* · *magnify the search box* · *zoom in more* · *stop zooming* · *turn on the magnifier* |
+| Point | *show me where the search box is* · *where is the send button* · *click the download button* |
+| Draw | *draw a star* · *explain how rain works with a drawing* · *close the board* |
+| Messages | *send hi to Mom on WhatsApp* · *message Ram saying I’m late* · *open my Instagram chats* |
+| Posts and email | *post hi on LinkedIn* · *write a LinkedIn post about my new job* · *improve the post* · *post it* · *send the email* |
+| Forms and web | *fill this form using my profile* · *what’s on this page* · *open the third one* · *help me sign in* · *log me out of Instagram* |
+| Camera | *take a photo with the camera* · *open the camera* · *take a photo* |
+| Files and typing | *find my latest presentation* · *type: see you soon* · *take a screenshot* |
+| Permissions | *turn off file access* · *turn on the camera* |
+| Stop | *stop* · *रोक* · <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
+
+**Good to know.** Anything that sends, posts, buys, deletes or uploads still shows you exactly what and waits for a yes. Drawings beyond simple shapes are written by your AI model, so their quality depends on it: Gemini draws far better than a small local model. A website can change its buttons; when Yuna can’t confirm something happened, she says so.
+
+## Settings file (.env)
+
+Yuna keeps her secrets in a `.env` file that is **never committed**. The installed app creates it for you at `%APPDATA%\Yuna\.env`; from source, run `scripts/setup.ps1`. Every option is explained in [`.env.example`](.env.example).
+
+```ini
+YUNA_LOCAL_TOKEN=          # made for you: the app and Yuna's service share it
+YUNA_DATA_KEY=             # made for you: encrypts your saved profile
+YUNA_AI_MODE=local         # local, or hybrid to let Gemini do the jobs you switch on
+GEMINI_API_KEY=            # optional; you can also paste it in Settings → AI
+YUNA_MODEL_MAIN=           # for example qwen3:8b
+OLLAMA_URL=                # where your local models run
+WHISPER_MODEL=small        # local speech recognition
+YUNA_ALLOWED_DOMAINS=localhost,127.0.0.1
+```
 
 ## From words to actions
 
@@ -310,6 +370,7 @@ The end-to-end runs drive the real agent, the real managed Chrome and the demo s
 | 🏠 **Local only** | All ports bind to 127.0.0.1. The agent refuses any request that carries a web `Origin` and needs a local token, which only the shell holds. |
 | 🧪 **Fictional demos** | The demo sites are fictional. Nothing here submits a real application or order. |
 | 🪟 **Typed Windows actions** | Windows actions go through a typed allowlist twice (agent and shell, with per-command argument schemas). There is no "run a command" tool. Yuna never presses Enter after typing, never types into password fields, refuses to type over a large selection, and keeps her own pastes out of clipboard history (your clipboard is restored afterwards). |
+| 🙋 **Permissions** | If a switch in Settings → Permissions is off, she asks before anything else happens. Only your own yes turns it on. |
 | 🧠 **Opt-in memory** | Yuna remembers only what you ask her to (*"remember my favourite song…"*), encrypted, listed and deletable in Settings → Memory. |
 
 <br/>

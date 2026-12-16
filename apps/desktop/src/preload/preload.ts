@@ -27,6 +27,8 @@ const api = {
 	hide: () => ipcRenderer.send('yuna:capsule:hide'),
 	show: () => ipcRenderer.send('yuna:capsule:show'),
 	overlayIdle: () => ipcRenderer.send('yuna:overlay:idle'),
+	// her cursor and drawing board
+	stageReady: () => ipcRenderer.send('yuna:stage:ready'),
 	// the zoom lens
 	zoomReady: () => ipcRenderer.send('yuna:zoom:ready'),
 	zoomDrawing: (width: number, height: number) => ipcRenderer.send('yuna:zoom:drawing', width, height),
@@ -72,6 +74,7 @@ const api = {
 		activated: (listener: Listener) => subscribe('yuna:activated', listener),
 		highlight: (listener: Listener) => subscribe('yuna:highlight', listener),
 		zoom: (listener: Listener) => subscribe('yuna:zoom', listener),
+		stage: (listener: Listener) => subscribe('yuna:stage', listener),
 		zoomCursor: (listener: Listener) => subscribe('yuna:zoom:cursor', listener),
 		power: (listener: Listener) => subscribe('yuna:power', listener),
 		localNotice: (listener: Listener) => subscribe('yuna:local-notice', listener),

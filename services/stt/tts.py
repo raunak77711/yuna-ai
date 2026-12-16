@@ -47,8 +47,11 @@ VOICES: dict[str, tuple[str, str, str]] = {
 	"af_sarah": ("Sarah", "gentle and friendly", "en-us"),
 	"af_bella": ("Bella", "bright and expressive", "en-us"),
 	"bf_emma": ("Emma", "British, composed", "en-gb"),
+	"af_aoede": ("Aoede", "light and musical", "en-us"),
+	"af_sky": ("Sky", "young and airy", "en-us"),
+	"bf_lily": ("Lily", "British, delicate", "en-gb"),
 }
-DEFAULT_VOICE = "af_heart"
+DEFAULT_VOICE = "af_bella"
 NEPALI_VOICE, NEPALI_LANG = "hf_alpha", "ne"
 DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 

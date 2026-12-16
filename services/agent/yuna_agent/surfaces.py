@@ -55,6 +55,9 @@ def is_window(target_id: str | None) -> bool:
 	return str(target_id or "").startswith(WINDOW)
 
 
+REQUIRED_TAIL = re.compile(r"[\s*(]+required(?: question| field)?\)?$", re.I)
+
+
 def _clean(text: str) -> str:
 	return re.sub(r"\s+", " ", text or "").strip()
 
@@ -141,6 +144,9 @@ class WindowPages:
 		above = ""
 		for e in look.elements:
 			role, name = e["role"], _clean(e.get("name", "")).rstrip(":* ")
+			if bare := REQUIRED_TAIL.sub("", name).rstrip(":* "):
+				if bare != name:  # Google Forms reads "Full Name Required question"
+					e, name = {**e, "required": True}, bare
 			if role == "text":
 				above = name or above
 				continue

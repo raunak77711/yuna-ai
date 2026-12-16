@@ -38,6 +38,8 @@ export default defineConfig(({ mode }) => {
 							overlay: resolve(__dirname, 'src/renderer/overlay.html'),
 							widget: resolve(__dirname, 'src/renderer/widget.html'),
 							zoom: resolve(__dirname, 'src/renderer/zoom.html'),
+							pointer: resolve(__dirname, 'src/renderer/pointer.html'),
+							board: resolve(__dirname, 'src/renderer/board.html'),
 							orb: resolve(__dirname, 'src/renderer/orb.html'),
 							media: resolve(__dirname, 'src/renderer/media.html'),
 							home: resolve(__dirname, 'src/renderer/home.html'),

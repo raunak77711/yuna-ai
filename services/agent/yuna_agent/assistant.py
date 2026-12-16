@@ -49,6 +49,7 @@ from .zoom import ZoomSkill
 from .messages import APPS as CHAT_APPS, MessageSkill
 from .music import SpotifySkill
 from .windows import SHORTCUTS, WindowSkill
+from .extras import ExtraSkill
 from .surfaces import Surfaces
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
@@ -56,6 +57,7 @@ from .media import YouTube
 from .nexus import Nexus
 from .vocabulary import recognition_prompt
 
+PERMISSION_NAMES = {"allowCamera": "the camera", "allowScreen": "screen access", "allowFiles": "your files", "allowDesktop": "Windows actions"}
 log = logging.getLogger("yuna.assistant")
 
 KNOWN_FOLDERS = {
@@ -171,6 +173,8 @@ class Assistant:
 		self.youtube = YouTube(browser)
 		self.nexus = Nexus()
 		self.context = Context()
+		desktop.permit = self.permit
+		self._asking: dict[str, asyncio.Task] = {}  # one question per switch, however many actions are waiting on it
 		self.confirmations = None  # set by app: yes/no before files, carts, clipboard (confirm.py)
 		self.generation = 0
 		self._lanes: dict[str, asyncio.Task] = {}
@@ -182,6 +186,7 @@ class Assistant:
 		self.accounts = AccountSkill(self)
 		self.timers = TimerSkill(self)
 		self.options = OptionSkill(self)
+		self.extras = ExtraSkill(self)
 		self.organizer = OrganizerSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.magnify = MagnifierSkill(self)
 		self.zoom = ZoomSkill(self)
@@ -268,6 +273,18 @@ class Assistant:
 			self.context.foreground = {"hwnd": window["hwnd"], "title": window.get("title", ""), "process": window.get("process", ""), "editable": False, "password": False, "at": time.time()}
 		elif window:
 			self.context.foreground["title"] = window.get("title", "")
+
+	async def permit(self, key: str) -> bool:
+		"""“I don't have permission for that. May I do it from now on?” True only on the owner's own yes."""
+		if self.confirmations is None:
+			return False
+		task = self._asking.get(key)
+		if task is None or task.done():
+			name = PERMISSION_NAMES[key]
+			task = self._asking[key] = asyncio.ensure_future(self.confirmations.ask(
+				"permission", f"I don't have permission to use {name}. Will you permit me to do this from now on?",
+				[("Permission", name), ("If you say yes", "It stays on until you say turn it off, or switch it off in Settings")], danger=True))
+		return await asyncio.shield(task)
 
 	def capture_foreground_soon(self) -> None:
 		self._start_in_lane("foreground", self.capture_foreground())
@@ -513,6 +530,14 @@ class Assistant:
 			Tool("ask_reading", "Answer a question about the article, chapter or book being read (or just read).", {"question": Param(S, "the question")}, b.ask_reading),
 			Tool("write_email", "Draft an email from the user's request and open it ready to send (Gmail in the Yuna browser, or the default mail app). Never sends.", {"request": Param(S, "what the email should say, in the user's words"), "to": Param(S, "email addresses the user said", required=False), "subject": Param(S, "subject if the user gave one", required=False), "via": Param(S, "where to open it", required=False, enum=["gmail", "mail_app"])}, w.write_email, lane="writing", permission="change"),
 			Tool("write_post", "Draft a post for X or LinkedIn from the user's request and open the composer with it filled in. Never posts.", {"platform": Param(S, "where", enum=["x", "linkedin"]), "request": Param(S, "what the post should say, in the user's words")}, w.write_post, lane="writing", permission="change"),
+			Tool("improve_post", "Make the last post draft better and open it again. Offer this after drafting.", {"how": Param(S, "what to change, if said", required=False)}, w.improve_post, lane="writing", permission="change"),
+			Tool("point_at", "Point Yuna's own cursor at a button, box or words on screen, to show the user where it is. Clicks nothing.", {"target": Param(S, "what to point at, by name")}, self.extras.point_at, permission="read"),
+			Tool("draw", "Draw on Yuna's board and explain step by step: shapes, diagrams, how something works, maths, pictures. Use whenever asked to draw or explain visually.", {"request": Param(S, "what to draw or explain, in the user's words")}, self.extras.draw, slow=True, lane="drawing"),
+			Tool("close_board", "Close the drawing board.", {}, self.extras.close_board, lane="drawing"),
+			Tool("camera_photo", "Open the Windows Camera app, count down 3 2 1 and take a photo.", {}, self.extras.camera_photo, slow=True, lane="camera", permission="destructive"),
+			Tool("open_chats", "Open the chats/inbox of Instagram, Facebook, LinkedIn, X or Gmail.", {"site": Param(S, "which site")}, self.extras.open_chats, lane="page"),
+			Tool("sign_out", "Sign the user out of a website, after a yes.", {"site": Param(S, "which site")}, self.extras.sign_out, slow=True, lane="page", permission="destructive"),
+			Tool("send_email_draft", "Press Send on the Gmail draft that is open, after showing it and getting a yes.", {}, w.send_email, slow=True, lane="writing", permission="destructive"),
 			Tool("open_draft_again", "Open the last email or post draft again (after signing in, say).", {}, w.open_draft_again, lane="writing", permission="change"),
 			Tool("ask_claude_code", "Open Claude Code in VS Code with a request filled in for the user to send (optionally in a named project folder). Never sends or accepts changes.", {"prompt": Param(S, "the request for Claude, in the user's words"), "project": Param(S, "project folder name, if the user named one", required=False)}, w.ask_claude_code, permission="change"),
 			Tool("move_file", "Move one of the last found files or folders (1 = first) to Desktop, Documents, Downloads, Pictures, Music or Videos, after the user confirms the exact path.", {"to_folder": Param(S, "destination", enum=["desktop", "documents", "downloads", "pictures", "music", "videos"]), "number": Param(N, "1-based position in the last results", required=False)}, f.move_file, permission="change", audit_values=("to_folder", "number")),
@@ -531,7 +556,7 @@ class Assistant:
 			Tool("timer_status", "Say how long is left on the running timers, or one of them.", {"which": Param(S, "its name, if said", required=False)}, self.timers.timer_status),
 			Tool("cancel_timer", "Cancel a running timer by name, or 'all'.", {"which": Param(S, "its name, or 'all'", required=False)}, self.timers.cancel_timer),
 			Tool("change_timer", "Add time to a running timer, or take some off.", {"duration": Param(S, "how much"), "which": Param(S, "its name, if said", required=False), "less": Param(B, "true to take time off", required=False)}, self.timers.change_timer),
-			Tool("send_message", "Send a WhatsApp or Discord message to someone. Shows the exact text and person and waits for a yes.", {"to": Param(S, "the person's or channel's name"), "text": Param(S, "exactly what to send"), "app": Param(S, "which app", required=False, enum=sorted(CHAT_APPS))}, self.messages.send_message, slow=True, lane="message", permission="change", audit_values=("app",)),
+			Tool("send_message", "Send a WhatsApp or Discord message to someone. Shows the exact text and person and waits for a yes.", {"to": Param(S, "the person's or channel's name"), "text": Param(S, "exactly what to send; empty if the user didn't say", required=False), "app": Param(S, "which app", required=False, enum=sorted(CHAT_APPS))}, self.messages.send_message, slow=True, lane="message", permission="change", audit_values=("app",)),
 			Tool("set_music_app", "Choose where songs play by default.", {"which": Param(S, "app", enum=["spotify", "youtube"])}, self.spotify.set_music_app, audit_values=("which",)),
 			Tool("write_code", "Write a program or script into a new file and open it. Never runs it.", {"request": Param(S, "what it should do, and the language if said")}, w.write_code, slow=True, lane="writing", permission="change"),
 			Tool("add_task", "Add a task to the user's to-do list.", {"task": Param(S, "the task, with any date, repeat or priority the user said"), "priority": Param(S, "priority", required=False, enum=["high", "normal", "low"]), "due": Param(S, "when it's due, if not in the task", required=False)}, o.add_task, permission="change"),

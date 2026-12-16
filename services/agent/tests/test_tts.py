@@ -15,7 +15,7 @@ spec.loader.exec_module(tts)
 def test_english_keeps_the_chosen_voice_and_an_unknown_voice_falls_back():
 	assert tts.plan("Playing Blinding Lights.", "af_nicole") == ("af_nicole", "en-us")
 	assert tts.plan("Of course.", "bf_emma") == ("bf_emma", "en-gb")
-	assert tts.plan("Of course.", "am_adam") == ("af_heart", "en-us")  # only the voices listed here, all women
+	assert tts.plan("Of course.", "am_adam") == ("af_bella", "en-us")  # only the voices listed here, all women
 
 
 def test_nepali_text_is_read_by_the_nepali_setup_whatever_voice_was_chosen():

@@ -153,15 +153,22 @@ function App() {
 
 	// Live mode: words quoted from a page or the screen are never handed to Gemini, so this PC's own voice says them.
 	// The live microphone sends silence meanwhile; speaking over it (or Stop) cancels the reading and reopens it.
+	// One voice at a time: what Gemini says while a private line is being read waits for it, then plays.
 	const privateLines = useRef(0);
+	const heldLive = useRef<{ data: string; rate: number }[]>([]);
+	const lastLive = useRef(0);
+	const geminiTalking = () => livePlayer.playing || Date.now() - lastLive.current < 4000;
 	function speakPrivately(text: string) {
 		if (!text) return;
 		livePlayer.flush();
 		privateLines.current += 1;
 		audio.sealed = true;
-		speaker.read(text, () => {
+		speaker.read(text, (completed) => {
 			privateLines.current -= 1;
 			audio.sealed = privateLines.current > 0;
+			if (privateLines.current > 0) return;
+			const held = heldLive.current.splice(0);
+			if (completed) for (const chunk of held) livePlayer.play(chunk.data, chunk.rate);
 		});
 	}
 
@@ -397,7 +404,7 @@ function App() {
 						const current = taskRef.current;
 						if (event.execution_generation != null && current && event.execution_generation < current.execution_generation) break;
 						const s = settingsRef.current;
-						if (s?.speech === 'voice' && !liveMode()) speaker.say(payload.text, event.execution_generation);
+						if (s?.speech === 'voice' && !liveMode() && !geminiTalking()) speaker.say(payload.text, event.execution_generation);
 						else if (s?.speech === 'voice' && payload.private) speakPrivately(String(payload.text ?? ''));
 						if (s?.speech === 'screen-reader') announce(payload.text, payload.kind === 'error');
 						setCaption(payload.text);
@@ -473,10 +480,20 @@ function App() {
 					case 'live_audio':
 						if (audio.route === 'ptt') break; // the user is holding to talk: Yuna doesn't talk over them
 						if (settingsRef.current?.speechMuted) break; // "be quiet" covers Gemini Live's voice too
+						lastLive.current = Date.now();
+						if (privateLines.current > 0) {
+							heldLive.current.push({ data: payload.pcm16_b64, rate: payload.rate });
+							break;
+						}
+						if (reading.current && !reading.current.paused) pauseReading();
+						else if (speaker.speaking) speaker.cancel(); // Gemini has started: the local voice gives way
 						livePlayer.play(payload.pcm16_b64, payload.rate);
 						break;
 					case 'live_state':
-						if (payload.state === 'interrupted') livePlayer.flush();
+						if (payload.state === 'interrupted') {
+							livePlayer.flush();
+							heldLive.current = [];
+						}
 						if (payload.state === 'turn_complete') setInteraction(audio.route === 'live' ? 'listening' : 'idle');
 						break;
 				}
@@ -563,7 +580,7 @@ function App() {
 		speaker.rate = next.speechRate;
 		speaker.voiceName = next.voiceName;
 		speaker.engine = next.localVoice ?? 'natural';
-		speaker.naturalVoice = next.naturalVoice || 'af_heart';
+		speaker.naturalVoice = next.naturalVoice || 'af_bella';
 		speaker.sinkId = next.speakerDeviceId;
 		speaker.volume = next.volume;
 		if (next.speakerDeviceId !== previous?.speakerDeviceId) {

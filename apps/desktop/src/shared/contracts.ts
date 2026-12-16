@@ -185,7 +185,7 @@ export const defaultSettings: Settings = {
 	speech: 'voice',
 	voiceName: '',
 	localVoice: 'natural',
-	naturalVoice: 'af_heart',
+	naturalVoice: 'af_bella',
 	speechRate: 1.05,
 	sounds: true,
 	volume: 0.6,

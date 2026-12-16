@@ -450,7 +450,7 @@ async def local_voice_speak(request: Request):
 	if not text.strip():
 		raise HTTPException(400, "nothing to say")
 	try:
-		reply = await stt_client.post("/tts/speak", json={"text": text, "voice": voice[:40] or "af_heart", "speed": max(0.7, min(1.4, speed))}, timeout=60)
+		reply = await stt_client.post("/tts/speak", json={"text": text, "voice": voice[:40] or "af_bella", "speed": max(0.7, min(1.4, speed))}, timeout=60)
 	except httpx.HTTPError as error:
 		raise HTTPException(503, "The local voice isn't running.") from error
 	if reply.status_code != 200:

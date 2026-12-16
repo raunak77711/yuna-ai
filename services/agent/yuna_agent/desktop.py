@@ -66,6 +66,9 @@ COMMANDS = {
 	"magnifier",  # Windows' own Magnifier: on/off, level, view, inverted colours
 	"code.save",  # a new source file in Documents\\Yuna Code; never overwrites, never runs
 	"widget",  # show or hide the today widget
+	"cursor",  # Yuna's own pointer on screen: shows where, never moves the owner's mouse or clicks
+	"board",  # her drawing board window; drawings are shown as pictures
+	"permission.grant",  # switch one permission on, only after the owner answered yes to being asked
 	"settings.get",  # Yuna's own settings, owned by the desktop app
 	"settings.set",  # change one; answers with the value it really has now
 	"browsers.info",  # the owner's default browser and the installed ones
@@ -75,6 +78,10 @@ COMMANDS = {
 	"accounts.forget",
 	"accounts.fill",  # Windows writes the saved password into the page itself
 }
+
+
+# How the shell's refusals start (desktop.ts permissionRefusal) and the switch each one is about.
+REFUSALS = {"Camera access is off": "allowCamera", "Screen access is off": "allowScreen", "File access is off": "allowFiles", "Windows actions are off": "allowDesktop"}
 
 
 class DesktopUnavailable(RuntimeError):
@@ -90,6 +97,7 @@ class DesktopBridge:
 		self.bus = bus
 		self._pending: dict[str, asyncio.Future] = {}
 		self.version = ""
+		self.permit = None  # asks the owner "may I do this from now on?"; True only on their yes
 		self.ready_at = 0.0
 		self.commands: set[str] | None = None  # what the connected shell can do; None = an older shell that didn't say
 		# Desktop awareness, kept current by events from Windows: open windows front to back, and the order they were used.
@@ -145,6 +153,18 @@ class DesktopBridge:
 		self._pending.clear()
 
 	async def call(self, cmd: str, timeout: float = 12.0, **args) -> dict:
+		"""One Windows operation. If a switch in Settings → Permissions is off, the owner is asked for it once; on their
+		yes it is switched on and the operation tried again."""
+		try:
+			return await self._call(cmd, timeout, **args)
+		except DesktopError as error:
+			key = next((key for start, key in REFUSALS.items() if str(error).startswith(start)), None)
+			if key is None or self.permit is None or not await self.permit(key):
+				raise
+			await self._call("permission.grant", key=key)
+			return await self._call(cmd, timeout, **args)
+
+	async def _call(self, cmd: str, timeout: float = 12.0, **args) -> dict:
 		if cmd not in COMMANDS:
 			raise DesktopError(f"not allowed: {cmd}")
 		if not self.available:

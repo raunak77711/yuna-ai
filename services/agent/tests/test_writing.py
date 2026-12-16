@@ -138,7 +138,7 @@ async def test_post_for_x_opens_the_prefilled_composer(tmp_path):
 	result = await assistant.run_tool("write_post", {"platform": "x", "request": "post about the monsoon"})
 	url = urlparse(assistant.writing.pages.opened[0])
 	assert (url.netloc, url.path) == ("x.com", "/intent/post") and parse_qs(url.query)["text"] == ["Kathmandu's monsoon is finally here."]
-	assert result["ok"] and "post it yourself" in result["say"].lower()
+	assert result["ok"] and "say post it" in result["say"].lower()
 	assert not {cmd for cmd, _ in shell.requests} & NEVER
 
 

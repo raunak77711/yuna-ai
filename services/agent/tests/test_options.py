@@ -6,6 +6,9 @@ import asyncio
 
 import pytest
 
+from yuna_agent.desktop import DesktopBridge, DesktopError
+from yuna_agent.events import EventBus
+
 from test_windows import control, rig, said, until  # noqa: F401 - rig is a fixture
 from yuna_agent.assistant import route_locally
 from yuna_agent.contracts import FieldKind, ObservedField, TaskStatus
@@ -95,19 +98,44 @@ async def test_a_setting_is_reported_as_the_app_really_has_it(rig):  # noqa: F81
 	assert (await assistant.options.change_setting("speechRate", "up"))["say"] == "Faster now."
 
 
-async def test_voice_cannot_widen_permissions(rig):  # noqa: F811
+async def test_a_permission_goes_on_only_after_a_yes(rig):  # noqa: F811
 	_, assistant, desktop, _ = rig
 	asked = []
 	async def no(kind, *a, **k):
 		asked.append(kind)
 		return False
+	sent = []
 	async def call(cmd, timeout=12, **args):
-		return {"value": args["value"]}
+		sent.append(cmd)
+		return {"settings": {"allowCamera": False}} if cmd == "settings.get" else {"value": args.get("value")}
 	assistant.confirmations.ask, desktop.call = no, call
-	assert not (await assistant.options.change_setting("allowCamera", "on"))["ok"] and asked == []
+	assert not (await assistant.options.change_setting("allowCamera", "on"))["ok"] and asked == ["permission"] and "permission.grant" not in sent
 	assert (await assistant.options.change_setting("allowCamera", "off"))["ok"]
-	assert not (await assistant.options.change_setting("ambientWake", "on"))["ok"] and asked == ["setting"]
+	assert not (await assistant.options.change_setting("ambientWake", "on"))["ok"] and asked == ["permission", "setting"]
 	assert not (await assistant.options.permission_profile("hands-free"))["ok"] and assistant.options.profile() == "standard"
+
+
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_refused_action_asks_and_is_tried_again_on_a_yes(answer):
+	bridge, sent = DesktopBridge(EventBus()), []
+
+	async def shell(cmd, timeout=12, **args):
+		sent.append(cmd)
+		if cmd == "files.find" and "permission.grant" not in sent:
+			raise DesktopError("File access is off in Settings → Permissions.")
+		return {"done": cmd}
+
+	async def permit(key):
+		assert key == "allowFiles"
+		return answer
+
+	bridge._call, bridge.permit = shell, permit
+	if answer:
+		assert await bridge.call("files.find") == {"done": "files.find"} and sent == ["files.find", "permission.grant", "files.find"]
+	else:
+		with pytest.raises(DesktopError):
+			await bridge.call("files.find")
+		assert sent == ["files.find"]
 
 
 def test_no_mode_ever_answers_for_sending_buying_uploading_or_settings():

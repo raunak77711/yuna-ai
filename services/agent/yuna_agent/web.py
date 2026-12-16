@@ -669,6 +669,17 @@ class WebSkill:
 		platform = {"twitter": "x"}.get(platform.strip().lower(), platform.strip().lower())
 		writing = self.a.writing
 		text = text.strip().strip('"“”') or getattr(writing, "last_text", "")
+		windows = getattr(self.a, "windows", None)
+		if windows is not None and windows.uses_own_browser() and platform in ("linkedin", "x", ""):
+			# The draft goes where they are already signed in, and is published there.
+			platform = platform or getattr(writing, "last_platform", "linkedin")
+			if not text:
+				return {"ok": False, "say": "What should the post say?"}
+			if text != writing.last_text or writing.last_draft is None:
+				opened = await writing._open_post(platform, text)
+				if not opened["ok"]:
+					return opened
+			return await writing.publish_on_screen("X" if platform == "x" else "LinkedIn")
 		if not text:
 			return {"ok": False, "say": "What should the post say?"}
 		if platform:

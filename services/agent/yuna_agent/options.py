@@ -13,9 +13,9 @@ ON = re.compile(r"^(?:on|yes|enable|enabled|start|true)$")
 SWITCHES = {
 	"captions": "Captions", "sounds": "Sounds", "highContrast": "High contrast", "ambientWake": "The wake word", "verbatimDictation": "Exact dictation",
 	"launchAtLogin": "Starting with Windows", "startMinimized": "Starting quietly in the tray", "hideFromCapture": "Hiding Yuna from screenshots",
-	"allowFiles": "File access", "allowScreen": "Screen access", "allowCamera": "Camera access", "reducedMotion": "Less motion",
+	"allowFiles": "File access", "allowScreen": "Screen access", "allowCamera": "Camera access", "allowDesktop": "Windows actions", "reducedMotion": "Less motion",
 }
-PERMISSIONS = {"allowFiles", "allowScreen", "allowCamera"}  # by voice these only go off; the app's own window switches them on
+PERMISSIONS = {"allowFiles", "allowScreen", "allowCamera", "allowDesktop"}  # switched on only after a yes to being asked
 LESS_PRIVATE = {("ambientWake", True): "Listen for Hey Yuna all the time?", ("hideFromCapture", False): "Let Yuna's windows show in screenshots and recordings?"}
 CHOICES = {
 	"theme": ("The theme", ["dark", "light", "system"]), "capsuleSize": ("Yuna's size", ["compact", "regular", "large"]), "edge": ("Yuna's place", ["top", "bottom", "left", "right"]),
@@ -59,8 +59,12 @@ class OptionSkill:
 			on = bool(ON.match(value))
 			name = SWITCHES[key]
 			if key in PERMISSIONS and on:
-				await self.a.desktop.call("settings.set", key=key, value=True)  # refused there; it opens the right page instead
-				return {"ok": False, "say": f"{name} is switched on in Yuna's own window, so nothing else can do it. I've opened Permissions there."}
+				if (await self.a.desktop.call("settings.get")).get("settings", {}).get(key) is True:
+					return {"ok": True, "say": f"{name} is already on."}
+				if not await self.a.permit(key):
+					return {"ok": False, "say": "Okay, I left it off.", "refused": True}
+				await self.a.desktop.call("permission.grant", key=key)
+				return {"ok": True, "say": f"{name} is on now."}
 			if (question := LESS_PRIVATE.get((key, on))) and not await self._yes(question, name):
 				return {"ok": False, "say": "Okay, I left it as it was.", "refused": True}
 			now = await self._set(key, ("on" if on else "system") if key == "reducedMotion" else on)

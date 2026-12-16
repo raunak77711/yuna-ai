@@ -8,7 +8,7 @@ import re
 
 from .semantics import ORDINAL, ordinal
 from .web import site_url
-from . import magnify, messages, music, options, organizer, timers, writing, zoom
+from . import magnify, messages, music, options, organizer, timers, writing, extras, zoom
 
 NOUN = r"(?: (?:one|video|result|post|article|link|story|item|short|भिडियो|भिडिओ))?"
 NE_ORDINAL = r"(?P<n>पहिलो|दोस्रो|तेस्रो|चौथो|पाँचौं|पाँचौ|अन्तिम|pahilo|dosro|doshro|tesro|chautho|panchau)"
@@ -71,6 +71,7 @@ PATTERNS: list[tuple[re.Pattern, object]] = [
 	*organizer.ROUTES,
 	*magnify.ROUTES,
 	*zoom.ROUTES,
+	*extras.ROUTES,
 	*writing.CODE_ROUTES,
 	*WIDGET_ROUTES,
 	# the user's own words, typed where the cursor is ("Type: close the window." types it)
@@ -117,6 +118,9 @@ PATTERNS: list[tuple[re.Pattern, object]] = [
 	# signing in
 	(re.compile(r"^(?:help me )?(?:sign|log) ?(?:me )?in(?: (?:to|on) (?P<s>[\w .-]+))?$|^(?:मलाई )?(?:sign|log) ?in (?:गर|गरिदेऊ|gara)$"), lambda m: ("sign_in", {"site": m.group("s") or ""})),
 	# publishing (always shown and approved first)
+	(re.compile(r"^(?:improve|enhance|polish)(?: the| my| this)? (?:post|draft)$|^make (?:the|my) (?:post|draft) better$"), lambda m: ("improve_post", {})),
+	(re.compile(r"^send (?:the|my|that|this) (?:e-?mail|mail)(?: draft)?(?: now)?$"), lambda m: ("send_email_draft", {})),
+	(re.compile(r"^(?:post|tweet) (?P<text>(?!it\b|this\b|that\b|the\b).{1,200}?) (?:on|to) (?P<p>x|twitter|linkedin)$"), lambda m: ("publish_post", {"platform": "linkedin" if m.group("p") == "linkedin" else "x", "text": m.group("text")})),
 	(re.compile(rf"^(?:post|publish|share)(?: this| a post| an update)? (?:on|to) {PLATFORM}(?: saying| that says|:|,)? (?P<text>.+)$"), lambda m: ("publish_post", {"platform": _platform(m.group("p")), "text": m.group("text")})),
 	(re.compile(rf"^(?:post|publish) (?:it|the post|that|this post|the draft)(?: (?:on|to) {PLATFORM})?$"), lambda m: ("publish_post", {"platform": _platform(m.group("p"))})),
 	(re.compile(r"^(?:post|publish) this(?: here)?: ?(?P<text>.+)$"), lambda m: ("publish_post", {"text": m.group("text")})),
