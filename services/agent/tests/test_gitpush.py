@@ -28,6 +28,7 @@ def stand_in(monkeypatch, scratch):
 	"""Look for projects in the scratch folder, and let a bare repository in it stand in for GitHub."""
 	monkeypatch.setattr(gitpush, "_roots", lambda: [scratch])
 	monkeypatch.setattr(gitpush, "may_push_to", lambda url: url.startswith(str(scratch)) or REAL_ADDRESSES(url))
+	monkeypatch.setattr(gitpush, "TRANSPORTS", ())
 
 
 @pytest.mark.parametrize("url, allowed", [("https://github.com/a/b.git", True), ("git@github.com:a/b.git", True), ("ssh://git@github.com/a/b", True), ("\\\\server\\share\\x.git", False), ("//server/share/x.git", False), ("../other", False), ("C:/temp/x.git", False), ("--upload-pack=x", False), ("ext::sh", False)])
@@ -83,7 +84,7 @@ def test_a_name_heard_a_little_differently(said, names, meant):
 
 
 @needs_git
-@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places", "a hook", "a utf-16 token", "a merge", "an unknown setting", "an option for an address"])
+@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places", "a hook", "a utf-16 token", "a merge", "an unknown setting", "an option for an address", "a remote named like an address"])
 async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	work = tmp_path / "work"
 	run = lambda *args: subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, text=True).stdout
@@ -128,6 +129,10 @@ async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	elif trouble == "an option for an address":
 		(work / "a.txt").write_text("a")
 		run("config", "remote.origin.url", "--upload-pack=echo")
+	elif trouble == "a remote named like an address":
+		(work / "a.txt").write_text("a")
+		run("config", "remote.origin.url", "git@example.com:a/b.git")
+		run("config", "remote.git@example.com:a/b.git.url", str(tmp_path / "remote.git"))
 	else:
 		(work / "a.txt").write_text("a")
 		run("remote", "set-url", "--add", "--push", "origin", "https://example.com/a.git")
@@ -192,3 +197,10 @@ async def test_a_repository_inside_is_never_looked_into(tmp_path, monkeypatch):
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
 	assert result["ok"] and not marker.exists()
 	assert confirm.asked[0][2]["Files"] == "note.txt" and "inner" in confirm.asked[0][2]["Left as they are"]
+
+
+@needs_git
+async def test_git_itself_will_not_go_to_a_folder(tmp_path):
+	subprocess.run(["git", "init", "--bare", "remote.git"], cwd=tmp_path, check=True, capture_output=True)
+	with pytest.raises(gitpush.GitError):
+		await gitpush.git_bytes(tmp_path, "ls-remote", "--", str(tmp_path / "remote.git"), hooks=str(tmp_path / "none"))

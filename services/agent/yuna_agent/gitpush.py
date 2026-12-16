@@ -29,11 +29,13 @@ TOKEN = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\b
 # program, or send the push or the password somewhere else, so it is left to the owner.
 PLAIN_SETTING = re.compile(
 	r"^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase|precomposeunicode|autocrlf|eol|safecrlf|longpaths|protecthfs|protectntfs)"
-	r"|user\..+|branch\..+|remote\..+\.(url|pushurl|fetch|gh-resolved|tagopt|prune)|push\.default|pull\.(rebase|ff)|init\.defaultbranch|gui\..+|merge\.conflictstyle)$",
+	r"|user\..+|branch\..+|remote\.[\w-][\w.-]*\.(url|pushurl|fetch|gh-resolved|tagopt|prune)|push\.default|pull\.(rebase|ff)|init\.defaultbranch|gui\..+|merge\.conflictstyle)$",
 	re.I,
 )
 # Where a push may go: the usual web and SSH addresses (never one that git could read as an option or a helper program).
 ADDRESS = re.compile(r"^(https://[^-\s]\S*|ssh://[^-\s]\S*|[\w.-]+@[\w.-]+:(?!:)[^-\s]\S*)$")
+# Git itself may only connect over the web or SSH: not to a folder, a network share or a helper program.
+TRANSPORTS = ("-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always")
 CHECK_LIMIT = 200_000_000  # bytes of new content; more than this can't be checked here, so it isn't pushed
 CREDENTIALS = re.compile(r"(?<=://)[^/@]+@")
 FILLER = {"the", "my", "a", "folder", "project", "repo", "repository", "code", "on", "in", "desktop", "documents", "of"}
@@ -83,7 +85,7 @@ async def git_bytes(folder: Path, *args: str, hooks: str, index: str = "", stdin
 		env["GIT_INDEX_FILE"] = index
 	process = await asyncio.create_subprocess_exec(
 		# `hooks` is an empty folder: no hook of any kind runs.
-		exe, "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-c", "protocol.ext.allow=never", "-C", str(folder), *args,
+		exe, "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", *TRANSPORTS, "-c", "protocol.ext.allow=never", "-C", str(folder), *args,
 		stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
 	)
 	try:
