@@ -312,3 +312,22 @@ Same laptop (i5-1135G7, 19.8 GB, GeForce MX450 2 GB), Windows 11, native runtime
 - Gemini Live in this session; browser automation and cross-application plans through the running app (their unit and live-browser suites passed earlier and were not rerun live today).
 - Spotify with a Premium account, an ad actually playing, a signed-out client, or an unavailable track: handled in code and unit tests only.
 
+
+## Final checks on this build (2026-12-16, end of session)
+
+Same laptop and native runtime as above. Everything here was run, not assumed.
+
+| Check | Result |
+|---|---|
+| Agent tests (`services/agent/tests`, without the live-browser file) | **1142 passed**, 0 failed (the session started at 597) |
+| Desktop tests (`npm test`) | **110 passed**, 0 failed; `tsc --noEmit` clean |
+| Live Spotify playback (`tests/e2e/desktop/spotify.py "Blinding Lights by The Weeknd"`) after the link-opening fix | PASS in **6.2 s** (14.1 s before): Windows' media session reported the song and artist |
+| `npm audit --omit=dev` | 0 vulnerabilities |
+| `npm audit` (including dev) | 12 (11 moderate, 1 high), all in electron-builder's build tooling; none is in the shipped app; not force-fixed |
+| `pip-audit` on `services/native.lock` | No known vulnerabilities found |
+| Session diff scanned for keys, tokens, private keys, `.env`, audio, model weights, binaries | none |
+| Installer (`npm run package`, exit 0) | `Yuna-Setup-0.1.0.exe`, about 181 MB, NSIS, per-user, **unsigned**. Opened `resources/`: `app.asar`, `stack/`, `winhost/` (reports 2.2.0); the speech service includes `hardware.py` and `tts.py`; no `.env`, model weights, recordings or keys |
+
+**What the new tests prove, and how:** each guard added or tested this session was checked by breaking it on purpose (removing the check) and watching a test fail, then restoring it. They run without Windows, a network or a model, over scripted desktops, browsers and transports.
+
+**Not verified (unchanged, and not claimed):** anything that needs a person at the microphone (wake phrase, barge-in, echo through real speakers, Nepali-English dictation, whether the offline voice sounds warm); Gemini Live; browser automation and cross-application plans through the running app in this stretch; Spotify with Premium, an ad, or a signed-out client; the reduced-motion CSS change in a running window; the installer installed and launched on a clean machine.

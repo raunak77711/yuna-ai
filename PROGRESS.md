@@ -168,8 +168,28 @@ Done (tests in `services/agent/tests/`, `apps/desktop/src/**/*.test.ts`; live ch
 Not done / not verified (do not mark complete):
 - [ ] No human has listened to the offline voice; Nepali offline speech is Hindi-leaning and weak. A Nepali Piper voice behind an Apache runtime (sherpa-onnx) is the next candidate.
 - [ ] Real microphone: wake word, barge-in, echo cancellation with speakers, Nepali-English dictation, Gemini Live conversation. Needs a person.
-- [ ] Hardware-aware Whisper model choice is not implemented; the model is still `WHISPER_MODEL` (default `small`). Benchmarks on synthetic speech are in docs/voice-models.md; no real-speaker Nepali evaluation set exists.
+- [x] Hardware-aware Whisper choice exists (`WHISPER_MODEL=auto`, `services/stt/hardware.py`): `small` on this laptop, the Nepali large model only with a 6 GB+ GPU (that path has not been run). Benchmarks on synthetic speech are in docs/voice-models.md; no real-speaker Nepali evaluation set exists.
 - [ ] Cross-application plans (document → summary → email draft) rely on the existing planner and tools; no new orchestration was written and none was run live this session.
 - [ ] Screenshot-based recovery was exercised on a custom-painted window and on Spotify, not on browsers or other apps.
 - [ ] Installer: see the last entry below.
 
+
+## 2026-12-16 (later): hardening, offline coverage, the final build
+
+`git log --oneline 21e16ca^..` lists everything. Since the entry above:
+
+- [x] **Offline commands** (no model, no internet; `docs/offline-commands.md`, guarded by `tests/test_docs_commands.py`): files by voice ("find my resume", "open my resume" looks for the file when no app has that name), the volume in every phrasing ("volume 50", "max volume", "turn the sound off", "volume up by 10", "too loud"), switching windows by name ("switch to Chrome", "alt tab"), the time and date from this computer's clock in the owner's time zone, "put on / listen to <song>".
+- [x] **Immediate stop and pause** understand how people interrupt: "please stop", "okay, stop", "that's enough", "ruka", "please wait", "okay, continue" (`intents.py`; before, only a bare word at the start counted, so the rest went to a model).
+- [x] **Safety fixes found by testing**: rewriting a selection longer than she could read no longer deletes the rest of it; Spotify's uninstaller and other repair/reset apps are never opened by a spoken name; a model name can't use `..` to reach another agent route; the offline weather, currency and Wikipedia calls say "I can't reach it" instead of "something went wrong", and words from a person or a web page can't change the request path; `open.uri` accepts only the VS Code links Yuna builds; the speak endpoint answers a malformed body with 400; Settings values from the file or IPC are checked.
+- [x] **Packaging**: `hardware.py` (and `tts.py`) are staged with the speech service; `tests/test_packaging.py` fails if any local import of the service isn't shipped. Found by opening the built installer.
+- [x] **Accessibility and UI**: the voice preview can be stopped and ends when Settings is left; reduced motion also stops the capsule sliding, unfolding and blurring in (CSS only, **not looked at in a running window**); the waveform follows her offline voice; the Settings page no longer polls the speech service every 4 s.
+- [x] **Tests added** for the places that decide whether she acts: approval binding, posting/sending/buying as one checked click, who may open the WebSocket, wake word and push-to-talk, sign-in waiting, saved sign-ins, closing windows, YouTube "playing", finding and switching, browser choice, the agent route allowlist, local-model examples, the magnifier, keep-scrolling.
+
+Final checks on this commit (details in docs/validation.md): agent 1142 passed, desktop 110 passed, `tsc --noEmit` clean, `npm audit --omit=dev` 0 vulnerabilities, no secrets or binaries in the session's diff.
+
+Still not done (do not mark complete):
+- [ ] A person has not listened to the offline voice, spoken to the wake word, barged in, or tried Nepali-English dictation on this build.
+- [ ] Gemini Live, browser automation and cross-application plans were not run live in this stretch.
+- [ ] Spotify with Premium, an ad, a signed-out client or an unavailable song: unit tests only.
+- [ ] The installer is unsigned (Windows SmartScreen will warn) and was built, not installed and launched on a clean machine.
+- [ ] `npm audit` (dev) reports 12 build-time issues (electron-builder's tooling); none ship in the app.
