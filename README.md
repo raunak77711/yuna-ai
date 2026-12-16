@@ -23,7 +23,7 @@ does it on your computer and shows you every step.
   <img alt="Docker" src="https://img.shields.io/badge/Docker_Compose-0b0b0b?style=flat-square&logo=docker&logoColor=2496ED" />
 </p>
 
-**[Web demo](https://raunak77711.github.io/yuna-ai/)** · **[What’s new](#whats-new)** · **[Commands](#commands)** · **[.env](#settings-file-env)** · **[How it works](#from-words-to-actions)** · **[Run it](#run-it)** · **[Architecture](#architecture)** · **[Safety](#safety)**
+**[Web demo](https://raunak77711.github.io/yuna-ai/)** · **[What’s new](#whats-new)** · **[Commands](#commands)** · **[.env](#settings-file-env)** · **[How it works](#from-words-to-actions)** · **[Run it](#run-it)** · **[Architecture](#architecture)** · **[Safety](#safety)** · **[Known limits](#known-limits)**
 
 <br/>
 
@@ -322,7 +322,7 @@ Try *"Fill this form using my profile"* on http://localhost:8088/college/apply. 
 
 <br/>
 
-`npm start` opens Yuna's home: one page that introduces her, shows what she can do, and is also the control centre. Its sections are the hero (with a **Talk to Yuna** button that summons the real assistant), *From words to actions* (a scroll-driven **Preview**, clearly labelled as an illustration, and a **Live** mode that sends a real command to the agent), capabilities, the shortcut keyboard with separate Stop, Mute, Hide and Quit, the conversation and privacy sections, and **Activity** (*Yuna, right now*: the same live state, voice levels and pending questions as the floating capsule).
+`npm start` opens Yuna's home: one page that introduces her, shows what she can do, and is also the control centre. Its sections are the hero (with a **Talk to Yuna** button that summons the real assistant), *From words to actions* (a scroll-driven **Preview**, clearly labelled as an illustration, and a **Live** mode that sends a real command to the agent), capabilities, *What’s new* (the cursor, zoom, drawing board, 3D models and the rest, with what to say for each), the shortcut keyboard with separate Stop, Mute, Hide and Quit, the conversation and privacy sections, and **Activity** (*Yuna, right now*: the same live state, voice levels and pending questions as the floating capsule).
 
 - Closing the home window doesn't quit Yuna; she stays in the tray and Ctrl+Space keeps working. The tray's **Open Yuna**, **Settings…** and **Activity…** reopen it.
 - Start without the home window: turn on *Start minimized* in Settings → General, or launch with `--hidden` (what *Launch on startup* uses). `--settings=memory` (or any tab) opens straight to that tab.
@@ -379,6 +379,22 @@ The end-to-end runs drive the real agent, the real managed Chrome and the demo s
 | 🪟 **Typed Windows actions** | Windows actions go through a typed allowlist twice (agent and shell, with per-command argument schemas). There is no "run a command" tool. Yuna never presses Enter after typing, never types into password fields, refuses to type over a large selection, and keeps her own pastes out of clipboard history (your clipboard is restored afterwards). |
 | 🙋 **Permissions** | If a switch in Settings → Permissions is off, she asks before anything else happens. Only your own yes turns it on. |
 | 🧠 **Opt-in memory** | Yuna remembers only what you ask her to (*"remember my favourite song…"*), encrypted, listed and deletable in Settings → Memory. |
+
+<br/>
+
+## Known limits
+
+Said plainly, so nothing here surprises you. The running list is in [PROGRESS.md](PROGRESS.md).
+
+| | |
+|---|---|
+| 🎙️ **Real voices** | The wake word, barge-in, echo cancellation with speakers and Nepali-English dictation have been tested with synthesized speech, not yet by a person at a microphone. |
+| 🇳🇵 **Nepali by voice** | With `WHISPER_MODEL=auto`, local speech recognition picks a model to suit your hardware; the large Nepali model needs a 6 GB+ GPU and that path hasn’t been run yet. Typed Nepali and mixed commands work everywhere. The offline Nepali voice is weak and Hindi-leaning. |
+| ☁️ **Gemini Live** | Verified against the real API with synthesized speech, but not with the newest tools or a real microphone. |
+| 🌐 **Real websites** | Browser control was built and tested on local test pages; YouTube, Shorts, TikTok and LinkedIn change often and may need fixes. |
+| 🎨 **Drawings and vision** | Anything beyond simple shapes, and “what does this picture show”, depends on your model. No vision model is downloaded for you. |
+| 📦 **Installer** | Unsigned, so Windows SmartScreen warns on first run. Installed and run on the development PC, not yet on a clean machine. |
+| 🚫 **Not built** | Changing the wake phrase, usage statistics and AI providers other than Gemini and Ollama. |
 
 <br/>
 
