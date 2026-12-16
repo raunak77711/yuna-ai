@@ -1029,6 +1029,8 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^(?:यो|त्यो|yo|tyo)(?: window| app)? ?(?:बन्द गर|बन्द गरिदेऊ|banda gara|banda gardeu)$"), lambda m: ("close_window", {"target": "this"})),
 	(re.compile(r"^(?P<w>[\w .+'-]{2,30}) (?:बन्द गर|बन्द गरिदेऊ|banda gara|banda gardeu)$"), lambda m: ("close_window", {"target": m.group("w")})),
 	(re.compile(r"\b(switch|go) (back )?to (the )?(previous|last) (app|application|window|one)\b|अघिल्लो (app|window|एप)"), lambda m: ("switch_window", {"target": "previous"})),
+	(re.compile(r"^(?:alt[ -]?tab|switch (?:windows|apps?|applications?)|(?:go to |switch to )?(?:the )?next (?:window|app|application))$"), lambda m: ("switch_window", {"target": "previous"})),
+	(re.compile(r"^(?:switch to|jump to|bring up|bring|focus|show me)(?: the)? (?P<t>[\w .+'-]{2,30}?)(?: window| app| application)?(?: to the front| forward)?$"), lambda m: _window_route(m.group("t"))),
 	(re.compile(r"^(take|grab) a screenshot\b|^screenshot\b|screenshot (लेऊ|लिनु|खिच)"), lambda m: ("take_screenshot", {})),
 	(re.compile(r"^(hide|dismiss)( yourself| yuna)?$|^go away$|^(yuna )?(लुक|लुकाऊ)"), lambda m: ("hide_yuna", {})),
 	(re.compile(r"^open (my |the )?(?P<f>downloads?|documents|desktop|pictures|photos|videos|music folder|home folder)( folder)?$|(?P<f2>downloads?|डाउनलोड) (folder )?(खोल|kholdeu|khola)"), lambda m: ("open_folder", {"folder": KNOWN_FOLDERS.get((m.group("f") or m.group("f2") or "downloads").lower(), "downloads")})),
@@ -1038,6 +1040,14 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"\bweather\b.*\b(in|at|for) (?P<p>[\w .'-]+?)(\?|$| today| now)|(?P<p2>[\wऀ-ॿ]+)\s*(को|ko) (weather|मौसम)"), lambda m: ("get_weather", {"place": (m.group("p") or m.group("p2") or "Kathmandu").strip()})),
 	(re.compile(r"^(what'?s|how'?s|what is) the weather( like)?( today| now)?\??$|^(आज(को)? )?(weather|मौसम) (कस्तो|kasto)"), lambda m: ("get_weather", {"place": "Kathmandu"})),
 ]
+
+
+# "switch to dark mode" is a setting, not a window; Yuna would only say there is no such window.
+NOT_WINDOWS = re.compile(r"\b(mode|theme|account|user|profile|language|channel|playlist|tab|tabs|page|slide|line|next|previous|last|back|full ?screen|me|it|this|that|them)\b|^\d+$")
+
+
+def _window_route(target: str) -> tuple[str, dict] | None:
+	return None if NOT_WINDOWS.search(target) else ("switch_window", {"target": target})
 
 
 def _file_route(phrase: str) -> tuple[str, dict] | None:
