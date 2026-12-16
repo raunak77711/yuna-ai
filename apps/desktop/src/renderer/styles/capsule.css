@@ -213,3 +213,11 @@
 	:root:not([data-motion='full']) :is(.twinkle, .orb, .glassorb) { animation: soft-pulse 1.6s ease-in-out infinite; }
 }
 @keyframes soft-pulse { 50% { opacity: 0.55; } }
+/* ...and the same for arriving: the capsule, its card and the caption fade in; they do not slide, scale, unfold or blur */
+@keyframes fade-in { from { opacity: 0; } }
+:root[data-motion='reduced'] :is(.capsule, .card, .stage[data-edge='top'] .card, .vs-words) { animation: fade-in 120ms linear both !important; }
+:root[data-motion='reduced'] .card > * { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+	:root:not([data-motion='full']) :is(.capsule, .card, .stage[data-edge='top'] .card, .vs-words) { animation: fade-in 120ms linear both; }
+	:root:not([data-motion='full']) .card > * { animation: none; }
+}
