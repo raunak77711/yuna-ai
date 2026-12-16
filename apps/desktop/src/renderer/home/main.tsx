@@ -14,6 +14,7 @@ import { Demo } from './sections/Demo';
 import { Hero } from './sections/Hero';
 import { LiveControl } from './sections/LiveControl';
 import { Privacy } from './sections/Privacy';
+import { WhatsNew } from './sections/WhatsNew';
 import { ShortcutSection } from './sections/Shortcut';
 import { StartupStrip } from './StartupStrip';
 import { TAB_ALIASES, TABS, type TabId } from './settings/index';
@@ -24,7 +25,7 @@ import { Mark, scrollToId } from './ui';
 const loadSettings = () => import('./settings/Settings');
 const SettingsSheet = lazy(loadSettings);
 
-const PAGE_SECTIONS = new Set(['overview', 'capabilities', 'activity', 'demo', 'shortcut', 'voice-section', 'privacy']);
+const PAGE_SECTIONS = new Set(['overview', 'capabilities', 'new', 'activity', 'demo', 'shortcut', 'voice-section', 'privacy']);
 
 function toTab(value: string): TabId | null {
 	if (TABS.some((t) => t.id === value)) return value as TabId;
@@ -84,6 +85,7 @@ function Home() {
 					<Hero theme={theme} />
 					<Demo theme={theme} />
 					<Capabilities />
+					<WhatsNew />
 					<ShortcutSection onSettings={openSettings} />
 					<Conversation />
 					<Privacy onSettings={openSettings} />

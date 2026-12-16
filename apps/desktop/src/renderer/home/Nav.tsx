@@ -8,6 +8,7 @@ import { Mark, scrollToId, spring } from './ui';
 const LINKS = [
 	['overview', 'Overview'],
 	['capabilities', 'Capabilities'],
+	['new', 'What’s new'],
 	['activity', 'Activity'],
 ] as const;
 
