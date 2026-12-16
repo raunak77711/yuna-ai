@@ -466,6 +466,9 @@ button.h-key.is-space:hover:not(:disabled) { color: var(--h-ink); }
 	.h-tap-hold { grid-template-columns: 1fr; }
 	.h-bento-card.span-7, .h-bento-card.span-5, .h-bento-card.span-4 { grid-column: span 12; }
 	.h-hero-shortcut { margin-left: 0; flex-basis: 100%; justify-content: center; }
+	/* The floating assistant inside the demo keeps its real width; let it shrink rather than spill past the frame. */
+	.h-stage-body { overflow: hidden; }
+	.h-scene-reply .capsule { min-width: 0; max-width: 100%; }
 }
 
 /* ---------------------------------------------------------------- reduced motion */
