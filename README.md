@@ -93,7 +93,7 @@ Say these or type them. You don’t need the exact words when Gemini or a local 
 | Permissions | *turn off file access* · *turn on the camera* |
 | Hide | the eye button on the widget hides and silences her until you say *Yuna* |
 | Push a project | *push the yuna ai folder to github* (shows what will go, asks first) |
-| Screen extras |  |
+| Screen | *what’s on my screen* · *what does this error mean* · *watch this window* · *screenshot this window* |
 | Stop | *stop* · *रोक* · <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 
 **Good to know.** Anything that sends, posts, buys, deletes or uploads still shows you exactly what and waits for a yes. Drawings beyond simple shapes are written by your AI model, so their quality depends on it: Gemini draws far better than a small local model. A website can change its buttons; when Yuna can’t confirm something happened, she says so.
