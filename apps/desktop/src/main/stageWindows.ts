@@ -27,7 +27,6 @@ export class Stage {
 	private board: BrowserWindow | null = null;
 	private hide: NodeJS.Timeout | null = null;
 	private aim: unknown = null;
-	private pointing = false;
 	private drawing: Drawing | null = null;
 	private from: { x: number; y: number } | null = null; // where her cursor was last, so it flies from there
 	private readonly options: { webPreferences: WebPreferences; pointerPage: string; boardPage: string };
@@ -43,21 +42,10 @@ export class Stage {
 		const at = { x: box.x - bounds.x, y: box.y - bounds.y, w: box.width, h: box.height };
 		this.aim = { ...at, label: target.label ?? '', from: this.from ?? { x: bounds.width - 40, y: bounds.height - 40 } };
 		this.from = { x: at.x + at.w / 2, y: at.y + at.h / 2 };
-		this.pointing = true;
 		this.open(bounds, POINT_MS);
 	}
 
-	/** What she is saying, in a bubble by the owner's mouse (or by her own cursor while she is pointing). */
-	say(text: string, hidden: boolean): void {
-		if (this.pointing) return;
-		const at = screen.getCursorScreenPoint();
-		const { bounds } = screen.getDisplayNearestPoint(at);
-		const here = { x: at.x - bounds.x + 18, y: at.y - bounds.y + 14 };
-		this.aim = { x: here.x, y: here.y, w: 0, h: 0, label: '', caption: text.slice(0, 240), from: here };
-		this.open(bounds, Math.min(12_000, 2500 + text.length * 60), hidden);
-	}
-
-	private open(bounds: Electron.Rectangle, ms: number, hidden = false): void {
+	private open(bounds: Electron.Rectangle, ms: number): void {
 		if (!this.pointer || this.pointer.isDestroyed()) {
 			const window = new BrowserWindow({ ...bounds, show: false, frame: false, transparent: true, backgroundColor: '#00000000', focusable: false, skipTaskbar: true, resizable: false, hasShadow: false, alwaysOnTop: true, enableLargerThanScreen: true, title: 'Yuna cursor', webPreferences: this.options.webPreferences });
 			this.pointer = window;
@@ -66,14 +54,10 @@ export class Stage {
 			window.on('closed', () => this.pointer === window && (this.pointer = null));
 			void window.loadFile(this.options.pointerPage).catch(() => window.destroy());
 		} else this.send(this.pointer.webContents);
-		this.pointer.setContentProtection(hidden);
 		this.pointer.setBounds(bounds);
 		this.pointer.showInactive();
 		if (this.hide) clearTimeout(this.hide);
-		this.hide = setTimeout(() => {
-			this.pointing = false;
-			this.pointer?.destroy();
-		}, ms);
+		this.hide = setTimeout(() => this.pointer?.destroy(), ms);
 	}
 
 	draw(drawing: Drawing): { shown: boolean } {
@@ -98,7 +82,6 @@ export class Stage {
 		this.pointer?.destroy();
 		this.board?.destroy();
 		this.pointer = this.board = this.drawing = null;
-		this.pointing = false;
 	}
 
 	private send(contents: WebContents): void {

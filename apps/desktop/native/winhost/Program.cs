@@ -1194,6 +1194,23 @@ static class Ui
 	// CEF (Spotify 2026) have no such child: there the signal a screen reader gives is asking the window's IAccessible
 	// for IAccessible2, which turns on the web tree within about 250 ms (measured on Spotify: 0 -> 193 elements).
 	// Without this, UI Automation sees an empty "Document" and nothing in the app can be found or pressed.
+	/// A web app can drop its tree and build a bare one again (WhatsApp, reopened from the tray): forget that it was woken.
+	public static void ForgetWebAccessibility(IntPtr top) { lock (Enabled) Enabled.Remove(top); }
+
+	public static bool IsWebWindow(IntPtr top)
+	{
+		var name = new StringBuilder(128);
+		GetClassName(top, name, name.Capacity);
+		var web = name.ToString().StartsWith("Chrome_WidgetWin");
+		EnumChildWindows(top, (child, _) =>
+		{
+			GetClassName(child, name, name.Capacity);
+			web |= name.ToString().StartsWith("Chrome_RenderWidgetHostHWND");
+			return !web;
+		}, IntPtr.Zero);
+		return web;
+	}
+
 	public static bool EnableWebAccessibility(IntPtr top)
 	{
 		lock (Enabled) if (!Enabled.Add(top)) return false;

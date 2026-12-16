@@ -59,7 +59,6 @@ You say what you want (*"fill this form using my profile"*), and Yuna does it in
 | 🧊 **3D models** | *“Show me a 3D model of a rocket.”* Drag to turn it, scroll to zoom, click a part for its name. |
 | 🔎 **Background research** | *“Research solar panels.”* She works while you carry on and saves a Word report with its sources (Google search with Gemini, otherwise Wikipedia). |
 | 📄 **Word and PDF files** | *“Write a PDF about healthy sleep.”* Saved in Documents, Yuna, and opened. |
-| 💭 **Captions by your mouse** | What she says appears beside the pointer. |
 | 📸 **Camera countdown** | *“Take a photo with the camera”*: opens the Windows Camera app, counts 3, 2, 1, presses the shutter. |
 | 📣 **Publishing for you** | Uses your exact words for short posts, asks what to say when you haven’t said, reads the draft aloud, and presses **Post** after your yes. Email is drafted; sending it stays your click. |
 | 💬 **Messages and chats** | WhatsApp and Discord messages, and your Instagram, Facebook, LinkedIn, X or Gmail inbox. Signing out of a site after a yes. |
@@ -93,7 +92,7 @@ Say these or type them. You don’t need the exact words when Gemini or a local 
 | Files and typing | *find my latest presentation* · *type: see you soon* · *take a screenshot* |
 | Permissions | *turn off file access* · *turn on the camera* |
 | Hide | the eye button on the widget hides and silences her until you say *Yuna* |
-| Screen extras | *turn off captions by the mouse* |
+| Screen extras |  |
 | Stop | *stop* · *रोक* · <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>X</kbd> |
 
 **Good to know.** Anything that sends, posts, buys, deletes or uploads still shows you exactly what and waits for a yes. Drawings beyond simple shapes are written by your AI model, so their quality depends on it: Gemini draws far better than a small local model. A website can change its buttons; when Yuna can’t confirm something happened, she says so.

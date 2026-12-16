@@ -66,6 +66,8 @@ class WindowSkill:
 
 	async def find(self, target: str) -> dict | None:
 		windows = await self._windows()
+		# A minimized window that hasn't been used lately isn't "recent", but it is open and can be asked for by name.
+		windows = [*windows, *(w for w in getattr(self.a.desktop, "windows", []) if w not in windows)]
 		wanted = intents.clean(target).removeprefix("the ").removeprefix("my ").strip()
 		if not wanted or THIS.match(wanted):
 			return self.a.desktop.current_window()

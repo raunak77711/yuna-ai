@@ -188,12 +188,19 @@ static class Interface
 				Walk(child, type == ControlType.Group && name.Length > 0 ? name : group, inPage, depth + 1, where, isHeading);
 			}
 		}
+		var woken = fresh;
 		for (var attempt = 0; ; attempt++)
 		{
 			var root = await Bounded(() => Load(AutomationElement.FromHandle(hwnd), split, 0), 12);
 			items.Clear(); rows.Clear(); url = pageTitle = lastText = ""; truncated = false;
 			await Bounded(() => { Walk(root, "", false, 0, "", false); return 0; }, 10);
-			if (!fresh || attempt >= 10 || rows.Any(r => r!["page"] != null)) break;
+			// A web app showing next to nothing has gone deaf to the first wake-up: ask it again.
+			if (!woken && rows.Count < 15 && Ui.IsWebWindow(hwnd))
+			{
+				Ui.ForgetWebAccessibility(hwnd);
+				woken = fresh = Ui.EnableWebAccessibility(hwnd);
+			}
+			if (!fresh || attempt >= 10 || rows.Count >= 15 && rows.Any(r => r!["page"] != null || Ui.IsWebWindow(hwnd))) break;
 			await Task.Delay(200);
 		}
 		NameFromNearbyText(rows);

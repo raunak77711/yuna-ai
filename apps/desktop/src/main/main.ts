@@ -184,7 +184,6 @@ const secureWebPreferences = {
 let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
 let zoomWindow: ZoomWindow | null = null; // Yuna's glass lens and its six sections
 let stage: Stage | null = null; // her cursor and drawing board
-let spoken = ''; // Gemini's words this turn, for the bubble by the mouse
 const seenControls = new Map<string, Target>(); // where the last snapshots' controls are, so her cursor can go to them
 
 function broadcast(channel: string, payload: unknown): void {
@@ -660,21 +659,12 @@ function onAgentEvent(event: AgentEvent): void {
 	}
 	if (['task_updated', 'confirm', 'cloud_consent'].includes(event.event_type)) refreshOrb();
 	if (event.event_type === 'reminder') showReminder(String(payload.text ?? ''), Boolean(payload.late), payload.kind === 'timer');
-	captionByMouse(event.event_type, payload);
 	// The capsule decides when to surface (questions, approvals, results); it never takes focus for an update.
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:event', event);
 	// The home window mirrors the same task, words and progress (never Live audio, which only the capsule plays).
 	if (homeWindow && !homeWindow.isDestroyed() && HOME_EVENTS.has(event.event_type)) homeWindow.webContents.send('yuna:event', event);
 }
 
-// A reminder: a Windows notification (it stays in Action Center) plus the spoken line the agent sends with it.
-function captionByMouse(type: string, payload: Record<string, unknown>): void {
-	if (type === 'live_state' && ['turn_complete', 'interrupted'].includes(String(payload.state))) spoken = '';
-	const gemini = type === 'transcript' && payload.role === 'yuna';
-	if (status.asleep || !settings.captions || !settings.cursorCaptions || !(gemini || (type === 'say' && payload.kind !== 'progress'))) return;
-	const text = gemini ? (spoken = `${spoken}${String(payload.text ?? '')}`.slice(-240)) : String(payload.text ?? '');
-	if (text.trim()) stage?.say(text.trim(), settings.hideFromCapture);
-}
 
 function showReminder(text: string, late: boolean, timer = false): void {
 	if (!text || !Notification.isSupported()) return;

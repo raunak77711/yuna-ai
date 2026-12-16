@@ -13,6 +13,7 @@ import logging
 import re
 from urllib.parse import quote_plus
 
+from .surfaces import BROWSERS, WINDOW
 from .browser.cdp import CDPError
 from .browser.pages import BrowserPages, host
 from .browser.session import BrowserUnavailable
@@ -102,6 +103,23 @@ class BrowseSkill:
 		window = await surfaces.window_target()
 		return window["targetId"] if window is not None and window["url"].startswith("http") else None
 
+	async def _their_browser(self) -> str | None:
+		"""The owner's browser for tab work: the one in front, else (their own browser being the chosen one, and nothing
+		being done in Yuna's) whichever of theirs was used last, brought forward."""
+		if own := await self._own_browser():
+			return own
+		surfaces = getattr(self.a, "surfaces", None)
+		windows = getattr(self.a, "windows", None)
+		if surfaces is None or windows is None or not windows.uses_own_browser():
+			return None
+		if self._tab is not None and not self._tab.startswith("win:") and self._tab_over == self._window_now():
+			return None
+		for window in [*self.a.desktop.recent_windows(), *self.a.desktop.windows]:
+			if window.get("process", "").lower() in BROWSERS and not await surfaces.is_yuna_browser(window):
+				await self.a.desktop.call("windows.focus", hwnd=window["hwnd"])
+				return f"{WINDOW}{window['hwnd']}"
+		return None
+
 	@staticmethod
 	def _pick_tab(tabs: list[dict], which: str) -> dict | None:
 		which = which.strip().lower()
@@ -135,7 +153,7 @@ class BrowseSkill:
 		return next((t for t in tabs if words and words <= set(re.findall(r"\w+", (t["title"] + " " + host(t["url"])).lower()))), None)
 
 	async def switch_tab(self, which: str) -> dict:
-		if own := await self._own_browser():
+		if own := await self._their_browser():
 			tab = self._pick_tab(await self.a.surfaces.windows.tabs(own), which)
 			if tab is None:
 				return {"ok": False, "say": f"I don't see a tab for {which}."}
@@ -149,7 +167,7 @@ class BrowseSkill:
 		return {"ok": True, "say": f"Switched to {tab['title'] or host(tab['url'])}."}
 
 	async def close_tab(self, which: str = "this") -> dict:
-		if own := await self._own_browser():
+		if own := await self._their_browser():
 			windows = self.a.surfaces.windows
 			tab = self._pick_tab(await windows.tabs(own), which)
 			if tab is None and which not in ("this", ""):

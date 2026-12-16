@@ -86,7 +86,6 @@ export const SETTINGS_INDEX: Array<{ tab: TabId; id: string; label: string; word
 	{ tab: 'appearance', id: 'contrast', label: 'High contrast', words: 'accessibility' },
 	{ tab: 'appearance', id: 'size', label: 'Floating assistant size', words: 'capsule compact large' },
 	{ tab: 'appearance', id: 'position', label: 'Assistant position', words: 'edge top bottom left right' },
-	{ tab: 'appearance', id: 'cursor-captions', label: 'Captions by the mouse', words: 'bubble pointer cursor words' },
 	{ tab: 'appearance', id: 'captions', label: 'Captions and transcripts', words: 'subtitles' },
 	{ tab: 'diagnostics', id: 'checks', label: 'Connection checks', words: 'agent gemini microphone wake browser status' },
 	{ tab: 'diagnostics', id: 'logs', label: 'Error logs', words: 'log redacted' },

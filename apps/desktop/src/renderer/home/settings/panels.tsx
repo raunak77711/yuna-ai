@@ -1161,9 +1161,6 @@ export function Appearance() {
 					)}
 					<Select label="Assistant position" value={settings.edge} onChange={(v) => void update({ edge: v })} options={[['bottom', 'Bottom of the screen'], ['top', 'Top'], ['left', 'Left'], ['right', 'Right']]} />
 				</Row>
-				<Row id="cursor-captions" label="Captions by the mouse" hint="What Yuna says also appears in a bubble next to your pointer.">
-					<Toggle label="Captions by the mouse" checked={settings.cursorCaptions} onChange={(v) => void update({ cursorCaptions: v })} />
-				</Row>
 				<Row id="captions" label="Captions and transcripts" hint="Show what Yuna says, and what she heard you say.">
 					<Toggle label="Captions" checked={settings.captions} onChange={(v) => void update({ captions: v })} />
 				</Row>

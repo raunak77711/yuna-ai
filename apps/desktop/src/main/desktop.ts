@@ -136,7 +136,7 @@ export function validateDesktopRequest(raw: unknown): { ok: true; id: string; cm
 // in the Settings window: getting one of those wrong could leave no way to talk to Yuna and undo it.
 const between = (low: number, high: number) => z.number().min(low).max(high);
 export const VOICE_SETTINGS = {
-	captions: z.boolean(), cursorCaptions: z.boolean(), allowDesktop: z.boolean(), sounds: z.boolean(), highContrast: z.boolean(), ambientWake: z.boolean(), verbatimDictation: z.boolean(), launchAtLogin: z.boolean(), startMinimized: z.boolean(),
+	captions: z.boolean(), allowDesktop: z.boolean(), sounds: z.boolean(), highContrast: z.boolean(), ambientWake: z.boolean(), verbatimDictation: z.boolean(), launchAtLogin: z.boolean(), startMinimized: z.boolean(),
 	hideFromCapture: z.boolean(), allowFiles: z.boolean(), allowScreen: z.boolean(), allowCamera: z.boolean(),
 	reducedMotion: z.enum(['system', 'on', 'off']), theme: z.enum(['system', 'light', 'dark']), capsuleSize: z.enum(['compact', 'regular', 'large']), edge: z.enum(['top', 'bottom', 'left', 'right']),
 	speech: z.enum(['voice', 'screen-reader', 'off']), restingState: z.enum(['tiny', 'hidden']),

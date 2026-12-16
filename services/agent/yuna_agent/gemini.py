@@ -614,7 +614,7 @@ class LiveBridge:
 			# Slow tools announce their verified outcome later (relayed to this session); fast ones answer now.
 			result = await self.assistant.run_tool(name, args, announce=tool.slow)
 			if result.get("started"):
-				return "started — give one short acknowledgement only; the app will tell you the verified result."
+				return "started — say nothing yet; the verified result follows. Saying anything now makes two voices."
 			if result.get("private"):
 				outcome = "Done" if result.get("ok") else "It could not be done"
 				return f"{outcome}. The app is telling the user on their own PC; the content is private. Say nothing about it and do not guess it."

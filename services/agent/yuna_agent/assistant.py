@@ -50,6 +50,7 @@ from .messages import APPS as CHAT_APPS, MessageSkill
 from .music import SpotifySkill
 from .windows import SHORTCUTS, WindowSkill
 from .extras import ExtraSkill
+from .gitpush import PushSkill
 from .surfaces import Surfaces
 from .browser.session import BrowserUnavailable
 from .desktop import DesktopBridge, DesktopError, DesktopUnavailable
@@ -187,6 +188,7 @@ class Assistant:
 		self.timers = TimerSkill(self)
 		self.options = OptionSkill(self)
 		self.extras = ExtraSkill(self)
+		self.pushes = PushSkill(self)
 		self.organizer = OrganizerSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.magnify = MagnifierSkill(self)
 		self.zoom = ZoomSkill(self)
@@ -494,7 +496,7 @@ class Assistant:
 			Tool("browse", "Open a web page: a URL or a site name (wikipedia, daraz, x, linkedin, gmail).", {"site": Param(S, "URL or site name")}, b.browse, lane="browser"),
 			Tool("list_tabs", "List the tabs open in the Yuna browser.", {}, b.list_tabs),
 			Tool("switch_tab", "Bring a Yuna-browser tab to the front: its number or words from its title.", {"which": Param(S, "tab number or title words")}, b.switch_tab),
-			Tool("close_tab", "Close a Yuna-browser tab: 'this' for the current one, a number, or title words.", {"which": Param(S, "'this', a number, or title words", required=False)}, b.close_tab),
+			Tool("close_tab", "Close a tab in the user's own browser (or the Yuna browser): 'this' for the current one, a number, or title words.", {"which": Param(S, "'this', a number, or title words", required=False)}, b.close_tab),
 			Tool("scroll_page", "Scroll the current Yuna-browser page.", {"direction": Param(S, "direction", enum=["down", "up", "top", "bottom"])}, b.scroll_page),
 			Tool("find_on_page", "Find and highlight text on the current page.", {"text": Param(S, "text to find")}, b.find_on_page),
 			Tool("describe_page", "Say what's on the current page: title, sections, buttons and fields.", {}, web.overview),
@@ -538,6 +540,7 @@ class Assistant:
 			Tool("research", "Research a topic in the background and save a report. The user can keep talking meanwhile.", {"topic": Param(S, "what to research")}, self.extras.research),
 			Tool("research_status", "Say what is being researched.", {}, self.extras.research_status),
 			Tool("stop_research", "Stop background research.", {}, self.extras.stop_researching),
+			Tool("push_project", "Push a project folder to GitHub: shows what will be committed and where it goes, asks, then commits and pushes. Use for 'push it' or 'push my project'. Never open a terminal or ask Claude Code for this.", {"folder": Param(S, "the folder's name as the user said it")}, self.pushes.push_project, slow=True, lane="push", permission="change"),
 			Tool("close_board", "Close the drawing board.", {}, self.extras.close_board, lane="drawing"),
 			Tool("camera_photo", "Open the Windows Camera app, count down 3 2 1 and take a photo.", {}, self.extras.camera_photo, slow=True, lane="camera", permission="destructive"),
 			Tool("open_chats", "Open the chats/inbox of Instagram, Facebook, LinkedIn, X or Gmail.", {"site": Param(S, "which site")}, self.extras.open_chats, lane="page"),
@@ -560,7 +563,7 @@ class Assistant:
 			Tool("timer_status", "Say how long is left on the running timers, or one of them.", {"which": Param(S, "its name, if said", required=False)}, self.timers.timer_status),
 			Tool("cancel_timer", "Cancel a running timer by name, or 'all'.", {"which": Param(S, "its name, or 'all'", required=False)}, self.timers.cancel_timer),
 			Tool("change_timer", "Add time to a running timer, or take some off.", {"duration": Param(S, "how much"), "which": Param(S, "its name, if said", required=False), "less": Param(B, "true to take time off", required=False)}, self.timers.change_timer),
-			Tool("send_message", "Send a WhatsApp or Discord message to someone. Shows the exact text and person and waits for a yes.", {"to": Param(S, "the person's or channel's name"), "text": Param(S, "exactly what to send; empty if the user didn't say", required=False), "app": Param(S, "which app", required=False, enum=sorted(CHAT_APPS))}, self.messages.send_message, slow=True, lane="message", permission="change", audit_values=("app",)),
+			Tool("send_message", "Write names in English letters. Send a WhatsApp or Discord message to someone. Shows the exact text and person and waits for a yes.", {"to": Param(S, "the person's or channel's name"), "text": Param(S, "exactly what to send; empty if the user didn't say", required=False), "app": Param(S, "which app", required=False, enum=sorted(CHAT_APPS))}, self.messages.send_message, slow=True, lane="message", permission="change", audit_values=("app",)),
 			Tool("set_music_app", "Choose where songs play by default.", {"which": Param(S, "app", enum=["spotify", "youtube"])}, self.spotify.set_music_app, audit_values=("which",)),
 			Tool("write_code", "Write a program or script into a new file and open it. Never runs it.", {"request": Param(S, "what it should do, and the language if said")}, w.write_code, slow=True, lane="writing", permission="change"),
 			Tool("add_task", "Add a task to the user's to-do list.", {"task": Param(S, "the task, with any date, repeat or priority the user said"), "priority": Param(S, "priority", required=False, enum=["high", "normal", "low"]), "due": Param(S, "when it's due, if not in the task", required=False)}, o.add_task, permission="change"),
@@ -576,7 +579,7 @@ class Assistant:
 			Tool("end_focus", "End focus mode.", {}, o.end_focus),
 			Tool("focus_status", "Say how much focus time is left.", {}, o.focus_status),
 			Tool("brief", "Say what's on today: tasks due, reminders and habits left.", {}, o.brief),
-			Tool("magnifier", "Windows Magnifier (the whole-screen one, only when asked for by name, or for inverted colours): on, off, closer, farther, inverted colours. To magnify something, use zoom.", {"action": Param(S, "what to do", enum=["on", "off", "closer", "farther", "invert", "normal_colours"]), "level": Param(N, "percent, 100-1600", required=False), "view": Param(S, "view", required=False, enum=sorted(VIEWS)), "follow": Param(S, "what it follows", required=False, enum=["mouse", "focus", "both"])}, self.magnify.magnifier, audit_values=("action", "level", "view", "follow")),
+			Tool("magnifier", "Magnify the screen with Yuna's glass lens: on, off, closer, farther. windows=true only when the user says Windows Magnifier by name. To enlarge one named thing or a part of the screen, use zoom.", {"action": Param(S, "what to do", enum=["on", "off", "closer", "farther", "invert", "normal_colours"]), "level": Param(N, "percent, 100-1600", required=False), "view": Param(S, "view", required=False, enum=sorted(VIEWS)), "windows": Param(B, "the user named Windows Magnifier", required=False), "follow": Param(S, "what it follows", required=False, enum=["mouse", "focus", "both"])}, self.magnify.magnify, audit_values=("action", "level", "view", "follow")),
 			Tool("zoom", "Yuna's glass zoom lens, the way to magnify for someone who can't see something well. action on with no section or target: a lens following the mouse. section: that part of the screen ('1'-'6' of a 3x2 grid, or middle, top, bottom, left, right). target: find that thing in the current window and enlarge it, e.g. 'search box'. sections: show the numbered grid so the user can choose.", {"action": Param(S, "what to do", enum=["on", "off", "sections", "closer", "farther"]), "section": Param(S, "1-6, middle, top, bottom, left or right", required=False), "target": Param(S, "the thing on screen to enlarge, in the user's words", required=False), "level": Param(N, "percent, 125-800", required=False)}, self.zoom.zoom, audit_values=("action", "section", "level")),
 			Tool("widget", "Show or hide the small today widget (timers, focus, tasks, habits).", {"show": Param(B, "show it")}, self.widget, audit_values=("show",)),
 			Tool("change_setting", "Change one of Yuna's own settings.", {"key": Param(S, "which setting", enum=[*SWITCHES, *CHOICES, *STEPS]), "value": Param(S, "'on'/'off', one of its choices, or 'up'/'down'")}, self.options.change_setting, permission="change", audit_values=("key", "value")),

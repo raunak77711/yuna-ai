@@ -7,6 +7,7 @@ are shown for a yes, and the message only counts as sent once the app shows it. 
 from __future__ import annotations
 
 import asyncio
+import difflib
 import re
 import time
 from dataclasses import dataclass
@@ -43,6 +44,24 @@ AFTER_NAME = re.compile(r"\s+(?:\d{1,2}[:.]\d{2}\b|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,
 
 def who(row: str) -> str:
 	return AFTER_NAME.sub("", plain(row)).strip()
+
+
+def sounds_like(name: str) -> str:
+	"""How a name sounds, roughly: the spellings speech recognition swaps for one another, made the same."""
+	s = name.lower()
+	for old, new in (("au", "o"), ("ou", "o"), ("aw", "o"), ("ow", "o"), ("ee", "i"), ("oo", "u"), ("ph", "f"), ("sh", "s"), ("th", "t"), ("bh", "b"), ("v", "b"), ("w", "b")):
+		s = s.replace(old, new)
+	return re.sub(r"(.)\1+", r"\1", re.sub(r"[^\w]", "", s))
+
+
+def closest(said: str, names: list[str]) -> str:
+	"""The one name that sounds like what was said, or nothing when none or several do. The first name alone counts."""
+	wanted = sounds_like(said)
+	score = {n: max(difflib.SequenceMatcher(None, wanted, sounds_like(part)).ratio() for part in (n, n.split()[0])) for n in dict.fromkeys(names) if n.split()}
+	best = sorted(score, key=score.get, reverse=True)
+	if not wanted or not best or score[best[0]] < 0.75 or len(best) > 1 and score[best[0]] - score[best[1]] < 0.08:
+		return ""
+	return best[0]
 
 
 class MessageSkill:
@@ -147,6 +166,13 @@ class MessageSkill:
 		rows = await self._until(hwnd, matches, 6)
 		if not rows:
 			await self.a.desktop.call("keys.press", key="escape", hwnd=hwnd)
+			# Perhaps the name was heard a little differently ("Ronak" for Raunak): compare with the chats on the list.
+			# The send question then shows the name the app really shows.
+			await asyncio.sleep(0.5)
+			listed = [who(e["name"]) for e in await self._look(hwnd) if e["role"] in ("row", "list_item") and AFTER_NAME.search(plain(e["name"]))]
+			meant = closest(to, listed)
+			if meant and plain(meant).lower() != wanted:
+				return await self._open_chat(app, hwnd, meant)
 			return "", f"I don't see anyone called {to} in {app.name}."
 		exact = [r for r in rows if who(r["name"]).lower().lstrip("@#") == wanted]
 		row = rows[0] if len(rows) == 1 else exact[0] if len(exact) == 1 else None

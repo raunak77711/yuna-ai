@@ -8,7 +8,7 @@ import re
 
 from .semantics import ORDINAL, ordinal
 from .web import site_url
-from . import magnify, messages, music, options, organizer, timers, writing, extras, zoom
+from . import gitpush, magnify, messages, music, options, organizer, timers, writing, extras, zoom
 
 NOUN = r"(?: (?:one|video|result|post|article|link|story|item|short|भिडियो|भिडिओ))?"
 NE_ORDINAL = r"(?P<n>पहिलो|दोस्रो|तेस्रो|चौथो|पाँचौं|पाँचौ|अन्तिम|pahilo|dosro|doshro|tesro|chautho|panchau)"
@@ -70,6 +70,7 @@ PATTERNS: list[tuple[re.Pattern, object]] = [
 	*music.ROUTES,
 	*organizer.ROUTES,
 	*magnify.ROUTES,
+	*gitpush.ROUTES,
 	*zoom.ROUTES,
 	*extras.ROUTES,
 	*writing.CODE_ROUTES,

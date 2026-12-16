@@ -103,7 +103,6 @@ export interface Settings {
 	highContrast: boolean;
 	textScale: number;
 	captions: boolean;
-	cursorCaptions: boolean; // what she says, in a bubble by the mouse
 	speech: 'voice' | 'screen-reader' | 'off';
 	voiceName: string;
 	localVoice: 'natural' | 'windows'; // Yuna's own offline voice (Kokoro), or the Windows voice
@@ -183,7 +182,6 @@ export const defaultSettings: Settings = {
 	highContrast: false,
 	textScale: 1,
 	captions: true,
-	cursorCaptions: true,
 	speech: 'voice',
 	voiceName: '',
 	localVoice: 'natural',

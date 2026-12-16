@@ -25,7 +25,7 @@ APPROVE = re.compile(
 DENY = re.compile(r"^(no|nope|don'?t|do not|not yet|deny|होइन|हैन|नगर|पर्दैन|hoina|haina|nagara|pardaina)")
 # A list of "no" words always misses one ("yes... नपठाऊ"), so a yes counts only when the whole sentence is made of these.
 YES_WORDS = frozenset(
-	"yes yeah yep yup ok okay sure please yuna thanks thank you and now confirm confirmed submit post publish send place go ahead do approve"
+	"yes yeah yep yup ok okay sure please yuna thanks thank you and now confirm confirmed submit post publish push commit send place go ahead do approve"
 	" approved it this that s is right correct the form application order message"
 	" हो हुन्छ ठिक ठीक छ गर्नुहोस् पठाऊ गर गर्नुस् गरिदेऊ ho huncha hunchha thik thikai cha gara".split()
 )

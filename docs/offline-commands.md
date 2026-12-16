@@ -67,7 +67,6 @@ it, the test fails, so this page cannot drift from what she does.
 | `write a document about bees` | `write_document` | |
 | `show me a 3D model of a rocket` | `draw` | |
 | `draw a 3D cube` | `draw` | |
-| `turn off captions by the mouse` | `change_setting` | |
 
 Two commands joined by "and" ("open Chrome and play some jazz") are deliberately **not** in this list: they go to the planner
 so each part is done in order and checked, instead of one half being done and the other swallowed.

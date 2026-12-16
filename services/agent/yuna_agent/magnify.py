@@ -13,6 +13,17 @@ class MagnifierSkill:
 	def __init__(self, assistant) -> None:
 		self.a = assistant
 
+	async def magnify(self, action: str, level: float = 0, view: str = "", follow: str = "", windows: bool = False) -> dict:
+		"""What "magnify" means: Yuna's glass lens. Windows' Magnifier only when it is named, or for what the lens
+		can't do (the whole screen, following typing, inverted colours)."""
+		glass = action in ("on", "off", "closer", "farther") and not windows and follow not in ("focus", "both") and view not in ("screen", "full screen", "full_screen", "everything", "strip", "docked", "top")
+		if not glass:
+			return await self.magnifier(action, level, view, follow)
+		if action == "off" and (await self.a.desktop.call("magnifier"))["on"]:
+			await self.magnifier("off")
+		percent = level * 100 if 0 < level <= 16 else level
+		return await self.a.zoom.zoom(action, level=percent)
+
 	async def magnifier(self, action: str, level: float = 0, view: str = "", follow: str = "") -> dict:
 		call = self.a.desktop.call
 		now = await call("magnifier")
@@ -52,14 +63,18 @@ def _level(m: re.Match) -> dict:
 
 M = r"(?:the |windows |screen )*magnif(?:ier|y|ying glass|ication)"
 BY = r"(?: (?:to|by|at) (?P<n>[\d.]+|two|three|four|five|six|eight|ten) ?(?:%|percent|times|x)?)?"
+def _named(m: re.Match) -> dict:
+	return {"windows": True} if "windows" in m.string.lower() else {}
+
+
 ROUTES = [
-	(re.compile(rf"^(?:turn off|close|stop|quit|exit|hide|end) {M}$|^turn {M} off$|^stop magnifying$"), lambda m: ("magnifier", {"action": "off"})),
-	(re.compile(rf"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)?(?: around| at)? (?:the |my )?(?P<v>cursor|mouse|pointer|screen|full screen|everything){BY}$"), lambda m: ("magnifier", {"action": "on", "view": m.group("v"), **_level(m)})),
-	(re.compile(r"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)? (?:the |this |my )?(?:active |current |focused )?(?:control|field|box|button|selection|selected (?:text|region|area)|what i(?:'m| am) typing)$|^(?:make )?(?:the )?magnifier (?:to )?follow (?:my )?(?:typing|keyboard|focus)$"), lambda m: ("magnifier", {"action": "on", "follow": "focus"})),
-	(re.compile(r"^(?:make )?(?:the )?magnifier (?:to )?follow (?:the |my )?(?:mouse|cursor)$"), lambda m: ("magnifier", {"action": "on", "follow": "mouse"})),
-	(re.compile(rf"^(?:turn on|open|start|use|show) {M}(?: as a (?P<v>lens|strip))?{BY}$|^turn {M} on$|^(?!magnify$){M}(?: on)?$|^(?!magnify$)(?:set )?{M}{BY.replace("<n>", "<n3>")}$"), lambda m: ("magnifier", {"action": "on", **({"view": m.group("v")} if m.group("v") else {}), **_level(m)})),
-	(re.compile(rf"^(?:increase|more) {M}$|^(?:a bit )?more magnification$"), lambda m: ("magnifier", {"action": "closer"})),
-	(re.compile(rf"^(?:reduce|decrease|less) {M}$"), lambda m: ("magnifier", {"action": "farther"})),
-	(re.compile(r"^invert (?:the )?(?:screen |my )?colou?rs$|^(?:turn on )?inverted colou?rs$|^high contrast magnifier$"), lambda m: ("magnifier", {"action": "invert"})),
-	(re.compile(r"^(?:normal|turn off inverted|stop inverting(?: the)?|reset(?: the)?) colou?rs$"), lambda m: ("magnifier", {"action": "normal_colours"})),
+	(re.compile(rf"^(?:turn off|close|stop|quit|exit|hide|end) {M}$|^turn {M} off$|^stop magnifying$"), lambda m: ("magnifier", {**_named(m), "action": "off"})),
+	(re.compile(rf"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)?(?: around| at)? (?:the |my )?(?P<v>cursor|mouse|pointer|screen|full screen|everything){BY}$"), lambda m: ("magnifier", {**_named(m), "action": "on", "view": m.group("v"), **_level(m)})),
+	(re.compile(r"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)? (?:the |this |my )?(?:active |current |focused )?(?:control|field|box|button|selection|selected (?:text|region|area)|what i(?:'m| am) typing)$|^(?:make )?(?:the )?magnifier (?:to )?follow (?:my )?(?:typing|keyboard|focus)$"), lambda m: ("magnifier", {**_named(m), "action": "on", "follow": "focus"})),
+	(re.compile(r"^(?:make )?(?:the )?magnifier (?:to )?follow (?:the |my )?(?:mouse|cursor)$"), lambda m: ("magnifier", {**_named(m), "action": "on", "follow": "mouse"})),
+	(re.compile(rf"^(?:turn on|open|start|use|show) {M}(?: as a (?P<v>lens|strip))?{BY}$|^turn {M} on$|^(?!magnify$){M}(?: on)?$|^(?!magnify$)(?:set )?{M}{BY.replace("<n>", "<n3>")}$"), lambda m: ("magnifier", {**_named(m), "action": "on", **({"view": m.group("v")} if m.group("v") else {}), **_level(m)})),
+	(re.compile(rf"^(?:increase|more) {M}$|^(?:a bit )?more magnification$"), lambda m: ("magnifier", {**_named(m), "action": "closer"})),
+	(re.compile(rf"^(?:reduce|decrease|less) {M}$"), lambda m: ("magnifier", {**_named(m), "action": "farther"})),
+	(re.compile(r"^invert (?:the )?(?:screen |my )?colou?rs$|^(?:turn on )?inverted colou?rs$|^high contrast magnifier$"), lambda m: ("magnifier", {**_named(m), "action": "invert"})),
+	(re.compile(r"^(?:normal|turn off inverted|stop inverting(?: the)?|reset(?: the)?) colou?rs$"), lambda m: ("magnifier", {**_named(m), "action": "normal_colours"})),
 ]
