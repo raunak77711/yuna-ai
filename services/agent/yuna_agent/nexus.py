@@ -7,8 +7,10 @@ response is treated as untrusted data. No provider here needs a key; nothing is 
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import asdict, dataclass, field
+from urllib.parse import quote
 
 import httpx
 
@@ -124,19 +126,46 @@ def registry() -> list[dict]:
 	return [asdict(provider) for provider in REGISTRY]
 
 
+CURRENCY_CODE = re.compile(r"^[a-z0-9]{2,5}$")
+
+
+def unreachable(what: str) -> dict:
+	"""Offline, a timeout or a reply that is not what the provider documents: said as what it is, never as a bug of hers."""
+	return {"ok": False, "offline": True, "detail": f"I can't reach {what} right now. Check your internet connection, and ask me again."}
+
+
 class Nexus:
 	def __init__(self) -> None:
 		self.client = httpx.AsyncClient(timeout=8, headers={"User-Agent": USER_AGENT})
 
+	async def _get(self, url: str, **kwargs) -> httpx.Response | None:
+		try:
+			return await self.client.get(url, **kwargs)
+		except httpx.HTTPError:
+			return None
+
+	@staticmethod
+	def _json(response: httpx.Response | None) -> dict | None:
+		"""What a provider sent, as a dict, or None: anything else (an error page, a list) is not an answer."""
+		if response is None or response.status_code != 200:
+			return None
+		try:
+			body = response.json()
+		except ValueError:
+			return None
+		return body if isinstance(body, dict) else None
+
 	async def weather(self, place: str) -> dict:
 		started = time.perf_counter()
 		place = (place or "Kathmandu").strip()[:80]
-		geo = (await self.client.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": place, "count": 1, "language": "en", "format": "json"})).json()
+		geo = self._json(await self._get("https://geocoding-api.open-meteo.com/v1/search", params={"name": place, "count": 1, "language": "en", "format": "json"}))
+		if geo is None:
+			return unreachable("the weather service")
 		if not geo.get("results"):
 			return {"ok": False, "detail": f"I couldn't find a place called {place}."}
 		spot = geo["results"][0]
-		forecast = (
-			await self.client.get(
+		forecast = self._json(
+			await self._get(
 				"https://api.open-meteo.com/v1/forecast",
 				params={
 					"latitude": spot["latitude"],
@@ -147,9 +176,13 @@ class Nexus:
 					"forecast_days": 1,
 				},
 			)
-		).json()
-		current = forecast.get("current", {})
-		daily = forecast.get("daily", {})
+		)
+		if forecast is None:
+			return unreachable("the weather service")
+		current = forecast.get("current") or {}
+		daily = forecast.get("daily") or {}
+		if not isinstance(current.get("temperature_2m"), (int, float)):
+			return {"ok": False, "detail": f"The weather service didn't send a temperature for {spot['name']}."}
 		first = lambda key: (daily.get(key) or [None])[0]  # noqa: E731
 		return {
 			"ok": True,
@@ -167,10 +200,14 @@ class Nexus:
 		}
 
 	async def convert(self, amount: float, source: str, target: str) -> dict:
-		source, target = source.strip().lower()[:5], target.strip().lower()[:5]
-		data = (await self.client.get(f"https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/{source}.json")).json()
+		source, target = source.strip().lower(), target.strip().lower()
+		if not (CURRENCY_CODE.match(source) and CURRENCY_CODE.match(target)):
+			return {"ok": False, "detail": "I only know currencies by their short codes, like USD or NPR."}
+		data = self._json(await self._get(f"https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/{source}.json"))
+		if data is None:
+			return unreachable("the exchange rate service")
 		rate = (data.get(source) or {}).get(target)
-		if rate is None:
+		if not isinstance(rate, (int, float)):
 			return {"ok": False, "detail": f"I don't have a rate from {source.upper()} to {target.upper()}."}
 		return {
 			"ok": True,
@@ -185,11 +222,13 @@ class Nexus:
 
 	async def encyclopedia(self, topic: str, language: str = "en") -> dict:
 		language = language if language in ("en", "ne") else "en"
-		title = topic.strip().replace(" ", "_")[:120]
-		response = await self.client.get(f"https://{language}.wikipedia.org/api/rest_v1/page/summary/{title}")
-		if response.status_code != 200:
+		title = quote(topic.strip().replace(" ", "_")[:120], safe="")  # the topic is words, never part of the address
+		response = await self._get(f"https://{language}.wikipedia.org/api/rest_v1/page/summary/{title}")
+		if response is None:
+			return unreachable("Wikipedia")
+		body = self._json(response)
+		if body is None:
 			return {"ok": False, "detail": f"Wikipedia has no page for {topic}."}
-		body = response.json()
 		return {"ok": True, "title": body.get("title"), "summary": (body.get("extract") or "")[:900], "url": body.get("content_urls", {}).get("desktop", {}).get("page"), "source": "Wikipedia (untrusted text)"}
 
 	async def wikipedia_article(self, topic: str, language: str = "en") -> dict:
@@ -197,14 +236,18 @@ class Nexus:
 		questions about it. The best-matching title is found with Wikipedia's own search first."""
 		language = language if language in ("en", "ne") else "en"
 		api = f"https://{language}.wikipedia.org/w/api.php"
-		search = await self.client.get(api, params={"action": "query", "list": "search", "srsearch": topic[:200], "srlimit": 1, "format": "json"})
-		hits = search.json().get("query", {}).get("search", []) if search.status_code == 200 else []
+		search = await self._get(api, params={"action": "query", "list": "search", "srsearch": topic[:200], "srlimit": 1, "format": "json"})
+		if search is None:
+			return unreachable("Wikipedia")
+		hits = ((self._json(search) or {}).get("query") or {}).get("search") or []
 		if not hits:
 			return {"ok": False, "detail": f"Wikipedia has no page for {topic}."}
 		title = hits[0]["title"]
-		page = await self.client.get(api, params={"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title, "format": "json"})
-		pages = page.json().get("query", {}).get("pages", {}) if page.status_code == 200 else {}
+		page = await self._get(api, params={"action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title, "format": "json"})
+		if page is None:
+			return unreachable("Wikipedia")
+		pages = ((self._json(page) or {}).get("query") or {}).get("pages") or {}
 		extract = next((p.get("extract", "") for p in pages.values()), "")
 		if not extract.strip():
 			return {"ok": False, "detail": f"Wikipedia returned no text for {title}."}
-		return {"ok": True, "title": title, "extract": extract[:400_000], "url": f"https://{language}.wikipedia.org/wiki/{title.replace(' ', '_')}"}
+		return {"ok": True, "title": title, "extract": extract[:400_000], "url": f"https://{language}.wikipedia.org/wiki/{quote(title.replace(' ', '_'), safe='')}"}
