@@ -112,6 +112,8 @@ def looks_like_a_file_request(phrase: str) -> bool:
 	return bool(words) and (words[0] in ("my", "that", "this", "those", "last", "latest", "newest", "recent") or words[-1] in KIND_WORDS or words[-1] in ("file", "files", "folder"))
 
 
+# The most selected text she reads (and so rewrites) at once; a longer selection is refused, never half-replaced.
+SELECTION_LIMIT = 6000
 # Said on their own while Yuna is scrolling, these don't end the scroll; any other request does.
 SCROLL_SAFE = {
 	"feed_control", "keep_scrolling", "describe_video", "describe_page", "describe_screen", "set_volume", "media_control",
@@ -842,19 +844,26 @@ class Assistant:
 	async def read_selection(self) -> dict:
 		result = await self.desktop.call("text.selection", hwnd=self.context.foreground.get("hwnd", 0))
 		text = result.get("text", "")
-		return {"ok": bool(text), "text": text[:6000], "say": "" if text else "Nothing is selected."}
+		return {"ok": bool(text), "text": text[:SELECTION_LIMIT], "truncated": len(text) > SELECTION_LIMIT, "say": "" if text else "Nothing is selected."}
 
 	async def rewrite_selection(self, instruction: str) -> dict:
+		if self.context.foreground.get("password"):
+			return {"ok": False, "say": "That's a password field, so I won't touch it."}
 		selection = await self.read_selection()
 		if not selection.get("ok"):
 			return {"ok": False, "say": "Select the text first, then ask me again."}
+		if selection.get("truncated"):
+			# Typing replaces the whole selection, so rewriting only the part that was read would delete the rest.
+			return {"ok": False, "say": f"That's more than {SELECTION_LIMIT:,} characters, too much to rewrite in one go. Select a shorter part, and your text stays as it is."}
 		if not (self.brain and self.brain.available):
 			return {"ok": False, "say": getattr(self.brain, "unavailable_reason", "") or "Rewriting needs a local model."}
 		async with self.busy("Rewriting"):
 			rewritten = await self.brain.rewrite(selection["text"], instruction)
 		if not rewritten:
 			return {"ok": False, "say": "I couldn't rewrite that just now. Your text is unchanged."}
-		await self.desktop.call("text.type", timeout=30, text=rewritten, hwnd=self.context.foreground.get("hwnd", 0))
+		result = await self.desktop.call("text.type", timeout=30, text=rewritten, hwnd=self.context.foreground.get("hwnd", 0))
+		if result.get("verified") is False:
+			return {"ok": False, "say": f"I tried to replace it, but {short_title(result.get('window', {}))} doesn't show the new text. Check it, and press Ctrl+Z if it needs undoing."}
 		return {"ok": True, "say": "Rewritten. Press Ctrl+Z if you want the original back.", "chars": len(rewritten)}
 
 	# ---- knowledge
