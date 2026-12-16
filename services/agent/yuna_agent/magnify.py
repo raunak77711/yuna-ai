@@ -57,9 +57,9 @@ ROUTES = [
 	(re.compile(rf"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)?(?: around| at)? (?:the |my )?(?P<v>cursor|mouse|pointer|screen|full screen|everything){BY}$"), lambda m: ("magnifier", {"action": "on", "view": m.group("v"), **_level(m)})),
 	(re.compile(r"^(?:magnify|zoom in(?:to)?|enlarge)(?: on| in on)? (?:the |this |my )?(?:active |current |focused )?(?:control|field|box|button|selection|selected (?:text|region|area)|what i(?:'m| am) typing)$|^(?:make )?(?:the )?magnifier (?:to )?follow (?:my )?(?:typing|keyboard|focus)$"), lambda m: ("magnifier", {"action": "on", "follow": "focus"})),
 	(re.compile(r"^(?:make )?(?:the )?magnifier (?:to )?follow (?:the |my )?(?:mouse|cursor)$"), lambda m: ("magnifier", {"action": "on", "follow": "mouse"})),
-	(re.compile(rf"^(?:turn on|open|start|use|show) {M}(?: as a (?P<v>lens|strip))?{BY}$|^turn {M} on$|^{M}(?: on)?$|^(?:set )?{M}{BY.replace("<n>", "<n3>")}$|^magnify(?: it| this| that)?{BY.replace('<n>', '<n2>')}$"), lambda m: ("magnifier", {"action": "on", **({"view": m.group("v")} if m.group("v") else {}), **_level(m)})),
-	(re.compile(rf"^(?:magnify|zoom) (?:in )?(?:more|closer)$|^(?:increase|more) {M}$|^(?:a bit )?more magnification$"), lambda m: ("magnifier", {"action": "closer"})),
-	(re.compile(rf"^(?:magnify|zoom) (?:in )?less$|^(?:reduce|decrease|less) {M}$"), lambda m: ("magnifier", {"action": "farther"})),
+	(re.compile(rf"^(?:turn on|open|start|use|show) {M}(?: as a (?P<v>lens|strip))?{BY}$|^turn {M} on$|^(?!magnify$){M}(?: on)?$|^(?!magnify$)(?:set )?{M}{BY.replace("<n>", "<n3>")}$"), lambda m: ("magnifier", {"action": "on", **({"view": m.group("v")} if m.group("v") else {}), **_level(m)})),
+	(re.compile(rf"^(?:increase|more) {M}$|^(?:a bit )?more magnification$"), lambda m: ("magnifier", {"action": "closer"})),
+	(re.compile(rf"^(?:reduce|decrease|less) {M}$"), lambda m: ("magnifier", {"action": "farther"})),
 	(re.compile(r"^invert (?:the )?(?:screen |my )?colou?rs$|^(?:turn on )?inverted colou?rs$|^high contrast magnifier$"), lambda m: ("magnifier", {"action": "invert"})),
 	(re.compile(r"^(?:normal|turn off inverted|stop inverting(?: the)?|reset(?: the)?) colou?rs$"), lambda m: ("magnifier", {"action": "normal_colours"})),
 ]

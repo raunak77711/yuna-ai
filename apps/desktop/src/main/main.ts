@@ -32,6 +32,7 @@ import { acceleratorKeys, cannotBlock, DESKTOP_COMMANDS, pathsToCheck, permissio
 import { echoOverlap } from './voice';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
 import { ensureLocalEnv } from './firstrun';
+import { type ZoomRequest, ZoomWindow } from './zoomWindow';
 import { decodePng, fitWithin, mediaAllowed, pictureName, sourceForWindow } from './media';
 import { MediaWindows } from './mediaWindows';
 import { cornerAt, spotFor, windowAt } from './placement';
@@ -178,6 +179,7 @@ const secureWebPreferences = {
 };
 
 let media: MediaWindows | null = null; // camera, picture preview and the "watching" indicator
+let zoomWindow: ZoomWindow | null = null; // Yuna's glass lens and its six sections
 
 function broadcast(channel: string, payload: unknown): void {
 	for (const window of [capsule, homeWindow, widget, ...overlays.values()]) {
@@ -583,6 +585,7 @@ function handleHighlight(payload: Record<string, unknown>): void {
 function rebuildOverlays(): void {
 	for (const window of overlays.values()) if (!window.isDestroyed()) window.destroy();
 	overlays.clear();
+	zoomWindow?.close();
 	placeWidget();
 	positionCapsule(capsule?.isVisible() ? screen.getDisplayMatching(capsule.getBounds()) : undefined);
 }
@@ -755,6 +758,14 @@ async function runDesktopRequest(payload: Record<string, unknown>): Promise<void
 		case 'widget':
 			showWidget(request.args.show === true);
 			reply = { ok: true, result: { shown: !!widget } };
+			break;
+		case 'zoom':
+			try {
+				reply = { ok: true, result: await zoomWindow!.run(request.args as unknown as ZoomRequest) };
+			} catch (error) {
+				zoomWindow!.close();
+				reply = { ok: false, error: error instanceof Error ? error.message : "The zoom didn't open." };
+			}
 			break;
 		case 'settings.get':
 			reply = { ok: true, result: { settings: Object.fromEntries(Object.keys(VOICE_SETTINGS).map((key) => [key, settings[key as keyof Settings]])) } };
@@ -1208,6 +1219,7 @@ function setMicMuted(muted: boolean, from = 'the tray'): void {
 }
 
 function cancelEverything(from: string): void {
+	zoomWindow?.close();
 	log(`cancel from the ${from}`);
 	agent?.send({ type: 'control', control: 'stop' });
 	if (capsule && !capsule.isDestroyed()) capsule.webContents.send('yuna:cancel');
@@ -1746,12 +1758,16 @@ app.whenReady().then(async () => {
 	});
 	session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
 		const video = !!(details as { mediaTypes?: string[] }).mediaTypes?.includes('video');
+		// The lens's picture of the screen: Electron asks for it as 'display-capture' and checks it as 'media'. Video only.
+		if (zoomWindow?.owns(contents)) return callback((permission as string) === 'display-capture' || (permission === 'media' && video));
 		callback(permission === 'media' && mediaAllowed(contents.getURL(), video, !!media?.isCamera(contents)) && (!video || settings.allowCamera));
 	});
 	session.defaultSession.setPermissionCheckHandler((contents, permission, origin, details) => {
 		const video = details.mediaType === 'video';
+		if (zoomWindow?.owns(contents)) return permission === 'media' && details.mediaType !== 'audio';
 		return permission === 'media' && mediaAllowed(origin || '', video, !!media?.isCamera(contents)) && (!video || settings.allowCamera);
 	});
+	zoomWindow = new ZoomWindow({ webPreferences: secureWebPreferences, page: join(RENDERER, 'zoom.html'), log });
 	registerIpc();
 	registerStartupIpc();
 	if (PREVIEW) {

@@ -35,6 +35,7 @@ RUN pip install pytest pytest-asyncio numpy
 WORKDIR /repo/services/agent
 COPY docs/offline-commands.md /repo/docs/offline-commands.md
 COPY apps/desktop/scripts/stage-stack.mjs /repo/apps/desktop/scripts/stage-stack.mjs
+COPY apps/desktop/src/main/desktop.ts /repo/apps/desktop/src/main/desktop.ts
 COPY services/stt /repo/services/stt
 COPY services/agent/yuna_agent yuna_agent
 COPY services/agent/tests tests

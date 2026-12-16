@@ -41,8 +41,13 @@ static class Magnifier
 		if (a["on"] is not null && a.Bool("on") != Running())
 		{
 			if (a.Bool("on")) Process.Start(new ProcessStartInfo("magnify.exe") { UseShellExecute = true })?.Dispose();
-			else Keys.Chord("magnifier_off", 0); // Win+Esc: Magnifier runs above normal apps, so it can't be closed as a process
-			for (var i = 0; i < 25 && a.Bool("on") != Running(); i++) await Task.Delay(120);
+			// Win+Esc: Magnifier runs above normal apps, so it can't be closed as a process. One just started isn't listening
+			// yet, so the keys are pressed again while it is still there.
+			for (var i = 0; i < 40 && a.Bool("on") != Running(); i++)
+			{
+				if (!a.Bool("on") && i % 8 == 0) Keys.Chord("magnifier_off", 0);
+				await Task.Delay(120);
+			}
 		}
 		return State();
 	}

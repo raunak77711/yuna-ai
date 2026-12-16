@@ -31,6 +31,9 @@ it, the test fails, so this page cannot drift from what she does.
 | `hide Yuna` | `hide_yuna` | Hides the capsule. She keeps listening for the wake phrase |
 | `copy` | `shortcut` | Also: paste, undo, redo, select all, save |
 | `turn on the magnifier` | `magnifier` | Windows Magnifier, checked after the change |
+| `magnify this` | `zoom` | Yuna's glass lens, following the mouse. `stop zooming` closes it |
+| `place the zoom` | `zoom` | Numbered sections: say `section 1` to `section 6`, or `middle` |
+| `magnify the search box` | `zoom` | Finds it in the window you're in and enlarges it |
 | `read this page` | `read_page` | Reads the page in front of you aloud |
 | `scroll down` | `scroll_page` | Also: scroll up, go to the bottom |
 | `open the downloads folder` | `open_folder` | Also: documents, desktop, pictures |

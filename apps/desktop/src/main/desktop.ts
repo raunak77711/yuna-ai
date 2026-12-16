@@ -1,5 +1,6 @@
 // The shell's own check on every Windows operation the agent asks for. The agent has an allowlist too; this one is
 // independent, typed per command, and the only path from the agent to yuna-winhost. Anything not listed is refused.
+import { SECTIONS } from '../shared/zoom.ts';
 import { z } from 'zod';
 
 const hwnd = z.number().int().nonnegative();
@@ -77,6 +78,9 @@ export const DESKTOP_COMMANDS = {
 	magnifier: z.object({ on: z.boolean().optional(), level: z.number().int().min(100).max(1600).optional(), view: z.enum(['lens', 'docked', 'full_screen']).optional(), follow: z.enum(['mouse', 'focus', 'both']).optional(), inverted: z.boolean().optional() }),
 	'code.save': z.object({ name: z.string().regex(CODE_NAME), text: z.string().min(1).max(200_000) }), // a new file in Documents\\Yuna Code
 	widget: z.object({ show: z.boolean() }), // the small today window
+	// Yuna's own glass zoom. A rect is in physical screen pixels, as ui.snapshot and ocr.read report it.
+	zoom: z.object({ mode: z.enum(['lens', 'section', 'grid', 'rect', 'closer', 'farther', 'off', 'status']), section: z.enum(SECTIONS).optional(), level: z.number().int().min(125).max(800).optional(), label: short(80).optional(), rect: z.object({ x: pixel, y: pixel, w: z.number().int().min(1).max(32_767), h: z.number().int().min(1).max(32_767) }).optional() })
+		.refine((a) => a.mode !== 'rect' || !!a.rect),
 	'settings.get': z.object({}),
 	'settings.set': z.object({ key: z.string(), value: z.union([z.string().max(40), z.number(), z.boolean()]) }),
 	'browsers.info': z.object({}),
@@ -156,7 +160,7 @@ export function acceleratorKeys(accelerator: string): number[] | null {
 // of a window) is screen access.
 const SCREEN_COMMANDS = new Set(['uia.find', 'screenshot', 'ocr.read', 'ui.snapshot', 'screen.capture', 'screen.grab', 'screen.share', 'image.save']);
 const FILE_COMMANDS = new Set(['files.find', 'open.path', 'open.known_folder', 'document.read', 'files.info', 'files.move', 'files.create_folder', 'files.recycle', 'files.check_upload', 'code.save']);
-const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget']);
+const SHELL_COMMANDS = new Set(['settings.get', 'settings.set', 'ui.hide', 'ui.show', 'browser.open', 'document.read', 'screen.capture', 'screen.share', 'image.save', 'camera', 'files.check_upload', 'code.save', 'widget', 'zoom']);
 export function permissionRefusal(
 	cmd: string,
 	allow: { allowDesktop: boolean; allowFiles: boolean; allowScreen: boolean; allowCamera?: boolean },

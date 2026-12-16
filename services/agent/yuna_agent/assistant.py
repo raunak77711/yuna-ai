@@ -45,6 +45,7 @@ from .options import PROFILES, STEPS, SWITCHES, WINDOWS_PAGES, CHOICES, OptionSk
 from .timers import TimerSkill
 from .organizer import OrganizerSkill
 from .magnify import VIEWS, MagnifierSkill
+from .zoom import ZoomSkill
 from .messages import APPS as CHAT_APPS, MessageSkill
 from .music import SpotifySkill
 from .windows import SHORTCUTS, WindowSkill
@@ -183,6 +184,7 @@ class Assistant:
 		self.options = OptionSkill(self)
 		self.organizer = OrganizerSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
 		self.magnify = MagnifierSkill(self)
+		self.zoom = ZoomSkill(self)
 		self.messages = MessageSkill(self)
 		self.spotify = SpotifySkill(self)
 		self.browse = BrowseSkill(self)
@@ -545,7 +547,8 @@ class Assistant:
 			Tool("end_focus", "End focus mode.", {}, o.end_focus),
 			Tool("focus_status", "Say how much focus time is left.", {}, o.focus_status),
 			Tool("brief", "Say what's on today: tasks due, reminders and habits left.", {}, o.brief),
-			Tool("magnifier", "Windows Magnifier for low vision: on, off, closer, farther, inverted colours.", {"action": Param(S, "what to do", enum=["on", "off", "closer", "farther", "invert", "normal_colours"]), "level": Param(N, "percent, 100-1600", required=False), "view": Param(S, "view", required=False, enum=sorted(VIEWS)), "follow": Param(S, "what it follows", required=False, enum=["mouse", "focus", "both"])}, self.magnify.magnifier, audit_values=("action", "level", "view", "follow")),
+			Tool("magnifier", "Windows Magnifier (the whole-screen one, only when asked for by name, or for inverted colours): on, off, closer, farther, inverted colours. To magnify something, use zoom.", {"action": Param(S, "what to do", enum=["on", "off", "closer", "farther", "invert", "normal_colours"]), "level": Param(N, "percent, 100-1600", required=False), "view": Param(S, "view", required=False, enum=sorted(VIEWS)), "follow": Param(S, "what it follows", required=False, enum=["mouse", "focus", "both"])}, self.magnify.magnifier, audit_values=("action", "level", "view", "follow")),
+			Tool("zoom", "Yuna's glass zoom lens, the way to magnify for someone who can't see something well. action on with no section or target: a lens following the mouse. section: that part of the screen ('1'-'6' of a 3x2 grid, or middle, top, bottom, left, right). target: find that thing in the current window and enlarge it, e.g. 'search box'. sections: show the numbered grid so the user can choose.", {"action": Param(S, "what to do", enum=["on", "off", "sections", "closer", "farther"]), "section": Param(S, "1-6, middle, top, bottom, left or right", required=False), "target": Param(S, "the thing on screen to enlarge, in the user's words", required=False), "level": Param(N, "percent, 125-800", required=False)}, self.zoom.zoom, audit_values=("action", "section", "level")),
 			Tool("widget", "Show or hide the small today widget (timers, focus, tasks, habits).", {"show": Param(B, "show it")}, self.widget, audit_values=("show",)),
 			Tool("change_setting", "Change one of Yuna's own settings.", {"key": Param(S, "which setting", enum=[*SWITCHES, *CHOICES, *STEPS]), "value": Param(S, "'on'/'off', one of its choices, or 'up'/'down'")}, self.options.change_setting, permission="change", audit_values=("key", "value")),
 			Tool("permission_profile", "Say or change how much Yuna may do without asking. Less asking needs a yes.", {"name": Param(S, "mode; empty to just say it", required=False, enum=list(PROFILES))}, self.options.permission_profile, permission="change", audit_values=("name",)),

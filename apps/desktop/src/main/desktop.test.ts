@@ -166,3 +166,9 @@ test('blocked apps: a helper that cannot enforce them does nothing, and the agen
 	const sneaky = validateDesktopRequest({ request_id: id, cmd: 'windows.list', args: { blocked_apps: [] } });
 	assert.ok(sneaky.ok && !('blocked_apps' in sneaky.args));
 });
+
+test('the zoom takes a named section or a rectangle, within limits', () => {
+	const ask = (args: unknown) => validateDesktopRequest({ request_id: 'dsk_0123456789ab', cmd: 'zoom', args }).ok;
+	assert.ok(ask({ mode: 'grid' }) && ask({ mode: 'section', section: 'middle', level: 200 }) && ask({ mode: 'rect', rect: { x: -1900, y: 5, w: 10, h: 10 } }));
+	assert.ok(!ask({ mode: 'rect' }) && !ask({ mode: 'section', section: '7' }) && !ask({ mode: 'lens', level: 10_000 }));
+});

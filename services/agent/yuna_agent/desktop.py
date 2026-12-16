@@ -41,6 +41,7 @@ COMMANDS = {
 	"ocr.read",  # Windows.Media.Ocr on this PC: text and positions in one window
 	"keys.press",
 	"screenshot",
+	"zoom",  # Yuna's own glass lens, drawn by the shell; no picture reaches the agent
 	"ui.hide",
 	"ui.show",
 	"browser.open",  # (re)open the Yuna managed browser; the shell owns launching it
