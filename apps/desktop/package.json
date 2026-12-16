@@ -14,7 +14,7 @@
     "start": "npm run build && electron .",
     "preview": "npm run build && electron . --preview",
     "screenshots": "npm run build && electron . --preview --capture",
-    "test": "node --test --experimental-strip-types src/main/geometry.test.ts src/main/desktop.test.ts src/main/supervisor.test.ts src/main/native.test.ts src/main/agent.test.ts src/main/paths.test.ts src/main/vscode.test.ts src/renderer/lib/speech-plan.test.ts src/renderer/lib/speech.test.ts src/renderer/lib/envelope.test.ts src/shared/orb.test.ts src/shared/settings-check.test.ts src/shared/reminders.test.ts src/main/placement.test.ts src/main/firstrun.test.ts src/main/media.test.ts src/main/voice.test.ts",
+    "test": "node --test --experimental-strip-types src/main/geometry.test.ts src/main/desktop.test.ts src/main/supervisor.test.ts src/main/native.test.ts src/main/agent.test.ts src/main/agent-routes.test.ts src/main/paths.test.ts src/main/vscode.test.ts src/renderer/lib/speech-plan.test.ts src/renderer/lib/speech.test.ts src/renderer/lib/envelope.test.ts src/shared/orb.test.ts src/shared/settings-check.test.ts src/shared/reminders.test.ts src/main/placement.test.ts src/main/firstrun.test.ts src/main/media.test.ts src/main/voice.test.ts",
     "package": "npm run build && npm run build:winhost && npm run build:stack && electron-builder --win nsis --x64 --publish never",
     "build:winhost": "dotnet publish native/winhost/WinHost.csproj -c Release -r win-x64 --self-contained true -p:SatelliteResourceLanguages=en -o build/winhost",
     "build:stack": "node scripts/stage-stack.mjs",

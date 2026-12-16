@@ -27,6 +27,7 @@ import { validSettings } from '../shared/settings-check';
 import { PREVIEW_STATES } from '../shared/previewStates';
 import WebSocket from 'ws';
 import { AgentConnection } from './agent';
+import { agentRouteAllowed } from './agent-routes';
 import { acceleratorKeys, DESKTOP_COMMANDS, pathsToCheck, permissionRefusal, validateDesktopRequest, VOICE_SETTINGS, voiceSetting, winhostOutdated, withoutContent } from './desktop';
 import { echoOverlap } from './voice';
 import { normalisedBoxToScreen, type PageMetrics, viewportToScreen } from './geometry';
@@ -1307,29 +1308,6 @@ function updateSettings(patch: Partial<Settings>): Settings {
 
 // ---------------------------------------------------------------- IPC (validated)
 
-const AGENT_ROUTES: Array<[string, RegExp]> = [
-	['GET', /^\/v1\/(profile|workflows|activity|diagnostics|export|preferences|nexus|reminders)$/],
-	['GET', /^\/v1\/audit(\?limit=\d{1,4})?$/],
-	['POST', /^\/v1\/reminders$/],
-	['PUT', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],
-	['DELETE', /^\/v1\/reminders\/rem_[a-f0-9]{12}$/],
-	['PUT', /^\/v1\/(profile|preferences)\/[a-z_]{1,40}$/],
-	['DELETE', /^\/v1\/(profile\/[a-z_]{1,40}|preferences\/[a-z_]{1,40}|workflows\/wf_[a-f0-9]{12}|activity)$/],
-	['POST', /^\/v1\/diagnostics\/gemini$/],
-	['GET', /^\/v1\/ai\/(status|models)$/],
-	['PUT', /^\/v1\/ai\/config$/],
-	['POST', /^\/v1\/ai\/models\/unload$/],
-	['DELETE', /^\/v1\/ai\/models\/[A-Za-z0-9][A-Za-z0-9._:\/-]{0,120}$/],
-	['GET', /^\/v1\/(options|today)$/],
-	['PUT', /^\/v1\/options$/],
-	['POST', /^\/v1\/organizer$/],
-	['GET', /^\/v1\/accounts$/],
-	['POST', /^\/v1\/accounts(\/forget)?$/],
-	['GET', /^\/v1\/sites$/],
-	['DELETE', /^\/v1\/sites\/[a-z0-9.-]{1,200}$/],
-	['PUT', /^\/v1\/sites\/[a-z0-9.-]{1,200}\/block$/],
-];
-
 function fromOurWindow(sender: Electron.WebContents): boolean {
 	return [capsule, homeWindow, ...overlays.values(), previewWindow].some((w) => w && !w.isDestroyed() && w.webContents.id === sender.id);
 }
@@ -1479,10 +1457,8 @@ function registerIpc(): void {
 	});
 	ipcMain.handle('yuna:agent', async (event, method: unknown, path: unknown, body: unknown) => {
 		if (typeof method !== 'string' || typeof path !== 'string') return { error: 'refused' };
-		if (!fromOurWindow(event.sender) && !(fromWidget(event.sender) && method === 'POST' && path === '/v1/organizer')) return { error: 'refused' };
-		// How much to ask and the saved sign-ins belong to the home window only.
-		if (((path === '/v1/options' && method === 'PUT') || path.startsWith('/v1/accounts')) && !fromHome(event.sender)) return { error: 'refused' };
-		if (!AGENT_ROUTES.some(([m, pattern]) => m === method && pattern.test(path))) return { error: 'refused' };
+		const origin = fromHome(event.sender) ? 'home' : fromOurWindow(event.sender) ? 'window' : fromWidget(event.sender) ? 'widget' : 'other';
+		if (!agentRouteAllowed(method, path, origin)) return { error: 'refused' };
 		try {
 			return await agent?.request(path, method, body);
 		} catch (error) {
