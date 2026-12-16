@@ -23,14 +23,19 @@ APPROVE = re.compile(
 	r"|हो(?=$|[\s,.!?।])|हुन्छ|ठिक छ|ठीक छ|गर्नुहोस्|पठाऊ|ho\b|huncha|hunchha|thik cha|thikai cha)"
 )
 DENY = re.compile(r"^(no|nope|don'?t|do not|not yet|deny|होइन|हैन|नगर|पर्दैन|hoina|haina|nagara|pardaina)")
-# Any of these anywhere in a sentence means it isn't a plain yes ("yes... hoina, don't"). Used where a wrong yes would
-# publish or grant something, so it errs towards no. Devanagari is matched as plain text: \b splits at its vowel signs.
-REFUSAL = re.compile(
-	r"\b(?:no|nope|nah|not|never|don['’]?t|do not|can['’]?t|cannot|won['’]?t|deny|denied|cancel|stop|abort|wait|hold on|forget it|leave it"
-	r"|hoina|haina|nagara?|na gara|pardaina|parena|pugyo|rok(?:a|nus|ideu)?|ruk(?:a|au|nus|i)?)\b"
-	r"|होइन|हैन|नगर|पर्दैन|परेन|रोक|पुग्यो|पख",
-	re.I,
+# A list of "no" words always misses one ("yes... नपठाऊ"), so a yes counts only when the whole sentence is made of these.
+YES_WORDS = frozenset(
+	"yes yeah yep yup ok okay sure please yuna thanks thank you and now confirm confirmed submit post publish send place go ahead do approve"
+	" approved it this that s is right correct the form application order message"
+	" हो हुन्छ ठिक ठीक छ गर्नुहोस् पठाऊ गर गर्नुस् गरिदेऊ ho huncha hunchha thik thikai cha gara".split()
 )
+
+
+def is_yes(text: str) -> bool:
+	said = text.lower().strip()
+	return bool(APPROVE.search(said)) and all(word in YES_WORDS for word in re.split(r"[\s,.!?।;:'’\"-]+", said) if word)
+
+
 # Nepali stop words. "बन्द गर" is left out on purpose: it usually means "turn (the music) off", not "cancel the task".
 STOP_NE = re.compile(r"^(रोक|रोक्नुहोस्|रोकिदेऊ|रोक्नु|पुग्यो|rok|roka|rokideu|pugyo|cancel गर)|^(ruk|ruka|rukau|ruknus|ruki)\b")
 REMEMBER = re.compile(r"\bremember (this|that|how you did (it|that)|this workflow)\b|\bsave (this|that) (as a )?workflow\b")
@@ -104,7 +109,7 @@ def classify(segment: str, *, question_pending: bool, approval_pending: bool) ->
 		return Intent("pause", text)
 	if CONTINUE.search(text):
 		return Intent("continue", text)
-	if approval_pending and APPROVE.search(text):
+	if approval_pending and is_yes(text):
 		return Intent("approve", text)
 	if approval_pending and DENY.search(text):
 		return Intent("deny", text)

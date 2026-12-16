@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .contracts import EventType, TaskField
-from .intents import APPROVE, REFUSAL, STOP, STOP_NE, clean
+from .intents import STOP, STOP_NE, clean, is_yes
 from .prompts import SYSTEM_INSTRUCTION, Correction, Plan, ScreenBox, answer_prompt, correction_prompt, draft_prompt, locate_prompt, plan_prompt, rewrite_prompt
 
 if TYPE_CHECKING:
@@ -654,7 +654,7 @@ class LiveBridge:
 			asked = getattr(controller, "confirmations", None)
 			own = asked is not None and asked.pending
 			said = clean((self._heard if asked.latest == self._heard_for else "") if own else self._user_turn_text)
-			if approve and (not APPROVE.search(said) or REFUSAL.search(said)):
+			if approve and not is_yes(said):
 				return "refused: the user has not said yes in their own words"
 			if own:
 				asked.resolve_latest(approve)
