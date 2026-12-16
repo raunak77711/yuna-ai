@@ -111,14 +111,17 @@ async def why_not(run, repo: Path) -> str:
 
 
 def may_push_to(url: str) -> bool:
-	return bool(ADDRESS.match(url)) or not url.startswith("-") and "::" not in url and Path(url).is_dir()
+	return bool(ADDRESS.match(url))  # no folders, local or network: a folder used as a remote runs its own hooks
 
 
-async def inner_repositories(run, index: str) -> list[str]:
+async def inner_repositories(run_bytes, index: str) -> list[str]:
 	"""Repositories inside this one (linked or just lying there). Git is told to leave them alone and never looks inside:
-	their own settings could run programs."""
-	linked = [entry.partition("\t")[2] for entry in (await run("ls-files", "-s", "-z", index=index)).split("\0") if entry.startswith("160000")]
-	loose = [name.rstrip("/") for name in (await run("ls-files", "-z", "--others", "--exclude-standard", index=index)).split("\0") if name.endswith("/")]
+	their own settings could run programs. Names are read exactly: one that can't be is one that can't be excluded."""
+	async def listed(*args: str) -> list[str]:
+		return (await run_bytes("ls-files", "-z", *args, index=index)).decode("utf-8").split("\0")
+
+	linked = [entry.partition("\t")[2] for entry in await listed("-s") if entry.startswith("160000")]
+	loose = [name.rstrip("/") for name in await listed("--others", "--exclude-standard") if name.endswith("/")]
 	return linked + loose
 
 
@@ -197,7 +200,10 @@ class PushSkill:
 		# The new commit is built on a private copy of the index: the branch and the owner's staging stay as they are.
 		if head:
 			await run("read-tree", head, index=index)
-		inner = await inner_repositories(run, index)
+		try:
+			inner = await inner_repositories(run_bytes, index)
+		except UnicodeDecodeError:
+			return left_to_you("some file names in it can't be read reliably. Push it yourself")
 		await run("add", "-A", "--", ".", *(f":(exclude,literal){path}" for path in inner), index=index, timeout=180)
 		tree = (await run("write-tree", index=index)).strip()
 		changed = []

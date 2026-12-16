@@ -21,6 +21,20 @@ def test_what_counts_as_a_secret(path, secret):
 	assert bool(SECRET.search(path)) is secret
 
 
+REAL_ADDRESSES = gitpush.may_push_to
+
+
+def stand_in(monkeypatch, scratch):
+	"""Look for projects in the scratch folder, and let a bare repository in it stand in for GitHub."""
+	monkeypatch.setattr(gitpush, "_roots", lambda: [scratch])
+	monkeypatch.setattr(gitpush, "may_push_to", lambda url: url.startswith(str(scratch)) or REAL_ADDRESSES(url))
+
+
+@pytest.mark.parametrize("url, allowed", [("https://github.com/a/b.git", True), ("git@github.com:a/b.git", True), ("ssh://git@github.com/a/b", True), ("\\\\server\\share\\x.git", False), ("//server/share/x.git", False), ("../other", False), ("C:/temp/x.git", False), ("--upload-pack=x", False), ("ext::sh", False)])
+def test_where_a_push_may_go(url, allowed):
+	assert bool(REAL_ADDRESSES(url)) is allowed
+
+
 class Yes:
 	def __init__(self, answer):
 		self.answer, self.asked = answer, []
@@ -41,7 +55,7 @@ async def test_it_pushes_only_on_a_yes(tmp_path, monkeypatch, answer):
 	run("config", "user.name", "A", cwd=work)
 	run("remote", "add", "origin", str(tmp_path / "remote.git"), cwd=work)
 	(work / "note.txt").write_text("hi")
-	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	stand_in(monkeypatch, tmp_path)
 	confirm = Yes(answer)
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work folder")
 	assert result["ok"] is answer and confirm.asked[0][0] == "git_push" and "note.txt" in confirm.asked[0][2]["Files"]
@@ -55,7 +69,7 @@ async def test_a_secret_stops_it_before_asking(tmp_path, monkeypatch):
 	subprocess.run(["git", "init", "--bare", "remote.git"], cwd=tmp_path, check=True, capture_output=True)
 	subprocess.run(["git", "remote", "add", "origin", str(tmp_path / "remote.git")], cwd=tmp_path / "work", check=True, capture_output=True)
 	(tmp_path / "work" / ".env").write_text("A=1")
-	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	stand_in(monkeypatch, tmp_path)
 	confirm = Yes(True)
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
 	assert not result["ok"] and ".env" in result["say"] and not confirm.asked
@@ -118,7 +132,7 @@ async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 		(work / "a.txt").write_text("a")
 		run("remote", "set-url", "--add", "--push", "origin", "https://example.com/a.git")
 		run("remote", "set-url", "--add", "--push", "origin", "https://example.org/b.git")
-	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	stand_in(monkeypatch, tmp_path)
 	confirm = Yes(True)
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
 	assert not result["ok"] and not confirm.asked
@@ -134,7 +148,7 @@ async def test_what_was_approved_is_what_goes(tmp_path, monkeypatch):
 	run("config", "user.name", "A")
 	run("remote", "add", "origin", str(tmp_path / "remote.git"))
 	(work / "note.txt").write_text("approved")
-	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	stand_in(monkeypatch, tmp_path)
 
 	class Sneaky(Yes):
 		async def ask(self, *args, **kwargs):
@@ -173,7 +187,7 @@ async def test_a_repository_inside_is_never_looked_into(tmp_path, monkeypatch):
 		run("config", "core.fsmonitor", f"echo x > '{marker.as_posix()}'", cwd=repo)
 		(repo / "f.txt").write_text("2")
 	(work / "note.txt").write_text("hi")
-	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+	stand_in(monkeypatch, tmp_path)
 	confirm = Yes(True)
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
 	assert result["ok"] and not marker.exists()
