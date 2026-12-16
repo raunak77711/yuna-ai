@@ -181,6 +181,19 @@ static class Pointer
 	static void Button(uint flags, int data = 0) =>
 		Native.Send([new Native.INPUT { type = 0, u = new Native.InputUnion { mi = new Native.MOUSEINPUT { dwFlags = flags, mouseData = unchecked((uint)data) } } }]);
 
+	/// Presses or scrolls on what is under the pointer now: a window can appear there while the pointer is on its way.
+	static void ButtonHere(uint flags, int data = 0)
+	{
+		Blocked.Refuse(Here());
+		Button(flags, data);
+	}
+
+	static IntPtr Here()
+	{
+		GetCursorPos(out var at);
+		return GetAncestor(WindowFromPoint(at), RootWindow);
+	}
+
 	/// Moves along a straight, eased path so the pointer can be followed by eye. ms = 0 jumps.
 	static void Move(int x, int y, int ms)
 	{
@@ -204,7 +217,7 @@ static class Pointer
 		Blocked.Refuse(under);
 		Move(x, y, ms);
 		Thread.Sleep(20);
-		Button(LeftDown);
+		ButtonHere(LeftDown);
 		Thread.Sleep(25);
 		Button(LeftUp);
 	}
@@ -236,18 +249,29 @@ static class Pointer
 			case "hover": Move(x, y, ms); Thread.Sleep(Math.Clamp((int)a.Num("hold_ms", 350), 0, 2000)); break; // controls that appear only under the pointer
 			case "click": Click(x, y, ms); break;
 			case "double_click": Click(x, y, ms); Thread.Sleep(60); Click(x, y, 0); break;
-			case "right_click": Move(x, y, ms); Button(RightDown); Thread.Sleep(25); Button(RightUp); break;
+			case "right_click": Move(x, y, ms); ButtonHere(RightDown); Thread.Sleep(25); Button(RightUp); break;
 			case "drag":
 				if (!a.ContainsKey("to_x") || !a.ContainsKey("to_y")) throw new UserFacing("I need to know where to drag it to.");
 				int toX = (int)a.Num("to_x"), toY = (int)a.Num("to_y");
 				OnScreen(toX, toY);
 				Move(x, y, ms);
-				Button(LeftDown);
-				try { Thread.Sleep(80); Move(toX, toY, Math.Max(ms, 250)); Thread.Sleep(80); }
+				ButtonHere(LeftDown);
+				try
+				{
+					Thread.Sleep(80);
+					Move(toX, toY, Math.Max(ms, 250));
+					Thread.Sleep(80);
+					if (Blocked.Of(Here()) != null)
+					{
+						Move(x, y, 0); // back where it came from, so nothing is dropped on that app
+						Thread.Sleep(80);
+						throw new UserFacing("An app you blocked came up where I was dragging to, so I put it back.");
+					}
+				}
 				finally { Button(LeftUp); } // the button is never left held down
 				break;
-			case "scroll": if (aimed) Move(x, y, ms); Button(Wheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
-			case "scroll_sideways": if (aimed) Move(x, y, ms); Button(SideWheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
+			case "scroll": if (aimed) Move(x, y, ms); ButtonHere(Wheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
+			case "scroll_sideways": if (aimed) Move(x, y, ms); ButtonHere(SideWheel, (int)Math.Clamp(a.Num("amount"), -20, 20) * 120); break;
 			default: throw new UserFacing("I don't know that mouse action.");
 		}
 		GetCursorPos(out at);

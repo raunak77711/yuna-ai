@@ -866,9 +866,9 @@ static class Typist
 		if (text.Length > 8000) throw new UserFacing("That's too long to type in one go.");
 		EnsureTarget(hwnd);
 		WaitForModifiersUp();
-		Blocked.RefuseFront();
 		GuardSelection();
 		var target = Native.GetForegroundWindow();
+		Blocked.Refuse(target); // the very window typed into: Characters and Paste stop if another comes forward
 		var (known, editable, password, before) = Focused();
 		if (password) throw new UserFacing("That's a password box, so I won't type there.");
 		if (known && !editable) throw new UserFacing("The cursor isn't in a text box. Tell me which box to type in, or click in it first.");
@@ -915,7 +915,8 @@ static class Typist
 				Thread.Sleep(5);
 			}
 		}
-		Blocked.RefuseFront();
+		if (Native.GetForegroundWindow() != target) throw new UserFacing("The window changed while I was typing, so I stopped.");
+		Blocked.Refuse(target);
 		Native.Send(inputs);
 	}
 
@@ -1065,9 +1066,10 @@ static class Typist
 			var saved = ReadText();
 			WriteText(text, transient: true);
 			var ours = Native.GetClipboardSequenceNumber();
-			if (Native.GetForegroundWindow() != target)
+			if (Native.GetForegroundWindow() != target || Blocked.Of(target) != null)
 			{
 				WriteText(saved);
+				Blocked.Refuse(target);
 				throw new UserFacing("The window changed before I could type, so I didn't.");
 			}
 			Native.Send([Native.Key(0x11, false), Native.Key(0x56, false), Native.Key(0x56, true), Native.Key(0x11, true)]);
