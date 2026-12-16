@@ -4,20 +4,20 @@ import { approvalCard, mockView, noActions } from '../mock';
 import { useYuna } from '../store';
 import { Reveal, SectionHead } from '../ui';
 
-// Where things happen, stated precisely. Gemini is a cloud service; when it's connected, conversation, reasoning,
-// push-to-talk transcription and screen looks go to Google. Everything in the left column stays on this computer.
+// Where things happen, stated precisely. In Local only (the default) nothing goes to Google. In Hybrid, Gemini does only
+// the jobs the owner switched on in Settings → AI, and still asks before each screenshot or page text leaves the PC.
+// Everything in the left column always stays on this computer.
 const LOCAL = [
 	['“Hey Yuna” detection', 'Whisper on this computer. Nothing is sent until the phrase is heard.'],
-	['Local-mode speech', 'Whisper transcribes commands on this computer when Gemini is off.'],
+	['Speech and planning', 'In Local only, the default, Whisper and your local model do both here. Nothing goes to Google.'],
 	['Profile and memory', 'Encrypted (AES-GCM) in Yuna’s service on this computer.'],
 	['Windows actions', 'A typed helper on this computer. No shell, no arbitrary commands.'],
 	['The Yuna browser', 'A separate Chrome profile. Your own profile and cookies are never touched.'],
 ];
 const CLOUD = [
-	['Conversation and voice', 'Gemini Live, when you talk to Yuna with Gemini connected.'],
-	['Planning', 'Requests the local router can’t handle are planned by Gemini.'],
-	['Push-to-talk transcription', 'Your recording goes to Gemini first for accuracy; Nepali may get a second check.'],
-	['Screen looks', 'A screenshot, only when you ask Yuna to find something on screen.'],
+	['Conversation and voice', 'Hybrid, with the voice job on: Gemini Live hears you, and push-to-talk recordings go to Gemini for accuracy.'],
+	['Reasoning and quick decisions', 'Hybrid, with those jobs on: requests the built-in commands can’t handle are planned by Gemini.'],
+	['Screen understanding', 'Hybrid, with that job on: a screenshot or page text, and only after you agree to that one transfer.'],
 	['Weather, currency, encyclopedia', 'Your question goes to Open-Meteo, Frankfurter / Currency-api or Wikipedia.'],
 ];
 
@@ -106,7 +106,7 @@ export function Privacy({ onSettings }: { onSettings: (tab?: string) => void }) 
 							</div>
 						))}
 					</dl>
-					<p className="h-muted h-small">Gemini is {status.connection === 'connected' && status.mode === 'gemini' ? 'connected now.' : 'not connected now: Yuna is in local mode.'} Your Gemini keys stay inside Yuna’s service and never reach this window.</p>
+					<p className="h-muted h-small">{status.connection === 'connected' && status.mode === 'gemini' ? 'Gemini carries the conversation now.' : 'The conversation runs on this computer now.'} Your Gemini keys stay inside Yuna’s service and never reach this window.</p>
 				</div>
 			</Reveal>
 		</section>
