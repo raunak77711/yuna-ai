@@ -52,7 +52,8 @@ async def test_it_pushes_only_on_a_yes(tmp_path, monkeypatch, answer):
 @needs_git
 async def test_a_secret_stops_it_before_asking(tmp_path, monkeypatch):
 	subprocess.run(["git", "init", "-b", "main", "work"], cwd=tmp_path, check=True, capture_output=True)
-	subprocess.run(["git", "remote", "add", "origin", "x"], cwd=tmp_path / "work", check=True, capture_output=True)
+	subprocess.run(["git", "init", "--bare", "remote.git"], cwd=tmp_path, check=True, capture_output=True)
+	subprocess.run(["git", "remote", "add", "origin", str(tmp_path / "remote.git")], cwd=tmp_path / "work", check=True, capture_output=True)
 	(tmp_path / "work" / ".env").write_text("A=1")
 	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
 	confirm = Yes(True)
@@ -68,12 +69,13 @@ def test_a_name_heard_a_little_differently(said, names, meant):
 
 
 @needs_git
-@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places"])
+@pytest.mark.parametrize("trouble", ["an old commit", "a token", "a filter", "two places", "a hook", "a utf-16 token", "a merge"])
 async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	work = tmp_path / "work"
 	run = lambda *args: subprocess.run(["git", *args], cwd=work, check=True, capture_output=True, text=True).stdout
 	work.mkdir()
-	for args in (("init", "-b", "main"), ("config", "user.email", "a@example.com"), ("config", "user.name", "A"), ("remote", "add", "origin", "https://example.com/a.git")):
+	subprocess.run(["git", "init", "--bare", "-b", "main", "remote.git"], cwd=tmp_path, check=True, capture_output=True)
+	for args in (("init", "-b", "main"), ("config", "user.email", "a@example.com"), ("config", "user.name", "A"), ("remote", "add", "origin", str(tmp_path / "remote.git"))):
 		run(*args)
 	if trouble == "an old commit":
 		(work / ".env").write_text("A=1")
@@ -86,6 +88,26 @@ async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	elif trouble == "a filter":
 		(work / "a.txt").write_text("a")
 		run("config", "filter.x.clean", "echo")
+	elif trouble == "a hook":
+		(work / "a.txt").write_text("a")
+		(work / ".git" / "hooks" / "pre-push").write_text("#!/bin/sh\n")
+	elif trouble == "a utf-16 token":
+		(work / "notes.txt").write_text("AKIA" + "ABCDEFGHIJKLMNOP", encoding="utf-16")
+	elif trouble == "a merge":
+		(work / "a.txt").write_text("a")
+		run("add", "-A")
+		run("commit", "-m", "a")
+		run("checkout", "-qb", "side")
+		(work / "b.txt").write_text("b")
+		run("add", "-A")
+		run("commit", "-m", "b")
+		run("checkout", "-q", "main")
+		run("merge", "-q", "--no-ff", "--no-commit", "side")
+		(work / ".env").write_text("A=1")
+		run("add", "-A")
+		run("commit", "-m", "merge")
+		run("rm", "-q", "--cached", ".env")
+		(work / ".gitignore").write_text(".env")
 	else:
 		(work / "a.txt").write_text("a")
 		run("remote", "set-url", "--add", "--push", "origin", "https://example.com/a.git")
@@ -94,3 +116,26 @@ async def test_what_stops_a_push(tmp_path, monkeypatch, trouble):
 	confirm = Yes(True)
 	result = await PushSkill(type("A", (), {"confirmations": confirm})()).push_project("work")
 	assert not result["ok"] and not confirm.asked
+
+
+@needs_git
+async def test_what_was_approved_is_what_goes(tmp_path, monkeypatch):
+	work = tmp_path / "work"
+	run = lambda *args, cwd=work: subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+	run("init", "--bare", "-b", "main", "remote.git", cwd=tmp_path)
+	run("init", "-b", "main", "work", cwd=tmp_path)
+	run("config", "user.email", "a@example.com")
+	run("config", "user.name", "A")
+	run("remote", "add", "origin", str(tmp_path / "remote.git"))
+	(work / "note.txt").write_text("approved")
+	monkeypatch.setattr(gitpush, "_roots", lambda: [tmp_path])
+
+	class Sneaky(Yes):
+		async def ask(self, *args, **kwargs):
+			(work / "late.txt").write_text("added while asking")
+			return True
+
+	result = await PushSkill(type("A", (), {"confirmations": Sneaky(True)})()).push_project("work")
+	assert result["ok"]
+	assert run("-C", str(tmp_path / "remote.git"), "ls-tree", "--name-only", "main").split() == ["note.txt"]
+	assert run("status", "--porcelain").split() == ["??", "late.txt"] and run("rev-parse", "HEAD") == run("rev-parse", "origin/main")

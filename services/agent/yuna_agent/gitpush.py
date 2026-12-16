@@ -1,8 +1,9 @@
 """Pushing one of the owner's project folders to GitHub, by name.
 
 No terminal is opened and nothing is typed anywhere: git is run directly, on a folder found on the Desktop or in
-Documents. What would be committed and where it would go is shown for a yes first, and files that look like secrets are
-never committed.
+Documents. The new commit is built first, without touching the branch; that exact commit is checked for secrets, shown
+for a yes, and is the only thing pushed. Project hooks never run, and a repository that could run programs of its own
+(hooks, filters, submodules) is left for the owner to push.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import difflib
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
 
 # File names that hold secrets; example and template files are meant to be shared.
@@ -22,9 +24,10 @@ SECRET = re.compile(
 	re.I,
 )
 # Keys and tokens written inside a file, whatever it is called.
-TOKEN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bgh[pousr]_[0-9A-Za-z]{36,}|\bgithub_pat_[0-9A-Za-z_]{40,}|\bsk-(ant-|proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
-# Repository settings that make git run a program or send things somewhere else: a folder carrying one isn't pushed for you.
-RUNS_THINGS = re.compile(r"^(filter\.|alias\.|protocol\.|gpg\.|include|url\.|core\.(hookspath|sshcommand|fsmonitor|pager|editor|askpass|gitproxy)|credential\..*helper|diff\..*\.(textconv|command)|merge\..*\.driver|remote\..*\.(receivepack|uploadpack|vcs)|commit\.gpgsign|push\.gpgsign)", re.I)
+TOKEN = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bgh[pousr]_[0-9A-Za-z]{36,}|\bgithub_pat_[0-9A-Za-z_]{40,}|\bsk-(ant-|proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[0-9A-Za-z-]{20,}")
+# Settings of the repository itself that make git run a program or send things somewhere else.
+RUNS_THINGS = re.compile(r"^(filter\.|alias\.|protocol\.|gpg\.|include|url\.|extensions\.worktreeconfig|core\.(hookspath|sshcommand|fsmonitor|pager|editor|askpass|gitproxy|worktree)|credential\.|diff\..*\.(textconv|command)|merge\..*\.driver|remote\..*\.(receivepack|uploadpack|vcs)|commit\.gpgsign|push\.gpgsign)", re.I)
+CHECK_LIMIT = 200_000_000  # bytes of new content; more than this can't be checked here, so it isn't pushed
 CREDENTIALS = re.compile(r"(?<=://)[^/@]+@")
 FILLER = {"the", "my", "a", "folder", "project", "repo", "repository", "code", "on", "in", "desktop", "documents", "of"}
 
@@ -64,63 +67,64 @@ def find_repo(said: str, roots: list[Path] | None = None) -> tuple[Path | None, 
 	return (close[0], []) if len(close) == 1 else (None, [str(r) for r in close[:3]])
 
 
-async def git(folder: Path, *args: str, timeout: float = 30) -> str:
+async def git_bytes(folder: Path, *args: str, hooks: str, index: str = "", stdin: bytes | None = None, timeout: float = 60) -> bytes:
 	exe = shutil.which("git")
 	if exe is None:
 		raise GitError("Git isn't installed on this PC.")
+	env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}  # never wait on a prompt nobody can see
+	if index:
+		env["GIT_INDEX_FILE"] = index
 	process = await asyncio.create_subprocess_exec(
-		exe, "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-c", "protocol.ext.allow=never", "-C", str(folder), *args,
-		stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-		env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},  # never wait on a password prompt nobody can see
+		# `hooks` is an empty folder: no hook of any kind runs.
+		exe, "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-c", "protocol.ext.allow=never", "-C", str(folder), *args,
+		stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
 	)
 	try:
-		out, err = await asyncio.wait_for(process.communicate(), timeout)
+		out, err = await asyncio.wait_for(process.communicate(stdin), timeout)
 	except TimeoutError:
 		process.kill()
 		raise GitError("Git took too long, so I stopped it.") from None
 	if process.returncode:
 		lines = [line for line in err.decode(errors="replace").splitlines() if line.startswith(("error:", "fatal:", " ! ", "hint:"))]
 		raise GitError(CREDENTIALS.sub("", lines[0] if lines else "Git said no."))
-	return out.decode(errors="replace")
+	return out
 
 
-async def changed_files(folder: Path) -> list[str]:
-	"""What `git add -A` would pick up: paths from the repository's top, ignored files left out."""
-	entries = (await git(folder, "status", "--porcelain", "-z", "--untracked-files=all", "--no-renames")).split("\0")
-	return [entry[3:] for entry in entries if len(entry) > 3]
-
-
-def unsafe_setting(config: str) -> str:
-	"""The first setting in `git config --list -z` output that makes git run something, or ''."""
-	return next((key for entry in config.split("\0") if (key := entry.partition("\n")[0]) and RUNS_THINGS.search(key)), "")
-
-
-async def outgoing(folder: Path, remote: str) -> tuple[list[str], str]:
-	"""The files and added lines of every commit the push would send: those no branch on that remote has yet."""
-	try:
-		await git(folder, "rev-parse", "--verify", "HEAD")
-	except GitError:
-		return [], ""  # no commit yet
-	span = ("HEAD", "--not", f"--remotes={remote}")
-	names = await git(folder, "log", "-z", "--name-only", "--no-renames", "--format=", *span, timeout=60)
-	patch = await git(folder, "log", "-p", "--no-ext-diff", "--no-textconv", "--format=", *span, timeout=60)
-	return [n.strip("\n") for n in names.split("\0") if n.strip("\n")], "\n".join(line for line in patch.splitlines() if line.startswith("+"))
-
-
-def holds_token(folder: Path, files: list[str]) -> str:
-	"""The first changed file with a key or token written in it, or ''."""
-	for name in files:
-		path = folder / name
-		try:
-			if path.is_file() and path.stat().st_size <= 2_000_000 and TOKEN.search(path.read_text(errors="ignore")):
-				return name
-		except OSError:
-			pass
+async def why_not(run, repo: Path) -> str:
+	"""Why this repository is left for the owner to push, or ''. Asked before anything that could run its programs."""
+	entries = (await run("config", "--list", "--show-scope", "--includes", "-z")).split("\0")
+	for scope, entry in zip(entries[::2], entries[1::2], strict=False):
+		key = entry.partition("\n")[0]
+		if scope in ("local", "worktree") and RUNS_THINGS.search(key):
+			return f"its Git settings include {key}, which can run a program"
+	hooks = repo / ".git" / "hooks"
+	if hooks.is_dir() and any(h.is_file() and h.suffix != ".sample" for h in hooks.iterdir()):
+		return "it has its own Git hooks"
+	if (repo / ".gitmodules").exists() or any(line.startswith("160000") for line in (await run("ls-files", "-s")).splitlines()):
+		return "it has other repositories inside it"
 	return ""
 
 
-async def destinations(folder: Path, remote: str) -> list[str]:
-	return (await git(folder, "remote", "get-url", "--push", "--all", remote)).split()
+async def unsafe_content(run, run_bytes, span: list[str]) -> str:
+	"""What in the commits about to be sent must not be: a secret's file name, or a key written inside any file."""
+	names = [n.strip("\n") for n in (await run("log", "-m", "-z", "--name-only", "--no-renames", "--format=", *span)).split("\0")]
+	if secret := [n for n in dict.fromkeys(names) if n and SECRET.search(n)]:
+		return f"{', '.join(secret[:3])} looks like it holds secrets"
+	objects = dict(line.partition(" ")[::2] for line in (await run("rev-list", "--objects", *span)).splitlines())
+	if not objects:
+		return ""
+	wanted = "".join(f"{sha}\n" for sha in objects).encode()
+	sizes = {sha: int(size) for sha, kind, size in (line.split() for line in (await run_bytes("cat-file", "--batch-check", stdin=wanted)).decode().splitlines()) if kind == "blob"}
+	if sum(sizes.values()) > CHECK_LIMIT:
+		return "there's too much new content for me to check for secrets"
+	data = await run_bytes("cat-file", "--batch", stdin="".join(f"{sha}\n" for sha in sizes).encode(), timeout=180)
+	at = 0
+	for sha, size in sizes.items():
+		at = data.index(b"\n", at) + 1
+		blob, at = data[at:at + size], at + size + 1
+		if TOKEN.search(blob) or b"\0" in blob and TOKEN.search(blob.replace(b"\0", b"")):  # the second: UTF-16 text
+			return f"there's a key or token in {objects[sha] or 'a file'}"
+	return ""
 
 
 class PushSkill:
@@ -133,59 +137,95 @@ class PushSkill:
 			if several:
 				return {"ok": False, "private": True, "say": f"More than one folder sounds like that: {', '.join(several)}. Which one?"}
 			return {"ok": False, "say": f"I don't see a git project called {folder} on your Desktop or in Documents."}
-		name = repo.name
 		try:
-			# Read before anything else: `status` alone can run a program a repository's settings name.
-			setting = unsafe_setting(await git(repo, "config", "--local", "--includes", "--list", "-z"))
-			if setting:
-				return {"ok": False, "private": True, "say": f"I didn't push {name}: its Git settings include {setting}, which can run a program. Push it yourself after checking it."}
-			files = await changed_files(repo)
-			try:
-				branch = (await git(repo, "symbolic-ref", "--short", "HEAD")).strip()  # works before the first commit too
-			except GitError:
-				branch = ""
-			if not branch:
-				return {"ok": False, "say": f"{name} isn't on a branch, so I didn't push it."}
-			remotes = (await git(repo, "remote")).split()
-			if not remotes:
-				return {"ok": False, "say": f"{name} has nowhere to push to yet. Add a GitHub remote first."}
-			remote = "origin" if "origin" in remotes else remotes[0]
-			urls = await destinations(repo, remote)
-			if len(urls) != 1:
-				return {"ok": False, "private": True, "say": f"{name} pushes to {len(urls)} places at once, so push it yourself."}
-			url = CREDENTIALS.sub("", urls[0])
-			try:
-				ahead = int((await git(repo, "rev-list", "--count", "@{upstream}..HEAD")).strip())
-				tracked = True
-			except GitError:
-				ahead, tracked = 0, False
-			if not files and tracked and not ahead:
-				return {"ok": True, "private": True, "say": f"{name} has nothing new to push."}
-			old_files, old_lines = await outgoing(repo, remote)
-			secret = [f for f in dict.fromkeys([*files, *old_files]) if SECRET.search(f)]
-			token = holds_token(repo, files) or ("a commit waiting to go" if TOKEN.search(old_lines) else "")
-			if token:
-				return {"ok": False, "private": True, "say": f"I didn't push {name}: there's a key or token in {token}. Take it out first."}
-			if secret:
-				return {"ok": False, "private": True, "say": f"I didn't push {name}: {', '.join(secret[:3])} looks like it holds secrets. Take it out of Git first."}
-			ahead = ahead if tracked else len((await git(repo, "log", "--format=%h", "HEAD", "--not", f"--remotes={remote}")).split()) if old_files else 0
-			hooks = repo / ".git" / "hooks"
-			active = [h.name for h in hooks.iterdir() if h.is_file() and h.suffix != ".sample"] if hooks.is_dir() else []
-			shown = ", ".join(files[:10]) + (f" and {len(files) - 10} more" if len(files) > 10 else "")
-			what = f"Commit {len(files)} changed file{'s' if len(files) != 1 else ''} and push" if files else "Push"
-			details = [("Folder", str(repo)), ("Branch", branch), ("To", url), *([("Files", shown)] if files else []), *([("Commits waiting", str(ahead))] if ahead else []), *([("Scripts Git will run", ", ".join(active))] if active else [])]
-			if self.a.confirmations is None or not await self.a.confirmations.ask("git_push", f"{what} {name} to GitHub?", details, danger=True):
-				return {"ok": False, "say": "Okay, I didn't push anything.", "refused": True}
-			if await destinations(repo, remote) != urls:
-				return {"ok": False, "say": f"Where {name} pushes to changed while I was asking, so I stopped."}
-			if files:
-				if await changed_files(repo) != files or holds_token(repo, files):
-					return {"ok": False, "say": f"The files in {name} changed while I was asking, so I stopped. Ask me again."}
-				await git(repo, "add", "-A", timeout=120)
-				await git(repo, "commit", "-m", f"Update {len(files)} file{'s' if len(files) != 1 else ''} (pushed by Yuna)", timeout=120)
-			await git(repo, "push", *([] if tracked else ["-u"]), remote, branch, timeout=180)
+			with tempfile.TemporaryDirectory(prefix="yuna-push-", ignore_cleanup_errors=True) as scratch:
+				return await self._push(repo, scratch)
 		except GitError as error:
-			return {"ok": False, "private": True, "say": f"I couldn't push {name}. {error}"}
+			return {"ok": False, "private": True, "say": f"I couldn't push {repo.name}. {error}"}
+
+	async def _push(self, repo: Path, scratch: str) -> dict:
+		name = repo.name
+		hooks, index = os.path.join(scratch, "no-hooks"), os.path.join(scratch, "index")
+		os.mkdir(hooks)
+
+		async def run_bytes(*args: str, **kwargs) -> bytes:
+			return await git_bytes(repo, *args, hooks=hooks, **kwargs)
+
+		async def run(*args: str, **kwargs) -> str:
+			return (await run_bytes(*args, **kwargs)).decode(errors="replace")
+
+		def left_to_you(why: str) -> dict:
+			return {"ok": False, "private": True, "say": f"I didn't push {name}: {why}."}
+
+		if why := await why_not(run, repo):
+			return left_to_you(f"{why}. Push it yourself")
+		try:
+			branch = (await run("symbolic-ref", "--short", "HEAD")).strip()  # works before the first commit too
+		except GitError:
+			return left_to_you("it isn't on a branch")
+		remotes = (await run("remote")).split()
+		if not remotes:
+			return {"ok": False, "say": f"{name} has nowhere to push to yet. Add a GitHub remote first."}
+		remote = "origin" if "origin" in remotes else remotes[0]
+		urls = (await run("remote", "get-url", "--push", "--all", remote)).split()
+		if len(urls) != 1:
+			return left_to_you(f"it pushes to {len(urls)} places at once. Push it yourself")
+		try:
+			head = (await run("rev-parse", "--verify", "HEAD")).strip()
+		except GitError:
+			head = ""  # no commit yet
+
+		# The new commit is built on a private copy of the index: the branch and the owner's staging stay as they are.
+		if head:
+			await run("read-tree", head, index=index)
+		await run("add", "-A", index=index, timeout=180)
+		tree = (await run("write-tree", index=index)).strip()
+		changed = []
+		if not head or tree != (await run("rev-parse", f"{head}^{{tree}}")).strip():
+			changed = [f for f in (await run("ls-files", "-z", index=index) if not head else await run("diff-tree", "-r", "-z", "--name-only", "--no-renames", head, tree)).split("\0") if f]
+		commit = head
+		if changed:
+			message = f"Update {len(changed)} file{'s' if len(changed) != 1 else ''} (pushed by Yuna)"
+			commit = (await run("commit-tree", tree, *(["-p", head] if head else []), "-m", message)).strip()
+		if not commit:
+			return {"ok": True, "private": True, "say": f"{name} has nothing new to push."}
+
+		# What the other end really has, asked there, not from this copy's memory of it.
+		there = dict(line.split("\t")[::-1] for line in (await run("ls-remote", "--heads", urls[0], timeout=60)).splitlines())
+		known = []
+		for sha in set(there.values()):
+			try:
+				await run("cat-file", "-e", f"{sha}^{{commit}}")
+				known.append(sha)
+			except GitError:
+				pass
+		span = [commit, "--not", *known]
+		waiting = (await run("rev-list", "--count", *span)).strip()
+		if waiting == "0" and there.get(f"refs/heads/{branch}") == commit:
+			return {"ok": True, "private": True, "say": f"{name} has nothing new to push."}
+		if why := await unsafe_content(run, run_bytes, span):
+			return left_to_you(f"{why}. Take it out of Git first")
+
+		shown = ", ".join(changed[:10]) + (f" and {len(changed) - 10} more" if len(changed) > 10 else "")
+		what = f"Commit {len(changed)} changed file{'s' if len(changed) != 1 else ''} and push" if changed else "Push"
+		details = [("Folder", str(repo)), ("Branch", branch), ("To", CREDENTIALS.sub("", urls[0])), *([("Files", shown)] if changed else []), ("Commits to send", waiting)]
+		if self.a.confirmations is None or not await self.a.confirmations.ask("git_push", f"{what} {name} to GitHub?", details, danger=True):
+			return {"ok": False, "say": "Okay, I didn't push anything.", "refused": True}
+		if why := await why_not(run, repo):
+			return left_to_you(f"it changed while I was asking: {why}")
+		# Exactly the commit that was checked and approved, to exactly the address that was shown.
+		await run("push", urls[0], f"{commit}:refs/heads/{branch}", timeout=180)
+		if changed:
+			try:  # only if the branch is still where it was; then bring the staging area up to it, files untouched
+				await run("update-ref", f"refs/heads/{branch}", commit, head or "0" * 40)
+				await run("reset", "-q")
+			except GitError:
+				return {"ok": True, "private": True, "say": f"Pushed {name}, but the folder changed meanwhile, so pull it before working on."}
+		try:
+			await run("update-ref", f"refs/remotes/{remote}/{branch}", commit)
+			await run("branch", f"--set-upstream-to={remote}/{branch}", branch)
+		except GitError:
+			pass  # only this copy's note of where the server is
 		return {"ok": True, "private": True, "say": f"Pushed {name} to GitHub, on {branch}."}
 
 
