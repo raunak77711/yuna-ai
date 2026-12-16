@@ -194,7 +194,7 @@ flowchart LR
 | UI preview: the home page (offline) and every capsule state with mock data, viewable in any browser | [apps/desktop/Dockerfile.preview](apps/desktop/Dockerfile.preview) | Docker (`ui-preview`, http://localhost:8089) |
 | Managed browser (separate Chrome profile) | [scripts/start-browser.ps1](scripts/start-browser.ps1) | Chrome on the host, CDP on 127.0.0.1:9333 |
 
-Design and decisions: [PLAN.md](PLAN.md) · [docs/architecture.md](docs/architecture.md) · [docs/design.md](docs/design.md) · [docs/voice-models.md](docs/voice-models.md). If something breaks, see [docs/troubleshooting.md](docs/troubleshooting.md).
+Design and decisions: [PLAN.md](PLAN.md) · [docs/architecture.md](docs/architecture.md) · [docs/design.md](docs/design.md) · [docs/voice-models.md](docs/voice-models.md) · [docs/offline-commands.md](docs/offline-commands.md) (what she understands instantly, with no model or internet). If something breaks, see [docs/troubleshooting.md](docs/troubleshooting.md).
 
 <br/>
 
