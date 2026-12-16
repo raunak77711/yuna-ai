@@ -137,22 +137,29 @@ export function Voice() {
 		navigator.mediaDevices.addEventListener('devicechange', list);
 		const load = () => setVoices(englishVoices());
 		load();
-		let alive = true;
-		const poll = () => void yuna.localVoice().then((state) => alive && setNatural(state));
-		poll();
-		const timer = window.setInterval(poll, 4000); // it loads in the background the first time
-		const stopPolling = () => {
-			alive = false;
-			window.clearInterval(timer);
-		};
 		speechSynthesis.addEventListener('voiceschanged', load);
 		return () => {
 			navigator.mediaDevices.removeEventListener('devicechange', list);
 			speechSynthesis.removeEventListener('voiceschanged', load);
-			stopPolling();
 			void manager.current?.close();
 		};
 	}, []);
+	// Yuna's own voice only changes while it is loading (the first time, in the background): ask once, and again only until it has.
+	useEffect(() => {
+		let alive = true;
+		let timer = 0;
+		const poll = () =>
+			void yuna.localVoice().then((state) => {
+				if (!alive) return;
+				setNatural(state);
+				if (state?.loading) timer = window.setTimeout(poll, 3000);
+			});
+		poll();
+		return () => {
+			alive = false;
+			window.clearTimeout(timer);
+		};
+	}, [settings.localVoice]);
 
 	/** One sentence the way a reply would sound: the chosen voice, speed, volume and speaker. Pressing it again stops it. */
 	const sample = 'Hi, I’m Yuna. This is how I sound when I read your replies aloud.';
