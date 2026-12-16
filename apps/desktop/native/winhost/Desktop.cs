@@ -184,9 +184,14 @@ static class Pointer
 	/// Presses or scrolls on what is under the pointer now: a window can appear there while the pointer is on its way.
 	static void ButtonHere(uint flags, int data = 0)
 	{
-		Blocked.Refuse(Here());
+		var here = Here();
+		Blocked.Refuse(here);
+		if (flags is LeftDown or RightDown) Launcher.Refuse(here); // a right click pastes into a terminal, which can run it
 		Button(flags, data);
 	}
+
+	/// Where nothing may be dropped: a blocked app, or a terminal, where dropped text or a path is typed in.
+	static bool NoDrop(IntPtr hwnd) => Blocked.Of(hwnd) != null || Launcher.Is(hwnd);
 
 	static IntPtr Here()
 	{
@@ -261,11 +266,14 @@ static class Pointer
 					Thread.Sleep(80);
 					Move(toX, toY, Math.Max(ms, 250));
 					Thread.Sleep(80);
-					if (Blocked.Of(Here()) != null)
+					if (NoDrop(Here()))
 					{
-						Move(x, y, 0); // back where it came from, so nothing is dropped on that app
+						// Escape cancels a drag while the button is still down. It also goes to the front window, so not if that is blocked.
+						if (Blocked.Of(Native.GetForegroundWindow()) == null) Native.Send([Native.Key(0x1B, false), Native.Key(0x1B, true)]);
 						Thread.Sleep(80);
-						throw new UserFacing("An app you blocked came up where I was dragging to, so I put it back.");
+						Move(x, y, 0); // and back to where it came from, for apps that don't listen for Escape
+						Thread.Sleep(80);
+						throw new UserFacing(NoDrop(Here()) ? "I can't drop things on that app, and it's in the way where I started too. I cancelled the drag; please check nothing moved." : "I can't drop things on that app, so I cancelled the drag.");
 					}
 				}
 				finally { Button(LeftUp); } // the button is never left held down
