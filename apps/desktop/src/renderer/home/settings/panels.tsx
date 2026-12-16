@@ -8,7 +8,7 @@ import { fromLocalInput, type Reminder, REPEATS, repeatLabel, toLocalInput } fro
 import { type Actions, CardView } from '../../components/Capsule';
 import { cardForTask } from '../../components/view';
 import { AudioManager } from '../../lib/audio';
-import { englishVoices } from '../../lib/speech';
+import { englishVoices, Speaker } from '../../lib/speech';
 import { mockView } from '../mock';
 import { relative } from '../sections/LiveControl';
 import { type ActivityItem, type AiStatus, api, type AuditEntry, type CloudRole, type Diagnostics, type Gpu, type Preference, type ProfileFact, type Role, type SiteGrant, type Workflow, yuna } from '../service';
@@ -154,31 +154,28 @@ export function Voice() {
 		};
 	}, []);
 
-	/** Says one sentence the way a reply would sound, in the chosen voice, at the chosen speed and volume. */
-	async function preview() {
-		setPreviewing(true);
-		try {
-			const bytes = settings.localVoice === 'natural' ? await yuna.speak('Hi, I’m Yuna. This is how I sound when I read your replies aloud.', settings.naturalVoice, settings.speechRate) : null;
-			if (bytes) {
-				const audio = new Audio(URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'audio/wav' })));
-				audio.volume = settings.volume;
-				audio.onended = audio.onerror = () => {
-					URL.revokeObjectURL(audio.src);
-					setPreviewing(false);
-				};
-				await audio.play();
-				return;
-			}
-			const say = new SpeechSynthesisUtterance('Hi, I’m Yuna. This is how I sound when I read your replies aloud.');
-			say.rate = settings.speechRate;
-			say.volume = settings.volume;
-			const chosen = voices.find((v) => v.name === settings.voiceName);
-			if (chosen) say.voice = chosen;
-			say.onend = say.onerror = () => setPreviewing(false);
-			speechSynthesis.speak(say);
-		} catch {
-			setPreviewing(false);
+	/** One sentence the way a reply would sound: the chosen voice, speed, volume and speaker. Pressing it again stops it. */
+	const sample = 'Hi, I’m Yuna. This is how I sound when I read your replies aloud.';
+	const previewer = useMemo(() => {
+		const made = new Speaker();
+		made.synthesize = (text, voice, speed) => yuna.speak(text, voice, speed);
+		return made;
+	}, []);
+	useEffect(() => () => previewer.cancel(), [previewer]); // leaving the page ends it; it never talks on in the background
+	function preview() {
+		if (previewing) {
+			previewer.cancel();
+			setPreviewing(false); // a sentence still being made has no end to report
+			return;
 		}
+		setPreviewing(true); // from the press, not from the first sound: a second press stops it rather than queuing another
+		previewer.engine = settings.localVoice ?? 'natural';
+		previewer.naturalVoice = settings.naturalVoice || 'af_heart';
+		previewer.voiceName = settings.voiceName;
+		previewer.rate = settings.speechRate;
+		previewer.volume = settings.volume;
+		previewer.sinkId = settings.speakerDeviceId;
+		previewer.read(sample, () => setPreviewing(false));
 	}
 
 	async function toggleTest() {
@@ -281,9 +278,12 @@ export function Voice() {
 					</Row>
 				)}
 				<Row id="preview" label="Hear it" hint="Plays a sentence with the voice, speed and volume above.">
-					<button className="h-btn is-small is-ghost" onClick={() => void preview()} disabled={previewing}>
-						{previewing ? 'Speaking…' : 'Preview'}
+					<button className="h-btn is-small is-ghost" onClick={preview} aria-pressed={previewing}>
+						{previewing ? 'Stop' : 'Preview'}
 					</button>
+					<span className="sr-only" role="status">
+						{previewing ? 'Playing the preview.' : ''}
+					</span>
 				</Row>
 				<Row id="rate" label="Speaking rate" hint="Offline voices only; Gemini Live speaks at its own pace.">
 					<Slider label="Speaking rate" min={0.7} max={1.5} step={0.05} value={settings.speechRate} onChange={(v) => void update({ speechRate: v })} format={(v) => `${v.toFixed(2)}×`} />
