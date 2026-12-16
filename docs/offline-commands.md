@@ -54,7 +54,6 @@ it, the test fails, so this page cannot drift from what she does.
 | `write a LinkedIn post about my new job` | `write_post` | |
 | `improve the post` | `improve_post` | |
 | `post it` | `publish_post` | |
-| `send the email` | `send_email_draft` | |
 | `take a photo with the camera` | `camera_photo` | |
 | `open the camera` | `camera` | |
 | `take a photo` | `camera` | |

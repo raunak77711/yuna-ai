@@ -1,7 +1,7 @@
 """Writing into apps: emails, posts for X and LinkedIn, and requests for Claude Code in VS Code.
 
 Yuna writes the draft (the local model by default; Gemini only if the owner put reasoning on Gemini), or takes the
-owner's exact words, and opens the place it goes with the draft filled in. Drafting never sends. Post or Send is pressed
+owner's exact words, and opens the place it goes with the draft filled in. Drafting never sends, and email is never sent. Post is pressed
 only on request (publish_on_screen here, or web.publish_post in the Yuna browser), after the exact text is shown and the
 owner says yes to that one. Recipients are filled only with addresses the owner actually said.
 """
@@ -14,6 +14,7 @@ import re
 from urllib.parse import quote, urlencode
 
 from .browser.pages import host
+from .messages import plain
 
 log = logging.getLogger("yuna.writing")
 
@@ -64,7 +65,7 @@ SAID = (
 # A request that names no subject at all: "write a linkedin post", "make me a post for x".
 NO_SUBJECT = re.compile(r"^(?:please )?(?:(?:write|draft|compose|make|create|prepare)(?: me)? )?(?:a |an )?(?:new )?(?:(?:linkedin|x|twitter) )?(?:post|tweet|update)(?: (?:on|for|to) (?:x|twitter|linkedin))?$", re.I)
 PLACEHOLDER = re.compile(r"\[([^\][\n]{2,60})\]")
-BUTTONS = {"Gmail": re.compile(r"^send\b", re.I), "LinkedIn": re.compile(r"^post$", re.I), "X": re.compile(r"^(?:post|tweet)(?: all)?$", re.I)}
+BUTTONS = {"LinkedIn": re.compile(r"^post$", re.I), "X": re.compile(r"^(?:post|tweet)(?: all)?$", re.I)}
 
 
 def said_words(request: str) -> str:
@@ -178,45 +179,49 @@ class WritingSkill:
 			result["say"] = f"Your draft says: “{text}”.{extra} Say post it and I'll publish it, or say improve the post."
 		return result
 
-	async def send_email(self) -> dict:
-		self.last_text = ""  # the body is read off the page, not remembered
-		return await self.publish_on_screen("Gmail")
-
 	async def publish_on_screen(self, where: str) -> dict:
-		"""Presses Post (or Send) on the draft that is open in the owner's own browser, after a yes to the exact words."""
-		button_name = BUTTONS[where]
-		title = "Gmail" if where == "Gmail" else "LinkedIn" if where == "LinkedIn" else " X"
-		text = self.last_text
+		"""Presses Post on the draft that is open in the owner's own browser, after a yes to its exact words. The whole
+		text in the box has to be the approved text, when asking and again just before the click. Email is never sent:
+		who it goes to can't be read back reliably."""
+		button_name, text = BUTTONS[where], self.last_text
+		title = "LinkedIn" if where == "LinkedIn" else " / X"
+		if not text:
+			return {"ok": False, "say": "What should the post say?"}
 
-		async def look() -> tuple[int, dict, str] | None:
+		async def look() -> tuple[int, dict] | None:
+			"""The window holding exactly this draft and its button."""
 			for w in (await self.a.desktop.call("windows.list")).get("windows", []):
 				if title.lower() not in w["title"].lower() or w["process"].lower() in ("yuna", "code"):
 					continue
 				elements = (await self.a.desktop.call("ui.snapshot", timeout=20, hwnd=w["hwnd"], max=1500)).get("elements", [])
 				button = next((e for e in elements if e["role"] == "button" and button_name.match(e["name"].strip()) and e.get("enabled", True)), None)
-				written = next((e.get("value") or e["name"] for e in elements if e["role"] in ("edit", "document") and (not text or text[:40] in (e.get("value") or e["name"]))), "")
-				if button and (written or where == "Gmail"):
-					return w["hwnd"], button, written
+				if button is None:
+					continue
+				for box in (e for e in elements if e["role"] in ("edit", "document")):
+					written = (await self.a.desktop.call("ui.act", timeout=20, ref=box["ref"], action="read")).get("value") or ""
+					if plain(written) == plain(text):
+						return w["hwnd"], button
 			return None
 
 		deadline = asyncio.get_running_loop().time() + self.patience
-		while (found := await look()) is None:
+		while await look() is None:
 			if asyncio.get_running_loop().time() > deadline:
-				return {"ok": False, "say": f"I can't find your draft and its button on {where}. Open the draft there, then ask me again."}
+				return {"ok": False, "say": f"I can't find a box on {where} holding exactly your draft, with its Post button. Nothing was published."}
 			await asyncio.sleep(0.6)
-		shown = text or "the email that is open"
-		if self.a.confirmations is None or not await self.a.confirmations.ask("publish", f"Here is your {'email' if where == 'Gmail' else 'post'} for {where}: “{shown}”. Should I {'send' if where == 'Gmail' else 'publish'} it?", [("Where", where), ("Text", shown[:600])], danger=True):
-			return {"ok": False, "say": "Okay, I didn't send it." if where == "Gmail" else "Okay, I didn't publish it.", "refused": True}
-		again = await look()  # the yes was for this draft: it has to be there still
-		if again is None or again[2] != found[2]:
+		if self.a.confirmations is None or not await self.a.confirmations.ask("publish", f"Here is your post for {where}: “{text}”. Should I publish it?", [("Where", where), ("Post", text)], danger=True):
+			return {"ok": False, "say": "Okay, I didn't publish it.", "refused": True}
+		# The yes may have taken the focus, and references go stale: find the same words again before pressing.
+		if (again := await look()) is None:
 			return {"ok": False, "say": "The draft changed, so I didn't publish anything."}
 		await self.a.desktop.call("windows.focus", hwnd=again[0])
+		if (again := await look()) is None:
+			return {"ok": False, "say": "The draft changed, so I didn't publish anything."}
 		await self.a.desktop.call("ui.act", timeout=20, ref=again[1]["ref"], action="click")
 		for _ in range(12):
 			await asyncio.sleep(0.6)
 			if await look() is None:
-				return {"ok": True, "say": "Sent." if where == "Gmail" else f"Published on {where}."}
-		return {"ok": False, "say": f"I pressed the button, but the draft still looks open on {where}. Please check."}
+				return {"ok": True, "say": f"Published on {where}."}
+		return {"ok": False, "say": f"I pressed Post, but the draft still looks open on {where}. Please check."}
 
 	# ---------------------------------------------------------------- Claude Code in VS Code
 

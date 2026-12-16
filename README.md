@@ -57,7 +57,7 @@ You say what you want (*"fill this form using my profile"*), and Yuna does it in
 | 🔍 **Glass zoom** | A glass lens, six numbered sections, and *“magnify the search box”*. |
 | ✏️ **Drawing board** | Shapes, diagrams and step-by-step explanations, drawn and narrated. |
 | 📸 **Camera countdown** | *“Take a photo with the camera”*: opens the Windows Camera app, counts 3, 2, 1, presses the shutter. |
-| 📣 **Publishing for you** | Uses your exact words for short posts, asks what to say when you haven’t said, reads the draft aloud, and presses **Post** or **Send** after your yes. |
+| 📣 **Publishing for you** | Uses your exact words for short posts, asks what to say when you haven’t said, reads the draft aloud, and presses **Post** after your yes. Email is drafted; sending it stays your click. |
 | 💬 **Messages and chats** | WhatsApp and Discord messages, and your Instagram, Facebook, LinkedIn, X or Gmail inbox. Signing out of a site after a yes. |
 | ⏱️ **Everyday** | Timers, reminders, to-dos, a today widget, Spotify, Windows Magnifier. |
 | 🗣️ **One voice at a time** | Gemini and the local voice no longer talk over each other, and the local voice is a softer woman’s voice (*Bella*, changeable in Settings). |
@@ -82,7 +82,7 @@ Say these or type them. You don’t need the exact words when Gemini or a local 
 | Point | *show me where the search box is* · *where is the send button* · *click the download button* |
 | Draw | *draw a star* · *explain how rain works with a drawing* · *close the board* |
 | Messages | *send hi to Mom on WhatsApp* · *message Ram saying I’m late* · *open my Instagram chats* |
-| Posts and email | *post hi on LinkedIn* · *write a LinkedIn post about my new job* · *improve the post* · *post it* · *send the email* |
+| Posts and email | *post hi on LinkedIn* · *write a LinkedIn post about my new job* · *improve the post* · *post it* |
 | Forms and web | *fill this form using my profile* · *what’s on this page* · *open the third one* · *help me sign in* · *log me out of Instagram* |
 | Camera | *take a photo with the camera* · *open the camera* · *take a photo* |
 | Files and typing | *find my latest presentation* · *type: see you soon* · *take a screenshot* |

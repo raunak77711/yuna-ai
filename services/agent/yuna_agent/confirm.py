@@ -47,6 +47,11 @@ class Confirmations:
 			log.info("confirmation %s for %s: %s", confirm_id, kind, "granted" if granted else "denied")
 		return granted
 
+	@property
+	def latest(self) -> str | None:
+		"""The question a bare yes or no would answer."""
+		return next(reversed(self._pending), None) if self._pending else None
+
 	def resolve(self, confirm_id: str, approve: bool) -> bool:
 		future = self._pending.get(confirm_id)
 		if future is None or future.done():

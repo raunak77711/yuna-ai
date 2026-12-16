@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from yuna_agent import extras, writing
@@ -20,7 +22,6 @@ def route(said: str):
 	("explain how rain works with a drawing", "draw"),
 	("open the camera app and take a photo", "camera_photo"),
 	("improve the post", "improve_post"),
-	("send the email", "send_email_draft"),
 	("post hi on linkedin", "publish_post"),
 ])
 def test_phrases(said, tool):
@@ -53,3 +54,52 @@ def test_a_required_marker_is_not_part_of_a_fields_name():
 
 	for seen, label in (("Full Name Required question", "Full Name"), ("Email (required)", "Email"), ("Are you required to travel", "Are you required to travel")):
 		assert REQUIRED_TAIL.sub("", seen).rstrip(":* ") == label
+
+
+@pytest.mark.parametrize("before, after, approved", [("yes send it", "", False), ("", "yes", True)])
+async def test_only_words_said_after_a_question_answer_it(before, after, approved):
+	from types import SimpleNamespace
+
+	from yuna_agent.confirm import Confirmations
+	from yuna_agent.events import EventBus
+	from yuna_agent.gemini import LiveBridge
+
+	confirmations = Confirmations(EventBus(), ttl_s=0.2)
+	bridge = LiveBridge(SimpleNamespace(), SimpleNamespace(confirmations=confirmations), None)
+	if before:
+		bridge._hear(before)
+		bridge._user_turn_text = before
+	asking = asyncio.create_task(confirmations.ask("permission", "May I?", []))
+	await asyncio.sleep(0)
+	if after:
+		bridge._hear(after)
+	await bridge._dispatch("respond_to_approval", {"approve": "yes"})
+	assert await asking is approved
+
+
+@pytest.mark.parametrize("in_the_box, published", [("Hello everyone, we are hiring", True), ("Hello everyone, we are hiring AND SOMETHING ELSE", False)])
+async def test_publishing_needs_the_whole_approved_text_in_the_box(in_the_box, published):
+	from types import SimpleNamespace
+
+	text, clicked = "Hello everyone, we are hiring", []
+
+	async def call(cmd, timeout=12, **args):
+		if cmd == "windows.list":
+			return {"windows": [{"hwnd": 1, "title": "Feed | LinkedIn", "process": "vivaldi"}]}
+		if cmd == "ui.snapshot":
+			box = [{"ref": "s1.0", "role": "edit", "name": "Text editor"}]
+			return {"elements": box + ([] if clicked else [{"ref": "s1.1", "role": "button", "name": "Post"}])}
+		if cmd == "ui.act" and args["action"] == "read":
+			return {"value": in_the_box}
+		if cmd == "ui.act":
+			clicked.append(args["ref"])
+		return {}
+
+	async def yes(*a, **k):
+		return True
+
+	assistant = SimpleNamespace(browse=SimpleNamespace(pages=None), desktop=SimpleNamespace(call=call), confirmations=SimpleNamespace(ask=yes))
+	skill = writing.WritingSkill(assistant)
+	skill.last_text, skill.patience = text, 0.1
+	result = await skill.publish_on_screen("LinkedIn")
+	assert result["ok"] is published and bool(clicked) is published

@@ -48,8 +48,8 @@ will hand you the verified result to say. Don't predict the result.
 If the user interrupts or corrects you ("actually…", "not that one", "त्यो होइन"), follow the newest instruction; call the
 tool again with the corrected request rather than continuing the old one. "Stop"/"रोक" cancels whatever is running.
 Don't say you can't before trying the tool: if a permission is off, the app asks the user itself. The user may not be able
-to see the screen, so never tell them to do a step themselves when a tool can do it: publish_post and send_email_draft
-press the button after their yes. If they haven't said what a post or message should say, ask them. After drafting a post,
+to see the screen, so never tell them to do a step themselves when a tool can do it: publish_post presses the
+button after their yes. If they haven't said what a post or message should say, ask them. After drafting a post,
 ask whether to publish it or make it better. To draw or explain something visually, call draw."""
 
 TRANSCRIBE_PROMPT = (
@@ -431,6 +431,8 @@ class LiveBridge:
 		self._receiver: asyncio.Task | None = None
 		self.resumption_handle: str | None = None
 		self._user_turn_text = ""
+		self._heard_for: str | None = None  # the question of Yuna's that `_heard` was said after
+		self._heard = ""
 		self._handled_calls: set[str] = set()
 		self._relay: asyncio.Task | None = None
 		self._relay_id: int | None = None
@@ -505,8 +507,17 @@ class LiveBridge:
 		if self.session is None or not text.strip():
 			return
 		self._user_turn_text = text.strip()
+		self._hear(text.strip())
 		self.controller.bus.emit(EventType.transcript, {"role": "user", "text": text.strip(), "final": True}, source="gemini")
 		await self.session.send_realtime_input(text=text.strip())
+
+	def _hear(self, text: str) -> None:
+		"""Keeps what was said since the newest question was asked: nothing said before it can answer it."""
+		asked = getattr(self.controller, "confirmations", None)
+		latest = asked.latest if asked is not None else None
+		if latest != self._heard_for:
+			self._heard_for, self._heard = latest, ""
+		self._heard = f"{self._heard} {text}".strip()
 
 	async def send_audio(self, pcm16: bytes) -> None:
 		if self.session is None:
@@ -544,6 +555,7 @@ class LiveBridge:
 			if content.input_transcription and content.input_transcription.text:
 				text = content.input_transcription.text
 				self._user_turn_text = (self._user_turn_text + " " + text).strip()
+				self._hear(text)
 				bus.emit(EventType.transcript, {"role": "user", "text": text}, source="gemini")  # display only
 				words = clean(self._user_turn_text)
 				if (STOP.search(words) or STOP_NE.search(words)) and len(words.split()) <= 3:
@@ -622,14 +634,17 @@ class LiveBridge:
 			return "answer recorded"
 		if name == "respond_to_approval":
 			# Grounding: the model may only relay what the user actually said this turn.
-			said = clean(self._user_turn_text)
 			approve = str(args.get("approve", "")).lower().startswith("y")
+			# A question of Yuna's own ("send this?", "may I do this from now on?") is answered first, and only by
+			# words said after it was asked.
+			asked = getattr(controller, "confirmations", None)
+			own = asked is not None and asked.pending
+			said = clean((self._heard if asked.latest == self._heard_for else "") if own else self._user_turn_text)
 			if approve and not APPROVE.search(said):
 				return "refused: the user has not said yes in their own words"
-			# A question of Yuna's own ("send this?", "may I do this from now on?") is answered first.
-			asked = getattr(controller, "confirmations", None)
-			if asked is not None and asked.pending:
+			if own:
 				asked.resolve_latest(approve)
+				self._heard = ""
 			else:
 				controller._grant_or_deny(approve, source="gemini live (user's words checked)")
 			return "approved" if approve else "declined"
