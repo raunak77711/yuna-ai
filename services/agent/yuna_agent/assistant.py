@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo
 
 from . import intents, local_plan, routes
 from .workflows import Journal
@@ -190,6 +191,8 @@ class Assistant:
 		self.shopping = ShoppingSkill(self)
 		self.files = FileSkill(self)
 		self.reminders = ReminderSkill(self, getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu'))
+		self.timezone = getattr(getattr(controller, 'settings', None), 'timezone', 'Asia/Kathmandu')
+		self.clock = lambda: datetime.now(ZoneInfo(self.timezone))  # replaced in tests
 		self.tools: dict[str, Tool] = {tool.name: tool for tool in self._build_tools()}
 
 	# ------------------------------------------------------------------ speaking
@@ -458,6 +461,7 @@ class Assistant:
 			Tool("type_text", "Type text into the app the user was in (dictation, drafts). Never presses Enter or sends anything.", {"text": Param(S, "The exact final text to type")}, self.type_text, lane="typing", permission="change"),
 			Tool("rewrite_selection", "Rewrite the text the user has selected, as instructed (e.g. 'professional English'), replacing it.", {"instruction": Param(S, "How to rewrite it")}, self.rewrite_selection, lane="typing", permission="change"),
 			Tool("read_selection", "Read the text the user has selected (to summarise, translate or answer about it).", {}, self.read_selection),
+			Tool("get_time", "Say the current time, date or day of the week.", {"what": Param(S, "what to say", required=False, enum=["time", "date", "day"])}, self.get_time),
 			Tool("get_weather", "Current weather and today's forecast for a place (default Kathmandu).", {"place": Param(S, "City or place", required=False)}, self.get_weather),
 			Tool("convert_currency", "Convert money between currencies with today's rate (NPR supported).", {"amount": Param(N, "Amount"), "from_currency": Param(S, "ISO code like USD"), "to_currency": Param(S, "ISO code like NPR")}, self.convert_currency),
 			Tool("look_up", "A short encyclopedia summary of a topic (Wikipedia).", {"topic": Param(S, "Topic")}, self.look_up),
@@ -855,6 +859,16 @@ class Assistant:
 
 	# ---- knowledge
 
+	async def get_time(self, what: str = "") -> dict:
+		"""The clock on this computer, in the owner's time zone. No network, so it works offline."""
+		now = self.clock()
+		hour = now.hour % 12 or 12
+		clock = f"{hour}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
+		day = now.strftime("%A")
+		date = f"{day}, {now.strftime('%B')} {now.day}"
+		say = {"time": f"It's {clock}.", "date": f"Today is {date}.", "day": f"It's {day}."}.get(what, f"It's {clock} on {date}.")
+		return {"ok": True, "say": say, "time": clock, "date": date}
+
 	async def get_weather(self, place: str = "Kathmandu") -> dict:
 		async with self.busy("Checking the weather"):
 			w = await self.nexus.weather(place or "Kathmandu")
@@ -1036,6 +1050,10 @@ PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], tuple[str, dict]]]] = [
 	(re.compile(r"^open (my |the )?(?P<f>downloads?|documents|desktop|pictures|photos|videos|music folder|home folder)( folder)?$|(?P<f2>downloads?|डाउनलोड) (folder )?(खोल|kholdeu|khola)"), lambda m: ("open_folder", {"folder": KNOWN_FOLDERS.get((m.group("f") or m.group("f2") or "downloads").lower(), "downloads")})),
 	(re.compile(r"^(open|launch|start) (?P<app>[\w .+'-]{2,40})$"), lambda m: ("open_app", {"name": m.group("app")})),
 	(re.compile(r"^(?P<app>[\w .+'-]{2,30}|[ऀ-ॿ ]{2,30})\s+(खोल|खोलिदेऊ|खोल्नुहोस्|khol|khola|kholdeu|kholnus|open गर)$"), lambda m: ("open_app", {"name": m.group("app")})),
+	# the clock (answered from this computer, no network)
+	(re.compile(r"^what(?:'?s| is)(?: the)?(?: current)? time(?: (?:now|right now))?$|^what time is it(?: (?:now|right now))?$|^(?:tell me |do you have )?the time(?: please)?$|^(?:tell me )?the current time$|(?:अहिले|ahile) (?:कति|kati) (?:बज्यो|bajyo)|^(?:कति|kati) (?:बज्यो|bajyo)$"), lambda m: ("get_time", {"what": "time"})),
+	(re.compile(r"^what(?:'?s| is)(?: the)?(?: today'?s)? date(?: today)?$|^what(?:'?s| is) today'?s date$|^(?:tell me )?(?:today'?s|the) date$"), lambda m: ("get_time", {"what": "date"})),
+	(re.compile(r"^what day is (?:it|today)(?: today)?$|^which day is (?:it|today)$|^what(?:'?s| is) today$|^what day of the week is it$|आज कुन दिन"), lambda m: ("get_time", {"what": "day"})),
 	# knowledge
 	(re.compile(r"\bweather\b.*\b(in|at|for) (?P<p>[\w .'-]+?)(\?|$| today| now)|(?P<p2>[\wऀ-ॿ]+)\s*(को|ko) (weather|मौसम)"), lambda m: ("get_weather", {"place": (m.group("p") or m.group("p2") or "Kathmandu").strip()})),
 	(re.compile(r"^(what'?s|how'?s|what is) the weather( like)?( today| now)?\??$|^(आज(को)? )?(weather|मौसम) (कस्तो|kasto)"), lambda m: ("get_weather", {"place": "Kathmandu"})),

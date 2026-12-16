@@ -28,6 +28,7 @@ EXAMPLES: dict[str, list[tuple[str, dict]]] = {
 	"open_website": [("go to wikipedia, visit the site", {"site": "wikipedia"}), ("open the page github.com", {"site": "github.com"})],
 	"search_youtube": [("find cooking videos on youtube", {"query": "cooking"})],
 	"look_up": [("tell me about albert einstein, who is he", {"topic": "albert einstein"}), ("what is photosynthesis", {"topic": "photosynthesis"})],
+	"get_time": [("do you know what time it is, tell me the time", {"what": "time"})],
 	"get_weather": [("do i need an umbrella in london, weather, rain, cold, hot", {"place": "london"})],
 	"convert_currency": [("how much is 20 dollars in rupees, money", {"amount": 20, "from_currency": "USD", "to_currency": "NPR"})],
 	"set_timer": [("wake me in ten minutes, count down", {"duration": "10 minutes"})],
